@@ -7916,10 +7916,11 @@ body.sheet-lock {
 
 .lb-vip-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 12px;
 }
 
 .lb-vip-head h3 {
@@ -7932,23 +7933,24 @@ body.sheet-lock {
 .lb-vip-head span {
   font-size: 11.5px;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .lb-vip-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
 .lb-vip-item {
   min-width: 0;
-  padding: 10px 8px;
+  padding: 10px 11px;
   border-radius: 12px;
   background: var(--bg-soft);
   border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .lb-vip-item.is-current {
