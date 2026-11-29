@@ -64,10 +64,11 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link id="webFont" media="print" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=2.9.37" />
+  <link rel="stylesheet" href="/styles.css?v=2.9.40" />
   <link rel="stylesheet" href="/selectPopup.css?v=5" />
   <script src="/analytics.js?v=1.0.2" defer></script>
-  <script src="/app.js?v=2.9.35" defer></script>
+  <script src="/faq.js?v=1.0.0" defer></script>
+  <script src="/app.js?v=2.9.39" defer></script>
   <script src="/selectPopup.js?v=4" defer></script>
 </head>
 <body>
@@ -474,15 +475,17 @@
       </div>
 
       <!-- Order Detail Bottom Sheet (Mobile) / Centered Modal (Desktop) -->
-      <div id="orderDetailSheetOverlay" class="order-detail-overlay" role="dialog" aria-modal="true" aria-label="Chi tiết đơn hàng" aria-hidden="true">
+      <div id="orderDetailSheetOverlay" class="order-detail-overlay" role="dialog" aria-modal="true" aria-labelledby="orderDetailSheetTitle" aria-hidden="true">
         <div class="order-detail-sheet" id="orderDetailSheetPanel">
-          <div class="app-sheet-topbar">
+          <div class="app-sheet-topbar ord-sheet-topbar">
             <span class="app-sheet-handle" aria-hidden="true"></span>
+            <h3 class="ord-sheet-title" id="orderDetailSheetTitle">Thông tin đơn hàng</h3>
             <button type="button" class="app-sheet-close" id="closeOrderDetailSheetBtn" aria-label="Đóng chi tiết đơn hàng">
               <svg class="svg-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </button>
           </div>
           <div class="order-detail-body" id="orderDetailSheetBody"></div>
+          <div class="ord-detail-footer" id="orderDetailSheetFooter"></div>
         </div>
       </div>
     </section>
@@ -1407,40 +1410,9 @@
         </div>
       </div>
 
-      <div class="panel">
-        <h2>Câu Hỏi Thường Gặp (FAQ) — Vì Sao Đơn Hàng Không Được Ghi Nhận?</h2>
-        <div class="faq-list">
-          <details class="faq-item faq-accordion" open>
-            <summary><h4>1. Vì sao tôi đã đặt hàng nhưng chưa thấy đơn hiện trong Ví?</h4></summary>
-            <p>Hệ thống của Shopee và TikTok Shop không gửi báo cáo tức thì ngay giây phút bạn bấm đặt hàng, mà thường tổng hợp đối soát sau <strong>12 giờ đến 24 giờ</strong> (thậm chí 48 giờ vào các ngày hội sale lớn như 11.11, 12.12). Bạn có thể nhập trước Mã đơn hàng vào mục Ví để theo dõi.</p>
-          </details>
-          <details class="faq-item faq-accordion">
-            <summary><h4>2. Những nguyên nhân nào khiến đơn hàng bị sàn từ chối tính hoa hồng hoàn tiền?</h4></summary>
-            <p>Đơn hàng sẽ không phát sinh hoa hồng nếu: (a) Sản phẩm đã nằm sẵn trong giỏ hàng từ trước khi bạn bấm link hoàn tiền; (b) Bạn bấm vào link giới thiệu khác trên Facebook/Livestream/Video trước khi thanh toán; (c) Thiết bị bật trình chặn quảng cáo (Adblock/DNS chặn tracking); hoặc (d) Bạn hủy đơn cũ rồi bấm "Mua lại" trực tiếp trong ứng dụng mà không tạo lại link hoàn tiền.</p>
-          </details>
-          <details class="faq-item faq-accordion">
-            <summary><h4>3. Tiền hoàn được tính như thế nào?</h4></summary>
-            <p>Hệ thống áp dụng chính sách: <strong>Chia sẻ lên đến 70% hoa hồng sàn thực nhận (tương đương ~63% sau khi trừ 10% thuế TNCN theo quy định)</strong>. Bạn có thể xem số tiền hoàn dự kiến khi tạo link và theo dõi số tiền được duyệt trong mục Đơn hàng.</p>
-          </details>
-          <details class="faq-item faq-accordion">
-            <summary><h4>4. Bao lâu thì tiền hoàn từ trạng thái "Chờ đối soát" chuyển sang "Khả dụng" để rút?</h4></summary>
-            <p>Sau khi bạn nhận hàng thành công và bấm "Đã nhận được hàng" (không phát sinh trả hàng/hoàn tiền trong vòng 7 - 14 ngày theo quy định bảo vệ người mua của sàn), sàn sẽ chốt hoa hồng và hệ thống tự động cộng vào Số dư khả dụng của bạn.</p>
-          </details>
-          <div class="faq-item" id="faq-zalo-safety">
-            <h4 class="faq-question inline-icon-heading">
-              <span class="faq-shield-badge" aria-hidden="true"><svg class="svg-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
-              <span>Quy định an toàn khi tham gia Cộng đồng Zalo</span>
-            </h4>
-            <div class="faq-answer">
-              <p>Nhóm Zalo là không gian giao lưu, chia sẻ kinh nghiệm mua sắm và săn sale hoàn tiền. Để đảm bảo an toàn tài chính:</p>
-              <ul>
-                <li><strong>Ban Quản Trị KHÔNG BAO GIỜ chủ động nhắn tin riêng yêu cầu bạn cung cấp Mật khẩu, mã OTP, hoặc chuyển tiền cọc.</strong></li>
-                <li>Mọi giao dịch rút tiền chỉ diễn ra duy nhất trên website chính thức của LiLa.</li>
-                <li>Nếu phát hiện thành viên mạo danh lừa đảo, vui lòng báo cáo ngay cho hotline CSKH để xử lý.</li>
-              </ul>
-            </div>
-          </div>
-        </div>
+      <div class="panel faq-hc-panel" id="lilaFaqHelpCenter">
+        <h2>Trung Tâm Trợ Giúp &amp; Câu Hỏi Thường Gặp (FAQ)</h2>
+        <p class="faq-hc-sub">Đang tải danh sách câu hỏi thường gặp...</p>
       </div>
     </section>
 
@@ -3138,26 +3110,36 @@
   <!-- Avatar Crop & Preview Modal (Mobile-First) -->
   <div id="avatarCropModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="avatarCropTitle">
     <div class="modal-box avatar-crop-modal">
-      <div class="modal-head">
+      <div class="avatar-crop-head">
         <h3 id="avatarCropTitle">Cập nhật ảnh đại diện</h3>
-        <button type="button" class="modal-close-btn" id="avatarCropCloseBtn" aria-label="Đóng">✕</button>
+        <button type="button" class="avatar-crop-close" id="avatarCropCloseBtn" aria-label="Đóng">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
       <div class="avatar-crop-body">
-        <p class="avatar-crop-hint">Kéo ảnh để căn giữa khuôn mặt, dùng thanh trượt để phóng to/thu nhỏ.</p>
+        <p class="avatar-crop-hint">Kéo để căn giữa khuôn mặt • Trượt hoặc chụm 2 ngón để thu phóng</p>
         <div class="avatar-crop-stage" id="avatarCropStage">
           <canvas id="avatarCropCanvas" width="320" height="320" aria-label="Xem trước ảnh đại diện"></canvas>
           <div class="avatar-crop-ring" aria-hidden="true"></div>
         </div>
         <div class="avatar-crop-controls">
-          <span class="avatar-zoom-icon" aria-hidden="true">−</span>
-          <input type="range" id="avatarZoomSlider" min="1" max="3" step="0.02" value="1" aria-label="Thu phóng ảnh đại diện" />
-          <span class="avatar-zoom-icon" aria-hidden="true">+</span>
-          <button type="button" class="btn btn-ghost btn-xs" id="avatarCropResetBtn">Đặt lại</button>
+          <button type="button" class="avatar-zoom-btn" id="avatarZoomOutBtn" aria-label="Thu nhỏ ảnh">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <input type="range" id="avatarZoomSlider" min="1" max="3" step="0.01" value="1" aria-label="Thu phóng ảnh đại diện" />
+          <button type="button" class="avatar-zoom-btn" id="avatarZoomInBtn" aria-label="Phóng to ảnh">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <span class="avatar-zoom-val" id="avatarZoomValue" aria-live="polite">1.0x</span>
+          <button type="button" class="btn btn-ghost btn-xs avatar-crop-reset" id="avatarCropResetBtn">Đặt lại</button>
         </div>
         <p id="avatarCropError" class="avatar-crop-error hidden" role="alert"></p>
         <div class="avatar-crop-actions">
-          <button type="button" class="btn btn-ghost" id="avatarCropCancelBtn">Hủy</button>
-          <button type="button" class="btn btn-primary" id="avatarCropConfirmBtn">Lưu ảnh đại diện</button>
+          <button type="button" class="btn btn-ghost avatar-crop-cancel" id="avatarCropCancelBtn">Hủy</button>
+          <button type="button" class="btn btn-primary avatar-crop-confirm" id="avatarCropConfirmBtn" disabled>
+            <span class="avatar-save-spinner hidden" id="avatarSaveSpinner" aria-hidden="true"></span>
+            <span id="avatarCropConfirmLabel">Lưu ảnh đại diện</span>
+          </button>
         </div>
       </div>
     </div>

@@ -250,6 +250,24 @@ async function deleteAvatar(oldUrl, userId) {
   logger.logLeave('deleteAvatar', { userId });
 }
 
+async function cleanupOrphanAvatars(userId, keepAvatarId) {
+  if (!userId || !keepAvatarId || !AVATAR_ID_REGEX.test(String(keepAvatarId))) return;
+  try {
+    const pool = getPgPool();
+    if (pool) {
+      await pool.query('DELETE FROM user_avatars WHERE user_id = $1 AND id <> $2', [userId, keepAvatarId]);
+      return;
+    }
+    for (const [id, item] of memoryAvatars.entries()) {
+      if (item && item.userId === userId && id !== keepAvatarId) {
+        memoryAvatars.delete(id);
+      }
+    }
+  } catch (err) {
+    logger.warning('cleanupOrphanAvatars', 'Non-blocking orphan avatar cleanup failed', { userId, error: err.message });
+  }
+}
+
 module.exports = {
   MAX_AVATAR_BYTES,
   AVATAR_ID_REGEX,
@@ -258,5 +276,6 @@ module.exports = {
   getStorageDriverName,
   saveAvatar,
   getAvatar,
-  deleteAvatar
+  deleteAvatar,
+  cleanupOrphanAvatars
 };

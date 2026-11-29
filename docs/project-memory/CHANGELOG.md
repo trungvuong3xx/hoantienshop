@@ -5,6 +5,24 @@
 
 ---
 
+## 2026-11-29
+* **Nâng cấp toàn diện Trung Tâm Trợ Giúp & FAQ (`public/faq.js`, `lila-pwa-v63`):**
+  * Tái cấu trúc từ 5 câu hỏi tĩnh thành **Trung tâm trợ giúp tập trung (29 câu hỏi / 8 chủ đề)** đối chiếu 100% với mã nguồn & cấu hình thực tế của LiLa (không đưa tính năng nội bộ Admin/Analytics vào FAQ công khai, không bịa chính sách chưa xác minh).
+  * Sửa 4 nội dung cũ/sai lệch (đơn hàng & gửi mã đơn nằm ở tab Đơn hàng thay vì Ví; bỏ công thức nội bộ `70% / 10% thuế` và cập nhật đúng 4 hạng VIP; cập nhật TikTok Shop Postback & chặn link Video/Live; bổ sung hướng dẫn So sánh giá 2 chiều, Kệ Deal, Đổi Avatar, BXH + quyền riêng tư, Giới thiệu bạn bè, cài PWA).
+  * Tự động đồng bộ mức rút tối thiểu (`minWithdrawAmount`) và thưởng giới thiệu (`referralBountyAmount`) từ `/api/public-config`.
+  * Bổ sung tìm kiếm thời gian thực **tiếng Việt có dấu / không dấu / từ đồng nghĩa**, nút xóa từ khóa, bộ lọc chủ đề kèm bộ đếm, khu vực **Câu hỏi quan trọng**, Accordion mượt, nút điều hướng trực tiếp sang các tab thật (`home`, `orders`, `wallet`, `leaderboard`, `account`) và nút **Lên đầu trang**.
+  * **Kiểm thử:** `npm run lint` 0 lỗi, Playwright E2E `tests/test_faq_help_center.js` trên Mobile `360px` PASS toàn bộ.
+* **Nâng cấp toàn diện Thông Tin Đơn Hàng (Order Details Bottom Sheet / Modal, `lila-pwa-v61`):**
+  * **Header & Footer cố định + Theme-safe (`index.html`, `styles.css`):** Thêm tiêu đề `Thông tin đơn hàng` tách biệt với thanh kéo trên Mobile và nút đóng `36×36px`; cố định thanh nút hành động `.ord-detail-footer` có `env(safe-area-inset-bottom)` ở đáy popup; chuyển toàn bộ màu cứng (`#ffffff`, `#f8fafc`, `#0f172a`) sang biến CSS theme (`--bg-card`, `--bg-soft`, `--border`, `--text-main`, `--text-muted`).
+  * **Timeline 3 bước có thanh nối tiến trình (`app.js`, `styles.css`):** Phản ánh chính xác 100% trạng thái thực từ Backend (`pending`: chỉ Bước 1 xanh, Bước 2 vàng đang kiểm tra, Bước 3 chờ duyệt; `approved`: cả 3 bước xanh; `cancelled`/`claimRejected`: Bước 2 đỏ kèm lý do, Bước 3 nét đứt không cộng tiền).
+  * **Chính xác dữ liệu & UX chi tiết:** Chuẩn hóa giờ Việt Nam `UTC+7` (`formatOrderDateVn`, chống `Invalid Date`), xử lý đơn duyệt `0đ` cashback không báo nhầm đã cộng tiền, hiển thị đúng mức chia sẻ VIP áp dụng `(sau thuế)`, thu gọn/mở rộng (`Xem thêm / Thu gọn`) tên sản phẩm dài > 88 ký tự, và hiệu ứng phản hồi màu xanh khi sao chép mã đơn.
+  * **Kiểm thử:** `npm run lint` 0 lỗi, `tests/test_upsert_order.js` PASS 7/7, Playwright E2E trên Mobile `360px` PASS toàn bộ 3 trạng thái & không tràn ngang.
+* **Kiểm toán & Nâng cấp toàn diện Upload/Crop Ảnh Đại Diện (`lila-pwa-v60`, `BUG-018`):**
+  * **Crop & Hiệu suất ảnh (`public/app.js`):** Dùng `createImageBitmap(file, { imageOrientation: 'from-image' })` chống xoay sai chiều ảnh điện thoại; tự downscale ảnh 12–48MP về tối đa `1400px` trước khi thao tác kéo/zoom để không treo Safari/Chrome Mobile; giải phóng bộ nhớ `ImageBitmap` + `ObjectURL` + canvas sau khi đóng; thêm multi-touch **pinch-to-zoom** (2 ngón), wheel-to-zoom, tỷ lệ pan 1:1 theo `stageRect`, giữ nguyên tâm khuôn mặt khi zoom, auto-refresh phiên khi gặp `401` + `X-Requested-With`.
+  * **UI/UX & Mobile 320–430px (`public/index.html`, `public/styles.css`):** Thay nút đóng vỡ ký tự bằng SVG `✕` trong nút `36×36px`; thêm nút bấm `−` / `+` thực thụ kèm nhãn tỷ lệ zoom (`1.0x`) và spinner khi lưu; chuẩn hóa padding & Safe Area (`env(safe-area-inset-bottom)`); kích thước khung crop responsive `min(244px, 68vw, 38dvh)` không bị cắt nút trên màn nhỏ/xoay ngang.
+  * **Backend Storage & Đồng bộ BXH (`avatarStorageService.js`, `cashbackController.js`):** Bổ sung `leaderboardCache.version = -1` ngay sau khi đổi avatar để BXH cập nhật tức thì không bị 404 ảnh cũ; thêm `cleanupOrphanAvatars(userId, keepAvatarId)` đảm bảo tối đa 1 bản ghi ảnh/user trong `user_avatars` (không bao giờ tích tụ rác Storage).
+  * **Kiểm thử:** `npm run lint` 0 lỗi, Playwright E2E `tests/test_avatar_upload.js` PASS toàn bộ.
+
 ## 2026-11-27 — 2026-11-28
 * **LiLa Analytics — Giai đoạn 3 Cải thiện Frontend & Trải nghiệm Mobile/Desktop (`AN-06`, `AN-08`, `AN-09`, `lila-pwa-v57`):**
   * **`AN-06`:** Thêm `AbortController` + sequence guard chống ghi đè kết quả khi đổi bộ lọc nhanh; bổ sung thanh báo lỗi `#admAnErrorBar` kèm nút **Thử lại** thay vì nuốt lỗi im lặng.

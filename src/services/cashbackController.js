@@ -25,7 +25,8 @@ const {
   validateAvatarBuffer,
   saveAvatar,
   getAvatar,
-  deleteAvatar
+  deleteAvatar,
+  cleanupOrphanAvatars
 } = require('./avatarStorageService');
 const {
   ensureDbLoaded,
@@ -2408,16 +2409,18 @@ function registerCashbackRoutes(app) {
 
       try {
         await saveDb(db);
+        leaderboardCache.version = -1;
       } catch (dbErr) {
         // Roll back newly saved avatar object if DB persistence fails
         await deleteAvatar(saved.avatarUrl, dbUser.id);
         throw dbErr;
       }
 
-      // Clean up previous avatar after DB save succeeds to avoid orphaned storage files
+      // Clean up previous avatar and any historical orphan rows after DB save succeeds
       if (previousAvatarUrl && previousAvatarUrl !== saved.avatarUrl) {
         await deleteAvatar(previousAvatarUrl, dbUser.id);
       }
+      await cleanupOrphanAvatars(dbUser.id, saved.avatarId);
 
       logger.logLeave('POST /api/user/avatar', {
         userCode: dbUser.code,

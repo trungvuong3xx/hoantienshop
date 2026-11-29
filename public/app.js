@@ -742,6 +742,8 @@ document.body.addEventListener('click', (e) => {
     const sn = copyOrdSnBtn.getAttribute('data-copy-order-sn') || '';
     if (sn) {
       copyText(sn, `Đã sao chép mã đơn #${sn}`);
+      copyOrdSnBtn.classList.add('is-copied');
+      setTimeout(() => copyOrdSnBtn.classList.remove('is-copied'), 1600);
     }
     return;
   }
@@ -1309,6 +1311,8 @@ async function initPublicConfig() {
   try {
     const data = await apiFetch('/api/public-config', { silentConnectionNotice: true });
     applyPublicSettings(data);
+    window.lilaPublicConfig = data;
+    if (typeof window.refreshLilaFaqHelpCenter === 'function') window.refreshLilaFaqHelpCenter();
   } catch (err) {
     console.warn('Init public config notice:', err);
   }
@@ -2991,6 +2995,37 @@ function resetUserOrderFilters() {
   }
 }
 
+function formatOrderDateVn(iso, mode = 'full') {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  try {
+    if (mode === 'short') {
+      return d.toLocaleDateString('vi-VN', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric'
+      });
+    }
+    const timeStr = d.toLocaleTimeString('vi-VN', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    });
+    const dateStr = d.toLocaleDateString('vi-VN', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric'
+    });
+    return `${timeStr} • ${dateStr}`;
+  } catch {
+    return mode === 'short' ? d.toLocaleDateString('vi-VN') : d.toLocaleString('vi-VN');
+  }
+}
+
 function closeOrderDetailSheet() {
   const overlay = document.getElementById('orderDetailSheetOverlay');
   if (!overlay) return;
@@ -3002,71 +3037,103 @@ function closeOrderDetailSheet() {
 function openOrderDetailSheet(orderIdOrSn) {
   const overlay = document.getElementById('orderDetailSheetOverlay');
   const body = document.getElementById('orderDetailSheetBody');
+  const footer = document.getElementById('orderDetailSheetFooter');
   if (!overlay || !body) return;
   const order = (userOrdersCache || []).find(
     (o) => String(o.id || '') === String(orderIdOrSn) || String(o.orderSn || '') === String(orderIdOrSn)
   );
   if (!order) return;
 
-  const isApproved = order.status === 'approved';
-  const isCancelled = order.status === 'cancelled';
-  const stCls = getStatusClass(order.status);
+  const rawStatus = String(order.status || 'pending').toLowerCase();
+  const isApproved = rawStatus === 'approved';
+  const isCancelled = rawStatus === 'cancelled' || Boolean(order.claimRejected);
+  const isPending = !isApproved && !isCancelled;
+  const cashbackVal = Math.max(0, Number(order.userCashbackAmount || 0));
+  const stCls = getStatusClass(isCancelled ? 'cancelled' : rawStatus);
   const stIcon = isApproved ? ORD_STATUS_ICONS.approved : isCancelled ? ORD_STATUS_ICONS.cancelled : ORD_STATUS_ICONS.pending;
-  const stLabel = isApproved ? 'Đã cộng vào ví' : isCancelled ? 'Đã huỷ' : 'Đang đối soát';
+  const stLabel = isApproved
+    ? 'Đã cộng vào ví'
+    : isCancelled
+      ? (order.claimRejected ? 'Từ chối xác minh' : 'Đơn bị huỷ')
+      : (order.claimPending ? 'Chờ xác minh' : 'Đang đối soát');
   const plat = String(order.platform || '').toLowerCase();
   const platBadge = plat === 'tiktok'
     ? '<span class="plat-badge-inline tiktok">TikTok Shop</span>'
     : '<span class="plat-badge-inline shopee">Shopee</span>';
   const cbToneCls = isApproved ? 'is-approved' : isCancelled ? 'is-cancelled' : 'is-pending';
-  const cbPrefix = isCancelled ? '' : '+';
+  const cbPrefix = isCancelled || cashbackVal <= 0 ? '' : '+';
   const cbSubLabel = isApproved
-    ? 'Tiền hoàn đã cộng vào số dư khả dụng'
+    ? (cashbackVal > 0
+      ? 'Tiền hoàn đã cộng vào số dư khả dụng trong Ví'
+      : 'Đơn hoàn tất (sản phẩm không phát sinh hoa hồng sàn)')
     : isCancelled
-    ? 'Đơn không đủ điều kiện nhận hoàn tiền'
-    : 'Tiền hoàn dự kiến (chờ sàn xác nhận)';
+      ? 'Đơn không đủ điều kiện nhận hoàn tiền'
+      : (order.claimPending
+        ? 'Tiền hoàn dự kiến • Đang chờ Admin xác minh đơn'
+        : 'Tiền hoàn dự kiến • Đang chờ sàn xác nhận');
 
-  const createdShort = order.createdAt ? new Date(order.createdAt).toLocaleDateString('vi-VN') : '—';
-  const createdFull = order.createdAt ? new Date(order.createdAt).toLocaleString('vi-VN', { dateStyle: 'short', timeStyle: 'short' }) : '—';
-  const updatedFull = order.updatedAt ? new Date(order.updatedAt).toLocaleString('vi-VN', { dateStyle: 'short', timeStyle: 'short' }) : createdFull;
-  const updatedShort = order.updatedAt ? new Date(order.updatedAt).toLocaleDateString('vi-VN') : '';
+  const createdShort = formatOrderDateVn(order.createdAt, 'short');
+  const createdFull = formatOrderDateVn(order.createdAt, 'full');
+  const updatedFull = order.updatedAt ? formatOrderDateVn(order.updatedAt, 'full') : createdFull;
+  const updatedShort = order.updatedAt ? formatOrderDateVn(order.updatedAt, 'short') : '';
 
-  const step2Cls = isApproved ? 'is-done' : isCancelled ? 'is-cancelled' : 'is-active';
-  const step2Dot = isApproved ? '✓' : isCancelled ? '×' : '2';
-  const step2Label = isCancelled ? 'Đơn bị huỷ' : 'Sàn đối soát';
-  const step3Cls = isApproved ? 'is-done' : '';
-  const step3Dot = isApproved ? '✓' : '3';
+  // Timeline strictly mirrors real backend status (never shows all green unless status === 'approved')
+  const step1Conn = isApproved ? 'is-conn-done' : isCancelled ? 'is-conn-cancelled' : 'is-conn-active';
+  const step2Cls = isApproved
+    ? 'is-done is-conn-done'
+    : isCancelled
+      ? 'is-cancelled'
+      : 'is-active';
+  const step2Dot = isApproved ? '✓' : isCancelled ? '✕' : '•••';
+  const step2Label = isCancelled
+    ? (order.claimRejected ? 'Từ chối' : 'Đơn bị huỷ')
+    : (order.claimPending ? 'Chờ xác minh' : 'Sàn đối soát');
+  const step2Sub = isApproved
+    ? 'Đã xác nhận'
+    : isCancelled
+      ? (updatedShort || 'Không đạt')
+      : 'Đang kiểm tra';
+
+  const step3Cls = isApproved ? 'is-done' : isCancelled ? 'is-stopped' : '';
+  const step3Dot = isApproved ? '✓' : isCancelled ? '—' : '3';
+  const step3Sub = isApproved
+    ? (updatedShort || 'Hoàn tất')
+    : isCancelled
+      ? 'Không cộng tiền'
+      : 'Chờ duyệt';
 
   const noteCls = isApproved ? 'is-approved' : isCancelled ? 'is-cancelled' : 'is-pending';
+  const noteIcon = isApproved ? '✓' : isCancelled ? '!' : 'i';
   const noteText = isApproved
-    ? 'Tiền hoàn đã được cộng vào số dư khả dụng trong Ví LiLa. Bạn có thể kiểm tra biến động số dư hoặc tạo lệnh rút khi đủ hạn mức.'
+    ? (cashbackVal > 0
+      ? 'Tiền hoàn đã được cộng vào số dư khả dụng trong Ví LiLa. Bạn có thể kiểm tra biến động số dư hoặc tạo lệnh rút khi đủ hạn mức.'
+      : 'Đơn hàng đã hoàn tất đối soát với sàn nhưng không phát sinh hoa hồng nên tiền hoàn bằng 0đ.')
     : isCancelled
-    ? escapeHtml(order.rejectReason || order.claimRejectReason || 'Đơn hàng bị hủy, hoàn trả hoặc không đủ điều kiện đối soát từ sàn.')
-    : 'Đơn hàng đã được ghi nhận thành công. Sàn đang xác nhận đơn hoàn tất và không phát sinh trả hàng trước khi cộng tiền vào ví.';
+      ? escapeHtml(order.rejectReason || order.claimRejectReason || 'Đơn hàng bị hủy, hoàn trả hoặc không đủ điều kiện đối soát từ sàn.')
+      : (order.claimPending
+        ? 'Yêu cầu bổ sung đơn của bạn đã được tiếp nhận và đang chờ Admin đối chiếu với báo cáo sàn.'
+        : 'Đơn hàng đã được ghi nhận thành công. Sàn đang xác nhận đơn giao thành công và không phát sinh trả hàng trước khi cộng tiền vào ví.');
 
   const orderAmtRow = Number(order.orderAmount) > 0
     ? `<div class="ord-detail-row"><span>Giá trị đơn hàng</span><strong>${fmtVnd(order.orderAmount)}</strong></div>`
     : '';
-  const rateRow = Number(order.cashbackRate) > 0
-    ? `<div class="ord-detail-row"><span>Tỷ lệ chia sẻ hoàn</span><strong>${Math.round(Number(order.cashbackRate))}% hoa hồng sàn</strong></div>`
-    : '';
 
-  const actionBtn = isApproved
-    ? '<button type="button" class="btn btn-primary" data-nav="wallet">Đi tới Ví của tôi</button>'
-    : '<button type="button" class="btn btn-outline" data-nav="guide">Xem quy trình đối soát</button>';
+  const productNameRaw = String(order.productName || '').trim() || 'Đơn hàng mua sắm';
+  const isLongProduct = productNameRaw.length > 88;
+  const snEsc = escapeHtml(order.orderSn || '—');
 
-  const snEsc = escapeHtml(order.orderSn || '');
   body.innerHTML = `
-    <div class="ord-detail-hero">
+    <div class="ord-detail-hero ${cbToneCls}">
       <div class="ord-detail-hero-top">
         ${platBadge}
         <span class="status-badge ${stCls}"><span class="ord-status-icon">${stIcon}</span>${stLabel}</span>
       </div>
-      <div class="ord-detail-amount ${cbToneCls}">${cbPrefix}${fmtVnd(order.userCashbackAmount)}</div>
+      <div class="ord-detail-amount ${cbToneCls}">${cbPrefix}${fmtVnd(cashbackVal)}</div>
       <div class="ord-detail-amount-sub">${cbSubLabel}</div>
     </div>
 
     <div class="ord-timeline" aria-label="Tiến trình đối soát">
-      <div class="ord-step is-done">
+      <div class="ord-step is-done ${step1Conn}">
         <span class="ord-step-dot">✓</span>
         <span class="ord-step-label">Ghi nhận đơn</span>
         <span class="ord-step-date">${createdShort}</span>
@@ -3074,41 +3141,62 @@ function openOrderDetailSheet(orderIdOrSn) {
       <div class="ord-step ${step2Cls}">
         <span class="ord-step-dot">${step2Dot}</span>
         <span class="ord-step-label">${step2Label}</span>
-        <span class="ord-step-date">${isCancelled && updatedShort ? updatedShort : ''}</span>
+        <span class="ord-step-date">${step2Sub}</span>
       </div>
       <div class="ord-step ${step3Cls}">
         <span class="ord-step-dot">${step3Dot}</span>
         <span class="ord-step-label">Cộng vào ví</span>
-        <span class="ord-step-date">${isApproved && updatedShort ? updatedShort : ''}</span>
+        <span class="ord-step-date">${step3Sub}</span>
       </div>
     </div>
 
     <div>
       <div class="ord-detail-section-title">Sản phẩm</div>
-      <div class="ord-detail-product">${escapeHtml(order.productName || 'Đơn hàng mua sắm')}</div>
+      <div class="ord-detail-product-box">
+        <div class="ord-detail-product${isLongProduct ? ' is-clamped' : ''}" id="ordDetailProdText">${escapeHtml(productNameRaw)}</div>
+        ${isLongProduct ? '<button type="button" class="ord-product-toggle" id="ordDetailProdToggle" aria-expanded="false">Xem thêm</button>' : ''}
+      </div>
     </div>
 
     <div class="ord-detail-meta">
       <div class="ord-detail-row">
         <span>Mã đơn hàng</span>
         <strong class="ord-detail-sn-val">
-          <span>#${snEsc}</span>
-          <button type="button" class="ord-copy-sn-btn" data-copy-order-sn="${snEsc}" aria-label="Sao chép mã đơn ${snEsc}" title="Sao chép mã đơn">${ORD_COPY_SVG}</button>
+          <span class="ord-detail-sn-text" title="#${snEsc}">#${snEsc}</span>
+          ${order.orderSn ? `<button type="button" class="ord-copy-sn-btn" data-copy-order-sn="${snEsc}" aria-label="Sao chép mã đơn ${snEsc}" title="Sao chép mã đơn">${ORD_COPY_SVG}</button>` : ''}
         </strong>
       </div>
       <div class="ord-detail-row"><span>Ngày ghi nhận</span><strong>${createdFull}</strong></div>
       <div class="ord-detail-row"><span>Cập nhật gần nhất</span><strong>${updatedFull}</strong></div>
       ${orderAmtRow}
-      ${rateRow}
     </div>
 
-    <div class="ord-detail-note-box ${noteCls}">${noteText}</div>
-
-    <div class="ord-detail-actions">
-      ${actionBtn}
+    <div class="ord-detail-note-box ${noteCls}">
+      <strong aria-hidden="true">${noteIcon}</strong>
+      <span>${noteText}</span>
     </div>
   `;
 
+  const actionHtml = isApproved
+    ? '<button type="button" class="btn btn-primary" data-nav="wallet">Đi tới Ví của tôi</button>'
+    : isPending
+      ? '<button type="button" class="btn btn-outline" data-nav="guide">Xem quy trình đối soát</button><button type="button" class="btn btn-primary" data-nav="wallet">Xem Ví của tôi</button>'
+      : '<button type="button" class="btn btn-outline" data-nav="guide">Tìm hiểu điều kiện hoàn tiền</button>';
+
+  if (footer) {
+    footer.innerHTML = `<div class="ord-detail-actions">${actionHtml}</div>`;
+  }
+
+  const toggleBtn = document.getElementById('ordDetailProdToggle');
+  const prodTextEl = document.getElementById('ordDetailProdText');
+  toggleBtn?.addEventListener('click', () => {
+    const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';
+    prodTextEl?.classList.toggle('is-clamped', expanded);
+    toggleBtn.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+    toggleBtn.textContent = expanded ? 'Xem thêm' : 'Thu gọn';
+  });
+
+  body.scrollTop = 0;
   overlay.classList.add('is-open');
   overlay.setAttribute('aria-hidden', 'false');
   document.body.classList.add('sheet-lock');
@@ -8433,8 +8521,12 @@ on('walletQuickHistoryBtn', 'click', () => {
 (function initUserAvatarUploader() {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
-  const MAX_SOURCE_BYTES = 5 * 1024 * 1024; // 5 MB source image limit
-  const OUTPUT_SIZE = 320; // Crisp 320x320 circular avatar
+  const MAX_SOURCE_BYTES = 8 * 1024 * 1024; // 8 MB source image limit (downscaled smoothly before upload)
+  const MAX_WORK_DIM = 1400; // Cap working bitmap dimension to avoid mobile RAM spikes on 12-48MP photos
+  const OUTPUT_SIZE = 320; // Crisp 320x320 square avatar (~18-45 KB WebP)
+  const MIN_ZOOM = 1;
+  const MAX_ZOOM = 3;
+  const ZOOM_STEP = 0.2;
   const ALLOWED_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
   const avatarBtn = document.getElementById('accountAvatarBtn');
@@ -8444,22 +8536,30 @@ on('walletQuickHistoryBtn', 'click', () => {
   const cropStage = document.getElementById('avatarCropStage');
   const cropCanvas = document.getElementById('avatarCropCanvas');
   const zoomSlider = document.getElementById('avatarZoomSlider');
+  const zoomOutBtn = document.getElementById('avatarZoomOutBtn');
+  const zoomInBtn = document.getElementById('avatarZoomInBtn');
+  const zoomValueEl = document.getElementById('avatarZoomValue');
   const resetBtn = document.getElementById('avatarCropResetBtn');
   const closeBtn = document.getElementById('avatarCropCloseBtn');
   const cancelBtn = document.getElementById('avatarCropCancelBtn');
   const confirmBtn = document.getElementById('avatarCropConfirmBtn');
+  const confirmLabelEl = document.getElementById('avatarCropConfirmLabel');
+  const saveSpinnerEl = document.getElementById('avatarSaveSpinner');
   const errorEl = document.getElementById('avatarCropError');
 
   if (!avatarBtn || !fileInput || !cropModal || !cropCanvas) return;
 
   let isAvatarUploading = false;
-  let activeImage = null;
+  let activeSource = null; // { drawable, width, height, dispose() }
   let activeObjectUrl = null;
   let baseScale = 1;
   let zoom = 1;
   let offsetX = 0;
   let offsetY = 0;
-  let dragStart = null;
+  const activePointers = new Map();
+  let dragState = null;
+  let pinchState = null;
+  let renderRafId = null;
 
   function setCropError(msg) {
     if (!errorEl) return;
@@ -8481,18 +8581,41 @@ on('walletQuickHistoryBtn', 'click', () => {
     }
   }
 
+  function disposeActiveSource() {
+    if (activeSource) {
+      try {
+        activeSource.dispose?.();
+      } catch {}
+      activeSource = null;
+    }
+    revokeActiveObjectUrl();
+  }
+
+  function syncZoomControls() {
+    if (zoomSlider) zoomSlider.value = zoom.toFixed(2);
+    if (zoomValueEl) zoomValueEl.textContent = `${zoom.toFixed(1)}x`;
+    if (zoomOutBtn) zoomOutBtn.disabled = isAvatarUploading || !activeSource || zoom <= MIN_ZOOM + 0.005;
+    if (zoomInBtn) zoomInBtn.disabled = isAvatarUploading || !activeSource || zoom >= MAX_ZOOM - 0.005;
+    if (resetBtn) resetBtn.disabled = isAvatarUploading || !activeSource;
+    if (zoomSlider) zoomSlider.disabled = isAvatarUploading || !activeSource;
+    if (confirmBtn) confirmBtn.disabled = isAvatarUploading || !activeSource;
+    if (cancelBtn) cancelBtn.disabled = isAvatarUploading;
+    if (closeBtn) closeBtn.disabled = isAvatarUploading;
+  }
+
   function clampOffsets() {
-    if (!activeImage) return;
-    const drawW = activeImage.naturalWidth * baseScale * zoom;
-    const drawH = activeImage.naturalHeight * baseScale * zoom;
+    if (!activeSource) return;
+    const drawW = activeSource.width * baseScale * zoom;
+    const drawH = activeSource.height * baseScale * zoom;
     const maxOffsetX = Math.max(0, (drawW - OUTPUT_SIZE) / 2);
     const maxOffsetY = Math.max(0, (drawH - OUTPUT_SIZE) / 2);
     offsetX = Math.max(-maxOffsetX, Math.min(maxOffsetX, offsetX));
     offsetY = Math.max(-maxOffsetY, Math.min(maxOffsetY, offsetY));
   }
 
-  function renderCropPreview() {
-    if (!activeImage || !cropCanvas) return;
+  function drawCropFrame() {
+    renderRafId = null;
+    if (!activeSource || !cropCanvas) return;
     const ctx = cropCanvas.getContext('2d');
     if (!ctx) return;
     clampOffsets();
@@ -8500,36 +8623,66 @@ on('walletQuickHistoryBtn', 'click', () => {
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
 
-    const drawW = activeImage.naturalWidth * baseScale * zoom;
-    const drawH = activeImage.naturalHeight * baseScale * zoom;
+    const drawW = activeSource.width * baseScale * zoom;
+    const drawH = activeSource.height * baseScale * zoom;
     const dx = (OUTPUT_SIZE - drawW) / 2 + offsetX;
     const dy = (OUTPUT_SIZE - drawH) / 2 + offsetY;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(activeImage, dx, dy, drawW, drawH);
+    ctx.drawImage(activeSource.drawable, dx, dy, drawW, drawH);
+  }
+
+  function scheduleCropRender() {
+    if (renderRafId != null) return;
+    renderRafId = requestAnimationFrame(drawCropFrame);
+  }
+
+  function setZoomKeepingCenter(nextZoom) {
+    const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(nextZoom) || MIN_ZOOM));
+    if (activeSource && zoom > 0) {
+      const factor = clamped / zoom;
+      offsetX *= factor;
+      offsetY *= factor;
+    }
+    zoom = clamped;
+    clampOffsets();
+    syncZoomControls();
+    scheduleCropRender();
   }
 
   function closeCropModal() {
     if (isAvatarUploading) return;
+    if (renderRafId != null) {
+      cancelAnimationFrame(renderRafId);
+      renderRafId = null;
+    }
     cropModal.classList.add('hidden');
     setCropError('');
-    activeImage = null;
-    dragStart = null;
-    revokeActiveObjectUrl();
+    activePointers.clear();
+    dragState = null;
+    pinchState = null;
+    disposeActiveSource();
+    const ctx = cropCanvas.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
     fileInput.value = '';
+    syncZoomControls();
   }
 
-  function openCropModalWithImage(img) {
-    activeImage = img;
-    // Cover scale: fills the 320x320 square without stretching or distorting aspect ratio
-    baseScale = Math.max(OUTPUT_SIZE / img.naturalWidth, OUTPUT_SIZE / img.naturalHeight);
-    zoom = 1;
+  function openCropModalWithSource(source) {
+    disposeActiveSource();
+    activeSource = source;
+    // Cover scale: fills the 320x320 square without stretching or leaving gaps
+    baseScale = Math.max(OUTPUT_SIZE / source.width, OUTPUT_SIZE / source.height);
+    zoom = MIN_ZOOM;
     offsetX = 0;
     offsetY = 0;
-    if (zoomSlider) zoomSlider.value = '1';
+    activePointers.clear();
+    dragState = null;
+    pinchState = null;
     setCropError('');
     cropModal.classList.remove('hidden');
-    renderCropPreview();
+    syncZoomControls();
+    drawCropFrame();
   }
 
   function validateSelectedFile(file) {
@@ -8543,12 +8696,93 @@ on('walletQuickHistoryBtn', 'click', () => {
       return 'File ảnh bị lỗi hoặc trống. Vui lòng chọn ảnh khác.';
     }
     if (file.size > MAX_SOURCE_BYTES) {
-      return 'Ảnh quá lớn (tối đa 5 MB). Vui lòng chọn ảnh nhẹ hơn.';
+      return 'Ảnh quá lớn (tối đa 8 MB). Vui lòng chọn ảnh nhẹ hơn.';
     }
     return null;
   }
 
+  /**
+   * Decode image respecting EXIF Orientation (mobile camera photos) and cap working dimensions
+   * to MAX_WORK_DIM so 12MP-48MP photos never freeze mobile Safari/Chrome.
+   */
+  async function loadNormalizedSource(file) {
+    let rawDrawable = null;
+    let rawW = 0;
+    let rawH = 0;
+    let closeRaw = () => {};
+
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+        rawDrawable = bmp;
+        rawW = bmp.width;
+        rawH = bmp.height;
+        closeRaw = () => {
+          try { bmp.close(); } catch {}
+        };
+      } catch {
+        rawDrawable = null;
+      }
+    }
+
+    if (!rawDrawable) {
+      const url = URL.createObjectURL(file);
+      activeObjectUrl = url;
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('File ảnh bị hỏng hoặc không hợp lệ.'));
+        el.src = url;
+      });
+      rawDrawable = img;
+      rawW = img.naturalWidth || img.width || 0;
+      rawH = img.naturalHeight || img.height || 0;
+      closeRaw = () => revokeActiveObjectUrl();
+    }
+
+    if (!rawW || !rawH) {
+      closeRaw();
+      throw new Error('Ảnh bị lỗi hoặc không đọc được kích thước.');
+    }
+
+    // Downscale oversized photos once onto a lightweight offscreen canvas
+    const longest = Math.max(rawW, rawH);
+    if (longest > MAX_WORK_DIM) {
+      const scale = MAX_WORK_DIM / longest;
+      const w = Math.max(1, Math.round(rawW * scale));
+      const h = Math.max(1, Math.round(rawH * scale));
+      const workCanvas = document.createElement('canvas');
+      workCanvas.width = w;
+      workCanvas.height = h;
+      const wctx = workCanvas.getContext('2d');
+      if (wctx) {
+        wctx.imageSmoothingEnabled = true;
+        wctx.imageSmoothingQuality = 'high';
+        wctx.drawImage(rawDrawable, 0, 0, w, h);
+        closeRaw();
+        return {
+          drawable: workCanvas,
+          width: w,
+          height: h,
+          dispose: () => {
+            workCanvas.width = 0;
+            workCanvas.height = 0;
+          }
+        };
+      }
+    }
+
+    return {
+      drawable: rawDrawable,
+      width: rawW,
+      height: rawH,
+      dispose: closeRaw
+    };
+  }
+
   function exportCompressedBlob() {
+    // Ensure final frame is drawn synchronously before encoding
+    drawCropFrame();
     return new Promise((resolve, reject) => {
       cropCanvas.toBlob(
         (webpBlob) => {
@@ -8584,7 +8818,7 @@ on('walletQuickHistoryBtn', 'click', () => {
     fileInput.click();
   });
 
-  fileInput.addEventListener('change', () => {
+  fileInput.addEventListener('change', async () => {
     const file = fileInput.files?.[0];
     if (!file) return; // User cancelled picker -> no changes
 
@@ -8595,64 +8829,145 @@ on('walletQuickHistoryBtn', 'click', () => {
       return;
     }
 
-    revokeActiveObjectUrl();
-    const url = URL.createObjectURL(file);
-    activeObjectUrl = url;
-
-    const img = new Image();
-    img.onload = () => {
-      if (!img.naturalWidth || !img.naturalHeight) {
-        revokeActiveObjectUrl();
-        showToast('Ảnh bị lỗi hoặc không đọc được. Vui lòng chọn ảnh khác.');
-        fileInput.value = '';
-        return;
-      }
-      openCropModalWithImage(img);
-    };
-    img.onerror = () => {
-      revokeActiveObjectUrl();
+    spinnerEl?.classList.remove('hidden');
+    try {
+      const normalized = await loadNormalizedSource(file);
+      openCropModalWithSource(normalized);
+    } catch {
+      disposeActiveSource();
       showToast('File ảnh bị hỏng hoặc không hợp lệ. Vui lòng chọn ảnh JPG, PNG hoặc WEBP.');
       fileInput.value = '';
-    };
-    img.src = url;
+    } finally {
+      spinnerEl?.classList.add('hidden');
+    }
   });
 
-  // Pointer/Touch drag to pan inside circular crop stage
+  // Pointer/Touch drag (1 finger) & Pinch-to-Zoom (2 fingers) inside circular crop stage
   if (cropStage) {
+    const getPinchMetrics = () => {
+      const pts = [...activePointers.values()];
+      if (pts.length < 2) return null;
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      return {
+        dist: Math.max(1, Math.hypot(dx, dy)),
+        midX: (pts[0].x + pts[1].x) / 2,
+        midY: (pts[0].y + pts[1].y) / 2
+      };
+    };
+
     cropStage.addEventListener('pointerdown', (e) => {
-      if (!activeImage || isAvatarUploading) return;
+      if (!activeSource || isAvatarUploading) return;
       e.preventDefault();
       cropStage.setPointerCapture?.(e.pointerId);
-      dragStart = { x: e.clientX, y: e.clientY, startOffsetX: offsetX, startOffsetY: offsetY };
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 1) {
+        dragState = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          startOffsetX: offsetX,
+          startOffsetY: offsetY
+        };
+        pinchState = null;
+      } else if (activePointers.size === 2) {
+        const m = getPinchMetrics();
+        if (m) {
+          pinchState = {
+            startDist: m.dist,
+            startZoom: zoom,
+            startMidX: m.midX,
+            startMidY: m.midY,
+            startOffsetX: offsetX,
+            startOffsetY: offsetY
+          };
+          dragState = null;
+        }
+      }
     });
 
     cropStage.addEventListener('pointermove', (e) => {
-      if (!dragStart || !activeImage) return;
+      if (!activeSource || isAvatarUploading || !activePointers.has(e.pointerId)) return;
+      e.preventDefault();
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const stageRect = cropStage.getBoundingClientRect();
-      const ratio = OUTPUT_SIZE / Math.max(1, stageRect.width);
-      offsetX = dragStart.startOffsetX + (e.clientX - dragStart.x) * ratio;
-      offsetY = dragStart.startOffsetY + (e.clientY - dragStart.y) * ratio;
-      renderCropPreview();
+      const ratioX = OUTPUT_SIZE / Math.max(1, stageRect.width);
+      const ratioY = OUTPUT_SIZE / Math.max(1, stageRect.height);
+
+      if (activePointers.size >= 2 && pinchState) {
+        const m = getPinchMetrics();
+        if (!m) return;
+        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pinchState.startZoom * (m.dist / pinchState.startDist)));
+        const factor = nextZoom / Math.max(0.01, pinchState.startZoom);
+        offsetX = pinchState.startOffsetX * factor + (m.midX - pinchState.startMidX) * ratioX;
+        offsetY = pinchState.startOffsetY * factor + (m.midY - pinchState.startMidY) * ratioY;
+        zoom = nextZoom;
+        clampOffsets();
+        syncZoomControls();
+        scheduleCropRender();
+        return;
+      }
+
+      if (dragState && dragState.pointerId === e.pointerId) {
+        offsetX = dragState.startOffsetX + (e.clientX - dragState.startX) * ratioX;
+        offsetY = dragState.startOffsetY + (e.clientY - dragState.startY) * ratioY;
+        scheduleCropRender();
+      }
     });
 
-    const endDrag = () => {
-      dragStart = null;
+    const handlePointerEnd = (e) => {
+      activePointers.delete(e.pointerId);
+      if (activePointers.size === 1) {
+        const [[remainId, pt]] = activePointers.entries();
+        dragState = {
+          pointerId: remainId,
+          startX: pt.x,
+          startY: pt.y,
+          startOffsetX: offsetX,
+          startOffsetY: offsetY
+        };
+        pinchState = null;
+      } else {
+        dragState = null;
+        pinchState = null;
+      }
     };
-    cropStage.addEventListener('pointerup', endDrag);
-    cropStage.addEventListener('pointercancel', endDrag);
+    cropStage.addEventListener('pointerup', handlePointerEnd);
+    cropStage.addEventListener('pointercancel', handlePointerEnd);
+
+    // Desktop mouse wheel zoom inside crop stage
+    cropStage.addEventListener(
+      'wheel',
+      (e) => {
+        if (!activeSource || isAvatarUploading) return;
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.12 : -0.12;
+        setZoomKeepingCenter(zoom + delta);
+      },
+      { passive: false }
+    );
   }
 
   zoomSlider?.addEventListener('input', () => {
-    zoom = Math.max(1, Math.min(3, Number(zoomSlider.value || 1)));
-    renderCropPreview();
+    setZoomKeepingCenter(Number(zoomSlider.value || MIN_ZOOM));
+  });
+
+  zoomOutBtn?.addEventListener('click', () => {
+    setZoomKeepingCenter(zoom - ZOOM_STEP);
+  });
+
+  zoomInBtn?.addEventListener('click', () => {
+    setZoomKeepingCenter(zoom + ZOOM_STEP);
   });
 
   resetBtn?.addEventListener('click', () => {
-    zoom = 1;
+    if (!activeSource || isAvatarUploading) return;
+    zoom = MIN_ZOOM;
     offsetX = 0;
     offsetY = 0;
-    if (zoomSlider) zoomSlider.value = '1';
-    renderCropPreview();
+    syncZoomControls();
+    scheduleCropRender();
   });
 
   closeBtn?.addEventListener('click', closeCropModal);
@@ -8660,9 +8975,42 @@ on('walletQuickHistoryBtn', 'click', () => {
   cropModal.addEventListener('click', (e) => {
     if (e.target === cropModal) closeCropModal();
   });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !cropModal.classList.contains('hidden')) {
+      closeCropModal();
+    }
+  });
+
+  async function uploadAvatarBlobWithRetry(blob, signal) {
+    const attemptUpload = async () => {
+      const headers = {
+        'Content-Type': blob.type || 'image/webp',
+        'X-Requested-With': 'XMLHttpRequest'
+      };
+      if (authToken && authToken !== '__cookie_session__') {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
+      return fetch('/api/user/avatar', {
+        method: 'POST',
+        headers,
+        body: blob,
+        credentials: 'same-origin',
+        signal
+      });
+    };
+
+    let res = await attemptUpload();
+    if (res.status === 401 && typeof refreshAuthSession === 'function') {
+      const refreshed = await refreshAuthSession();
+      if (refreshed) {
+        res = await attemptUpload();
+      }
+    }
+    return res;
+  }
 
   confirmBtn?.addEventListener('click', async () => {
-    if (!activeImage || isAvatarUploading) return;
+    if (!activeSource || isAvatarUploading) return;
     if (!authToken || !currentUser) {
       setCropError('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
       return;
@@ -8670,9 +9018,9 @@ on('walletQuickHistoryBtn', 'click', () => {
 
     isAvatarUploading = true;
     setCropError('');
-    confirmBtn.disabled = true;
-    confirmBtn.textContent = 'Đang tải ảnh...';
-    if (cancelBtn) cancelBtn.disabled = true;
+    syncZoomControls();
+    if (confirmLabelEl) confirmLabelEl.textContent = 'Đang lưu...';
+    saveSpinnerEl?.classList.remove('hidden');
     spinnerEl?.classList.remove('hidden');
 
     const controller = new AbortController();
@@ -8680,18 +9028,7 @@ on('walletQuickHistoryBtn', 'click', () => {
 
     try {
       const blob = await exportCompressedBlob();
-      const headers = { 'Content-Type': blob.type || 'image/webp' };
-      if (authToken && authToken !== '__cookie_session__') {
-        headers.Authorization = `Bearer ${authToken}`;
-      }
-
-      const res = await fetch('/api/user/avatar', {
-        method: 'POST',
-        headers,
-        body: blob,
-        credentials: 'same-origin',
-        signal: controller.signal
-      });
+      const res = await uploadAvatarBlobWithRetry(blob, controller.signal);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || `Không thể lưu ảnh đại diện (${res.status}).`);
@@ -8738,10 +9075,10 @@ on('walletQuickHistoryBtn', 'click', () => {
     } finally {
       clearTimeout(timeoutId);
       isAvatarUploading = false;
-      confirmBtn.disabled = false;
-      confirmBtn.textContent = 'Lưu ảnh đại diện';
-      if (cancelBtn) cancelBtn.disabled = false;
+      if (confirmLabelEl) confirmLabelEl.textContent = 'Lưu ảnh đại diện';
+      saveSpinnerEl?.classList.add('hidden');
       spinnerEl?.classList.add('hidden');
+      syncZoomControls();
     }
   });
 })();
