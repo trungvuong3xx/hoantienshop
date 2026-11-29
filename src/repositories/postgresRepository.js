@@ -36,6 +36,15 @@ function buildPaginationMeta(total, page, limit) {
  * Query orders with search, status/platform/user filtering, and server-side pagination.
  * Supports optional SQL query execution when PostgreSQL pool is active and preferSql=true.
  */
+function parseDateBoundaryMs(dateStr, endOfDay = false) {
+  const s = String(dateStr || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  // Interpret YYYY-MM-DD in Vietnam time (UTC+7)
+  const iso = `${s}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}+07:00`;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 async function queryOrdersPaginated(db, opts = {}) {
   const { page, limit } = normalizePagination(opts);
   const q = String(opts.q || '').trim().toLowerCase();
@@ -43,8 +52,10 @@ async function queryOrdersPaginated(db, opts = {}) {
   const platform = String(opts.platform || '').trim().toLowerCase();
   const userId = opts.userId ? String(opts.userId) : '';
   const userCode = opts.userCode ? String(opts.userCode).toUpperCase() : '';
+  const dateFromMs = parseDateBoundaryMs(opts.dateFrom, false);
+  const dateToMs = parseDateBoundaryMs(opts.dateTo, true);
 
-  logger.logEnter('queryOrdersPaginated', { page, limit, hasQuery: Boolean(q), status, platform });
+  logger.logEnter('queryOrdersPaginated', { page, limit, hasQuery: Boolean(q), status, platform, hasDateRange: Boolean(dateFromMs || dateToMs) });
 
   const pool = opts.preferSql ? getPgPool() : null;
   if (pool) {
@@ -64,6 +75,14 @@ async function queryOrdersPaginated(db, opts = {}) {
       if (platform && ['shopee', 'tiktok'].includes(platform)) {
         params.push(platform);
         conditions.push(`platform = $${params.length}`);
+      }
+      if (dateFromMs !== null) {
+        params.push(new Date(dateFromMs).toISOString());
+        conditions.push(`created_at >= $${params.length}`);
+      }
+      if (dateToMs !== null) {
+        params.push(new Date(dateToMs).toISOString());
+        conditions.push(`created_at <= $${params.length}`);
       }
       if (q) {
         params.push(`%${q}%`);
@@ -110,6 +129,18 @@ async function queryOrdersPaginated(db, opts = {}) {
   if (platform && ['shopee', 'tiktok'].includes(platform)) {
     filtered = filtered.filter((o) => String(o.platform || '').toLowerCase() === platform);
   }
+  if (dateFromMs !== null) {
+    filtered = filtered.filter((o) => {
+      const ts = Date.parse(o.createdAt || '');
+      return Number.isFinite(ts) && ts >= dateFromMs;
+    });
+  }
+  if (dateToMs !== null) {
+    filtered = filtered.filter((o) => {
+      const ts = Date.parse(o.createdAt || '');
+      return Number.isFinite(ts) && ts <= dateToMs;
+    });
+  }
   if (q) {
     filtered = filtered.filter((o) => {
       const sn = String(o.orderSn || '').toLowerCase();
@@ -129,6 +160,59 @@ async function queryOrdersPaginated(db, opts = {}) {
 
   logger.logLeave('queryOrdersPaginated', { source: 'memory', total, returned: items.length });
   return { items, pagination };
+}
+
+/**
+ * Compute status counts (all, pending, approved, cancelled) for admin order filter chips,
+ * respecting current search query `q`, `platform`, and date range (ignoring `status` filter).
+ */
+function computeOrderStatusCounts(db, opts = {}) {
+  const q = String(opts.q || '').trim().toLowerCase();
+  const platform = String(opts.platform || '').trim().toLowerCase();
+  const dateFromMs = parseDateBoundaryMs(opts.dateFrom, false);
+  const dateToMs = parseDateBoundaryMs(opts.dateTo, true);
+  let list = Array.isArray(db?.orders) ? db.orders : [];
+
+  if (platform && ['shopee', 'tiktok'].includes(platform)) {
+    list = list.filter((o) => String(o.platform || '').toLowerCase() === platform);
+  }
+  if (dateFromMs !== null) {
+    list = list.filter((o) => {
+      const ts = Date.parse(o.createdAt || '');
+      return Number.isFinite(ts) && ts >= dateFromMs;
+    });
+  }
+  if (dateToMs !== null) {
+    list = list.filter((o) => {
+      const ts = Date.parse(o.createdAt || '');
+      return Number.isFinite(ts) && ts <= dateToMs;
+    });
+  }
+  if (q) {
+    list = list.filter((o) => {
+      const sn = String(o.orderSn || '').toLowerCase();
+      const prod = String(o.productName || '').toLowerCase();
+      const code = String(o.userCode || '').toLowerCase();
+      const clk = String(o.clickId || '').toLowerCase();
+      return sn.includes(q) || prod.includes(q) || code.includes(q) || clk.includes(q);
+    });
+  }
+
+  let pending = 0;
+  let approved = 0;
+  let cancelled = 0;
+  for (const o of list) {
+    const st = String(o.status || 'pending').toLowerCase();
+    if (st === 'approved') approved += 1;
+    else if (st === 'cancelled') cancelled += 1;
+    else pending += 1;
+  }
+  return {
+    all: list.length,
+    pending,
+    approved,
+    cancelled
+  };
 }
 
 /**
@@ -295,6 +379,7 @@ async function countUserOrderStatuses(db, opts = {}) {
 module.exports = {
   normalizePagination,
   queryOrdersPaginated,
+  computeOrderStatusCounts,
   countUserOrderStatuses,
   queryUsersPaginated,
   queryWithdrawalsPaginated

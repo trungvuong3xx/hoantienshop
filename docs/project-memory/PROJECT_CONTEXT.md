@@ -1,6 +1,6 @@
 # PROJECT CONTEXT — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-11-28  
+> **Cập nhật lần cuối:** 2026-11-29  
 > **Nguồn xác minh:** Source code thực tế tại nhánh `main` (`server.js`, `package.json`, `vercel.json`, `src/`, `public/`, `.github/workflows/`).  
 > **Nguyên tắc:** Tài liệu này giúp nắm nhanh ngữ cảnh; **source code hiện tại luôn là chân lý tối thượng (source of truth)**.
 
@@ -60,8 +60,8 @@
   * `npm test` (toàn bộ bộ test trong `tests/run_all_tests.js`).
   * Kiểm thử chuyên biệt khi sửa module liên quan: `npm run test:browser`, `npm run test:csv:browser`, `npm run test:compare-accuracy`, `npm run test:postgres`.
 * **Deploy:** Push lên nhánh `main` $\rightarrow$ GitHub Actions chạy `verify.yml` & Vercel tự động deploy lên `https://hoantiensan.online` (region `sin1`).
-* **PWA Cache:** Khi sửa file trong `public/`, phải bump query version trong `public/index.html` và `CACHE_NAME` + `SHELL_ASSETS` trong `public/sw.js` (hiện tại: `lila-pwa-v38`, `styles.css?v=2.9.21`, `app.js?v=2.9.21`).
+* **PWA Cache:** Khi sửa file trong `public/`, phải bump query version trong `public/index.html` và `CACHE_NAME` + `SHELL_ASSETS` trong `public/sw.js` (hiện tại: `lila-pwa-v69`, `styles.css?v=2.9.46`, `app.js?v=2.9.44`, `adminMobile.css?v=5`, `adminMobile.js?v=4`).
 
-## 6. Trạng thái hiện tại (2026-11-28)
+## 6. Trạng thái hiện tại (2026-11-29)
 * **Production:** Hoạt động ổn định trên Vercel (`sin1`) + Neon PostgreSQL + Upstash Redis.
 * **Các tính năng đã chạy thực tế:** Dán link 1 chạm Shopee/TikTok, So sánh giá 2 chiều (động cơ `src/services/compare/*`), AccessTrade Postback 24/7 + API Sync + Vercel Cron (`0 3 * * *` UTC), Ví & Sổ cái Ledger, Rút tiền VietQR, VIP 4 hạng, Bảng xếp hạng (Đại Gia LiLa / Vua Hoàn Tiền), Giới thiệu bạn bè, Upload Avatar có crop, Thông báo chuông + Broadcast, Shiba Companion, iOS A2HS Bottom Sheet, Modal Quản lý thành viên (Desktop 2 cột / Mobile Bottom Sheet).

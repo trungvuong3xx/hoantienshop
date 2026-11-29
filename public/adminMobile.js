@@ -6,8 +6,8 @@
   const nav = root.querySelector('.admin-tabs-nav');
   root.querySelector('.admin-banner').after(nav);
   const mobile = window.matchMedia('(max-width: 640px)');
-  const mobileNames = { orders: 'Đơn', withdrawals: 'Rút tiền', users: 'Khách', settings: 'Cài đặt' };
-  const desktopNames = { orders: 'Đơn Hàng & Đối Soát', withdrawals: 'Yêu Cầu Rút Tiền', users: 'Thành Viên', settings: 'Cấu Hình Hệ Thống' };
+  const mobileNames = { orders: 'Đơn', withdrawals: 'Rút tiền', users: 'Khách', analytics: 'Thống kê', settings: 'Cài đặt' };
+  const desktopNames = { orders: 'Đơn Hàng & Đối Soát', withdrawals: 'Yêu Cầu Rút Tiền', users: 'Thành Viên', analytics: 'LiLa Analytics', settings: 'Cấu Hình Hệ Thống' };
   nav.querySelectorAll('[data-admin-tab]').forEach(button => {
     button.setAttribute('aria-controls', ADMIN_TAB_PANES[button.dataset.adminTab]);
   });
@@ -42,9 +42,6 @@
       tools.open = false;
       tools.hidden = true;
     }
-    root.querySelectorAll('.admin-settings-grid > details.admin-card').forEach(section => {
-      section.open = !isMob;
-    });
   };
   syncResponsiveChrome();
   // Frequent work comes before occasional import and message tools.
@@ -96,7 +93,7 @@
           btn.setAttribute('title', 'Quản lý thành viên');
         });
         const group = row.querySelector('.admin-action-group');
-        if (group) {
+        if (group && !group.querySelector('.ord-more-menu')) {
           const secondary = [...group.children].filter(e => e.matches('button') && !e.matches('[data-ord-action="approve"], [data-wd-action="paid"]'));
           if (secondary.length) {
             const more = document.createElement('details');
@@ -127,17 +124,5 @@
     new MutationObserver(decorate).observe(body, { childList: true });
     decorate();
   });
-  // Balance preview and field layout now live directly in index.html + app.js.
-  // Collapse settings into named sections without changing field IDs or save payloads.
-  root.querySelectorAll('.admin-settings-grid > .admin-card').forEach(card => {
-    const section = document.createElement('details'); section.className = card.className; section.open = !mobile.matches;
-    const summary = document.createElement('summary'); summary.className = 'admin-settings-summary';
-    const head = card.querySelector('.admin-card-head'); summary.append(head);
-    section.append(summary); while (card.firstChild) section.append(card.firstChild);
-    card.replaceWith(section);
-  });
-  const settings = document.getElementById('admTabSettings');
-  const hint = settings.querySelector('.save-bar-hint');
-  settings.addEventListener('input', () => { hint.textContent = 'Có thay đổi chưa lưu'; });
-  settings.addEventListener('change', () => { hint.textContent = 'Có thay đổi chưa lưu'; });
+  // Balance preview, field layout, and Admin Settings Hub live in index.html + app.js + adminSettingsHub.js.
 })();

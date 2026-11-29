@@ -82,6 +82,21 @@ const {
   getUserNotifications,
   markNotificationsRead
 } = require('./notificationService');
+const {
+  REWARD_PRESETS,
+  getNormalizedLeaderboardConfigV2,
+  estimateBoardBudget,
+  getActiveUserCosmetics,
+  previewSeasonSettlement,
+  settleSeasonRewards,
+  revokeLeaderboardReward,
+  applyActiveBoostForUserOrder,
+  listSeasonHistory,
+  autoSnapshotEndedSeasons,
+  getPublicSeasonHallOfFame,
+  getUserSeasonHistory,
+  getSeasonRoiReport
+} = require('./loyalty/rewardEngine');
 const { convertTextLinks } = require('./converterService');
 const {
   convertShopeeLink,
@@ -145,6 +160,7 @@ const {
 } = require('./webhookSecurityService');
 const {
   queryOrdersPaginated,
+  computeOrderStatusCounts,
   countUserOrderStatuses,
   queryUsersPaginated,
   queryWithdrawalsPaginated
@@ -563,6 +579,19 @@ function upsertNetworkOrder(db, {
       existing.claimPending = true;
     }
     existing.updatedAt = new Date().toISOString();
+    if (existing.userId && existing.status === 'approved' && !existing.boostAppliedVnd && Number(existing.netCommission || 0) > 0) {
+      const targetUser = (db.users || []).find((u) => u.id === existing.userId);
+      const activeBoost = targetUser ? getActiveUserCosmetics(targetUser).activeBoost : null;
+      if (activeBoost && activeBoost.percent > 0) {
+        const remCap = Math.max(0, Number(activeBoost.maxCapVnd || 0) - Number(activeBoost.usedAmountVnd || 0));
+        const extra = Math.min(Math.round((Number(existing.netCommission) * activeBoost.percent) / 100), remCap);
+        if (extra > 0) {
+          existing.userCashbackAmount = Number(existing.userCashbackAmount || 0) + extra;
+          existing.boostAppliedVnd = extra;
+          void applyActiveBoostForUserOrder({ db, userObj: targetUser, netCommission: Number(existing.netCommission) }).catch(() => {});
+        }
+      }
+    }
     if (existing.userId && prevStatus !== existing.status && (existing.status === 'approved' || existing.status === 'cancelled')) {
       notifyOrderEvent(existing, existing.status);
     }
@@ -606,6 +635,18 @@ function upsertNetworkOrder(db, {
     updatedAt: new Date().toISOString()
   };
   db.orders.unshift(created);
+  if (created.userId && created.status === 'approved' && !created.boostAppliedVnd && Number(created.netCommission || 0) > 0 && matchedUser) {
+    const activeBoost = getActiveUserCosmetics(matchedUser).activeBoost;
+    if (activeBoost && activeBoost.percent > 0) {
+      const remCap = Math.max(0, Number(activeBoost.maxCapVnd || 0) - Number(activeBoost.usedAmountVnd || 0));
+      const extra = Math.min(Math.round((Number(created.netCommission) * activeBoost.percent) / 100), remCap);
+      if (extra > 0) {
+        created.userCashbackAmount = Number(created.userCashbackAmount || 0) + extra;
+        created.boostAppliedVnd = extra;
+        void applyActiveBoostForUserOrder({ db, userObj: matchedUser, netCommission: Number(created.netCommission) }).catch(() => {});
+      }
+    }
+  }
   if (created.userId) {
     const initialEvt =
       created.status === 'approved'
@@ -1063,7 +1104,7 @@ function registerCashbackRoutes(app) {
       siteName: s.siteName || 'LiLa',
       cashbackPercent: Number(s.cashbackPercent || 70),
       taxDeductPercent: Number(s.taxDeductPercent ?? 10),
-      referralBonusPercent: Number(s.referralBonusPercent ?? 5),
+      referralBonusPercent: Number(s.referralBonusPercent ?? 0),
       referralBountyAmount: Number(s.referralBountyAmount ?? 10000),
       minWithdrawAmount: Number(s.minWithdrawAmount || 50000),
       supportZalo: s.supportZalo || '',
@@ -1788,6 +1829,7 @@ function registerCashbackRoutes(app) {
           vipTier: tier.code,
           vipTierName: tier.name,
           vipTierIcon: tier.icon,
+          activeCosmetics: getActiveUserCosmetics(u),
           totalSpend,
           totalCashback,
           approvedOrderCount,
@@ -1941,6 +1983,7 @@ function registerCashbackRoutes(app) {
         approvedOrderCount: entry.approvedOrderCount || 0,
         rankDelta: kind === 'cashback' ? (entry.cashbackRankDelta ?? null) : (entry.spendRankDelta ?? null),
         badges: Array.isArray(entry.badges) ? entry.badges : [],
+        activeCosmetics: maskAnon ? null : (entry.activeCosmetics || null),
         aboveRank,
         gapToAbove,
         progressToAbove
@@ -2030,6 +2073,7 @@ function registerCashbackRoutes(app) {
         daysRemaining: seasonWindow.daysRemaining
       },
       rewards: getNormalizedLeaderboardRewards(db.settings),
+      configV2: getNormalizedLeaderboardConfigV2(db.settings),
       vipTiers: getNormalizedVipTiers(db.settings)
     });
   });
@@ -3527,7 +3571,22 @@ function registerCashbackRoutes(app) {
       await pruneOldAnalyticsRecords(90).catch((anErr) => {
         logger.warning('GET /api/cron/sync-shopee', 'Analytics 90-day prune failed', { error: anErr.message });
       });
-      return res.json({ status: 'ok', ...out, ...(pruned ? { pruned } : {}) });
+      const loyaltyAutoSnap = await autoSnapshotEndedSeasons({
+        db: ensureDbLoaded(),
+        computeRankedListForWindow: (dbRef, boardType, prevWin) => {
+          const { rankedSpend, rankedCashback } = computeLeaderboardData(dbRef, {
+            activePeriod: prevWin.periodMode,
+            startMs: prevWin.startMs,
+            endMs: prevWin.endMs,
+            label: prevWin.label
+          });
+          return boardType === 'cashback' ? rankedCashback : rankedSpend;
+        }
+      }).catch((lErr) => {
+        logger.warning('GET /api/cron/sync-shopee', 'Loyalty auto-snapshot failed', { error: lErr.message });
+        return null;
+      });
+      return res.json({ status: 'ok', ...out, ...(pruned ? { pruned } : {}), ...(loyaltyAutoSnap ? { loyaltyAutoSnap } : {}) });
     } catch (err) {
       logger.error('GET /api/cron/sync-shopee', 'Cron sync error', { error: err.message });
       return res.status(500).json({ error: 'Đã có lỗi xảy ra trên hệ thống.' });
@@ -3719,15 +3778,45 @@ function registerCashbackRoutes(app) {
     let totalNetCommission = 0;
     let totalUserCashback = 0;
     let totalAdminProfit = 0;
+    let confirmedNetCommission = 0;
+    let confirmedUserCashback = 0;
+    let confirmedAdminProfit = 0;
+    let confirmedOrdersCount = 0;
+    let pendingNetCommission = 0;
+    let pendingUserCashback = 0;
+    let pendingAdminProfit = 0;
+    let pendingOrdersCount = 0;
+    let cancelledOrdersCount = 0;
 
     for (const o of db.orders) {
-      if (o.status !== 'cancelled') {
-        totalGrossCommission += Number(o.grossCommission || o.totalCommission || 0);
-        totalNetCommission += Number(o.netCommission || o.totalCommission || 0);
-        totalUserCashback += Number(o.userCashbackAmount || 0);
-        totalAdminProfit += Number(o.adminShareAmount || 0);
+      if (o.status === 'cancelled') {
+        cancelledOrdersCount++;
+        continue;
+      }
+      const gross = Number(o.grossCommission || o.totalCommission || 0);
+      const net = Number(o.netCommission || o.totalCommission || 0);
+      const cb = Number(o.userCashbackAmount || 0);
+      const profit = Number(o.adminShareAmount ?? Math.max(0, net - cb));
+
+      totalGrossCommission += gross;
+      totalNetCommission += net;
+      totalUserCashback += cb;
+      totalAdminProfit += profit;
+
+      if (o.status === 'approved') {
+        confirmedNetCommission += net;
+        confirmedUserCashback += cb;
+        confirmedAdminProfit += profit;
+        confirmedOrdersCount++;
+      } else {
+        pendingNetCommission += net;
+        pendingUserCashback += cb;
+        pendingAdminProfit += profit;
+        pendingOrdersCount++;
       }
     }
+    const avgAdminMarginPercent =
+      totalNetCommission > 0 ? Number(((totalAdminProfit / totalNetCommission) * 100).toFixed(1)) : 0;
 
     const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
     const host = req.headers['x-forwarded-host'] || req.headers.host || process.env.APP_HOST || 'hoantiensan.online';
@@ -3771,6 +3860,15 @@ function registerCashbackRoutes(app) {
     safeSettings.zaloWidgetEnabled = db.settings.zaloWidgetEnabled ?? true;
     safeSettings.vipTiersEnabled = db.settings.vipTiersEnabled !== false;
     safeSettings.vipTiers = getNormalizedVipTiers(db.settings);
+    safeSettings.leaderboardSeason = getNormalizedLeaderboardSeason(db.settings);
+    safeSettings.leaderboardRewards = getNormalizedLeaderboardRewards(db.settings);
+    safeSettings.settingsVersion = Number(db.settings.settingsVersion || 1);
+    safeSettings.securityStatus = {
+      hasTurnstile: Boolean(process.env.TURNSTILE_SITE_KEY || db.settings.turnstileSiteKey),
+      hasSettingsEncryption: Boolean(process.env.SETTINGS_ENCRYPTION_KEY || process.env.JWT_SECRET || process.env.AUTH_SECRET),
+      hasEmailOtp: resolveMailConfig(db.settings).enabled,
+      role: req.adminUser?.role || 'admin'
+    };
 
     const isSuperAdmin = req.adminUser?.role === 'admin';
     const revealRequested = Boolean(
@@ -3781,12 +3879,13 @@ function registerCashbackRoutes(app) {
     const shouldReveal = isSuperAdmin && revealRequested;
 
     safeSettings.postbackToken = shouldReveal ? (db.settings.postbackToken || postbackToken) : '***';
-    safeSettings.shopeeAppSecret = shouldReveal ? (db.settings.shopeeAppSecret || process.env.SHOPEE_APP_SECRET || '') : '***';
-    safeSettings.tiktokAppSecret = shouldReveal ? (db.settings.tiktokAppSecret || process.env.TIKTOK_APP_SECRET || '') : '***';
-    safeSettings.turnstileSecretKey = shouldReveal ? (db.settings.turnstileSecretKey || process.env.TURNSTILE_SECRET_KEY || '') : '***';
-    safeSettings.tiktokAccessToken = shouldReveal ? (db.settings.tiktokAccessToken || '') : '***';
-    safeSettings.accesstradeApiKey = shouldReveal ? (db.settings.accesstradeApiKey || '') : '***';
-    safeSettings.addlivetagApiKey = shouldReveal ? (db.settings.addlivetagApiKey || '') : '***';
+    safeSettings.shopeeAppSecret = shouldReveal ? (db.settings.shopeeAppSecret || process.env.SHOPEE_APP_SECRET || '') : (db.settings.shopeeAppSecret || process.env.SHOPEE_APP_SECRET ? '***' : '');
+    safeSettings.tiktokAppSecret = shouldReveal ? (db.settings.tiktokAppSecret || process.env.TIKTOK_APP_SECRET || '') : (db.settings.tiktokAppSecret || process.env.TIKTOK_APP_SECRET ? '***' : '');
+    safeSettings.turnstileSecretKey = shouldReveal ? (db.settings.turnstileSecretKey || process.env.TURNSTILE_SECRET_KEY || '') : (db.settings.turnstileSecretKey || process.env.TURNSTILE_SECRET_KEY ? '***' : '');
+    safeSettings.tiktokAccessToken = shouldReveal ? (db.settings.tiktokAccessToken || '') : (db.settings.tiktokAccessToken ? '***' : '');
+    safeSettings.accesstradeApiKey = shouldReveal ? (db.settings.accesstradeApiKey || '') : (db.settings.accesstradeApiKey || process.env.ACCESSTRADE_API_KEY ? '***' : '');
+    safeSettings.addlivetagApiKey = shouldReveal ? (db.settings.addlivetagApiKey || '') : (db.settings.addlivetagApiKey || process.env.ADDLIVETAG_API_KEY ? '***' : '');
+    safeSettings.resendApiKey = shouldReveal ? (db.settings.resendApiKey || process.env.RESEND_API_KEY || '') : (db.settings.resendApiKey || process.env.RESEND_API_KEY ? '***' : '');
     safeSettings.postbackUrlTemplate = postbackUrlTemplate;
 
     const ordersPageResult = await queryOrdersPaginated(db, {
@@ -3817,10 +3916,24 @@ function registerCashbackRoutes(app) {
         totalCommission: Math.round(totalNetCommission),
         totalUserCashback: Math.round(totalUserCashback),
         totalAdminProfit: Math.round(totalAdminProfit),
+        confirmedCommission: Math.round(confirmedNetCommission),
+        confirmedUserCashback: Math.round(confirmedUserCashback),
+        confirmedAdminProfit: Math.round(confirmedAdminProfit),
+        pendingCommission: Math.round(pendingNetCommission),
+        pendingUserCashback: Math.round(pendingUserCashback),
+        pendingAdminProfit: Math.round(pendingAdminProfit),
+        confirmedOrdersCount,
+        pendingOrdersCount,
+        cancelledOrdersCount,
+        avgAdminMarginPercent,
         pendingWithdrawals: db.withdrawals.filter((w) => w.status === 'pending').length
       },
       settings: safeSettings,
       orders: ordersPageResult.items,
+      orderStatusCounts: computeOrderStatusCounts(db, {
+        q: req.query.orderQ || '',
+        platform: req.query.orderPlatform || ''
+      }),
       withdrawals: withdrawalsPageResult.items,
       users: usersPageResult.items,
       clicks: db.clicks.slice(0, 50),
@@ -3837,24 +3950,196 @@ function registerCashbackRoutes(app) {
     });
   }));
 
+  function computeAdminOrderKpiStats(db) {
+    let totalGrossCommission = 0;
+    let totalNetCommission = 0;
+    let totalUserCashback = 0;
+    let totalAdminProfit = 0;
+    let confirmedNetCommission = 0;
+    let confirmedUserCashback = 0;
+    let confirmedAdminProfit = 0;
+    let pendingNetCommission = 0;
+    let pendingUserCashback = 0;
+    let pendingAdminProfit = 0;
+    let confirmedOrdersCount = 0;
+    let pendingOrdersCount = 0;
+    let cancelledOrdersCount = 0;
+
+    for (const o of db.orders) {
+      const st = String(o.status || 'pending').toLowerCase();
+      if (st === 'cancelled') {
+        cancelledOrdersCount += 1;
+        continue;
+      }
+      const gross = Number(o.grossCommission || o.totalCommission || 0);
+      const net = Number(o.netCommission || o.totalCommission || 0);
+      const cb = Number(o.userCashbackAmount || 0);
+      const prof = Number(o.adminShareAmount ?? Math.max(0, net - cb));
+
+      totalGrossCommission += gross;
+      totalNetCommission += net;
+      totalUserCashback += cb;
+      totalAdminProfit += prof;
+
+      if (st === 'approved') {
+        confirmedOrdersCount += 1;
+        confirmedNetCommission += net;
+        confirmedUserCashback += cb;
+        confirmedAdminProfit += prof;
+      } else {
+        pendingOrdersCount += 1;
+        pendingNetCommission += net;
+        pendingUserCashback += cb;
+        pendingAdminProfit += prof;
+      }
+    }
+    const avgAdminMarginPercent =
+      totalNetCommission > 0 ? Math.round((totalAdminProfit / totalNetCommission) * 1000) / 10 : 0;
+
+    return {
+      totalUsers: db.users.filter((u) => !u.isDeleted).length,
+      totalOrders: db.orders.length,
+      totalGrossCommission: Math.round(totalGrossCommission),
+      totalCommission: Math.round(totalNetCommission),
+      totalUserCashback: Math.round(totalUserCashback),
+      totalAdminProfit: Math.round(totalAdminProfit),
+      confirmedCommission: Math.round(confirmedNetCommission),
+      confirmedUserCashback: Math.round(confirmedUserCashback),
+      confirmedAdminProfit: Math.round(confirmedAdminProfit),
+      pendingCommission: Math.round(pendingNetCommission),
+      pendingUserCashback: Math.round(pendingUserCashback),
+      pendingAdminProfit: Math.round(pendingAdminProfit),
+      confirmedOrdersCount,
+      pendingOrdersCount,
+      cancelledOrdersCount,
+      avgAdminMarginPercent,
+      pendingWithdrawals: db.withdrawals.filter((w) => w.status === 'pending').length
+    };
+  }
+
   // Dedicated server-side paginated & searchable admin endpoints
   app.get('/api/admin/orders', requireAdmin, asyncHandler(async (req, res) => {
     logger.logEnter('GET /api/admin/orders');
     await reloadStateFromPostgres();
     const db = ensureDbLoaded();
+    const dateFrom = req.query.dateFrom || '';
+    const dateTo = req.query.dateTo || '';
     const result = await queryOrdersPaginated(db, {
       page: req.query.page || 1,
       limit: req.query.limit || 50,
       q: req.query.q || '',
       status: req.query.status || '',
       platform: req.query.platform || '',
+      dateFrom,
+      dateTo,
       preferSql: req.query.preferSql === 'true'
     });
+    const statusCounts = computeOrderStatusCounts(db, {
+      q: req.query.q || '',
+      platform: req.query.platform || '',
+      dateFrom,
+      dateTo
+    });
+    const payload = { orders: result.items, pagination: result.pagination, statusCounts };
+    if (req.query.includeStats === '1' || req.query.includeStats === 'true') {
+      payload.stats = computeAdminOrderKpiStats(db);
+    }
     logger.logLeave('GET /api/admin/orders', {
       page: result.pagination.page,
       total: result.pagination.total
     });
-    return res.json({ orders: result.items, pagination: result.pagination });
+    return res.json(payload);
+  }));
+
+  app.get('/api/admin/orders/export', requireAdmin, asyncHandler(async (req, res) => {
+    logger.logEnter('GET /api/admin/orders/export');
+    await reloadStateFromPostgres();
+    const db = ensureDbLoaded();
+    const result = await queryOrdersPaginated(db, {
+      page: 1,
+      limit: 10000,
+      q: req.query.q || '',
+      status: req.query.status || '',
+      platform: req.query.platform || '',
+      dateFrom: req.query.dateFrom || '',
+      dateTo: req.query.dateTo || ''
+    });
+
+    const escapeCsvCell = (val) => {
+      let str = String(val ?? '');
+      // Guard against Excel CSV formula injection
+      if (/^[=+\-@\t\r]/.test(str)) {
+        str = `'${str}`;
+      }
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+    const excelTextCell = (val) => {
+      const clean = String(val ?? '').replace(/"/g, '""');
+      return `"=""${clean}"""`;
+    };
+    const fmtVnDate = (iso) => {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      const vn = new Date(d.getTime() + 7 * 3600 * 1000);
+      const dd = String(vn.getUTCDate()).padStart(2, '0');
+      const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+      const yyyy = vn.getUTCFullYear();
+      const hh = String(vn.getUTCHours()).padStart(2, '0');
+      const mi = String(vn.getUTCMinutes()).padStart(2, '0');
+      return `${dd}/${mm}/${yyyy} ${hh}:${mi}`;
+    };
+    const statusLabelMap = { pending: 'Chờ đối soát', approved: 'Đã duyệt', cancelled: 'Đã hủy' };
+
+    const headers = [
+      'Ngày tạo (VN)',
+      'Mã đơn hàng',
+      'Sàn',
+      'Mã khách',
+      'Tên sản phẩm',
+      'Giá trị đơn (VND)',
+      'Hoa hồng gốc (VND)',
+      'Thuế (VND)',
+      'Hoa hồng sau thuế (VND)',
+      'Tỷ lệ hoàn (%)',
+      'Hoàn khách (VND)',
+      'Lợi nhuận ròng (VND)',
+      'Trạng thái'
+    ];
+    const rows = [headers.map(escapeCsvCell).join(',')];
+
+    for (const o of result.items) {
+      const st = String(o.status || 'pending').toLowerCase();
+      const gross = Math.round(Number(o.grossCommission || o.totalCommission || 0));
+      const tax = Math.round(Number(o.taxAmount || 0));
+      const net = Math.round(Number(o.netCommission || o.totalCommission || 0));
+      const cb = Math.round(Number(o.userCashbackAmount || 0));
+      const profit = st === 'cancelled' ? 0 : Math.round(Number(o.adminShareAmount ?? Math.max(0, net - cb)));
+      const rate = o.lockedCashbackRate ?? o.cashbackRate ?? '';
+      rows.push([
+        escapeCsvCell(fmtVnDate(o.createdAt)),
+        excelTextCell(o.orderSn || ''),
+        escapeCsvCell(String(o.platform || 'shopee').toLowerCase() === 'tiktok' ? 'TikTok Shop' : 'Shopee'),
+        escapeCsvCell(o.userCode || 'GUEST'),
+        escapeCsvCell(o.productName || ''),
+        Math.round(Number(o.orderAmount || 0)),
+        gross,
+        tax,
+        net,
+        escapeCsvCell(rate !== '' ? `${rate}%` : ''),
+        cb,
+        profit,
+        escapeCsvCell(statusLabelMap[st] || st)
+      ].join(','));
+    }
+
+    const todayStr = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+    const csvContent = '\uFEFF' + rows.join('\r\n');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="lila-don-hang-${todayStr}.csv"`);
+    res.setHeader('Cache-Control', 'no-store');
+    logger.logLeave('GET /api/admin/orders/export', { exportedCount: result.items.length });
+    return res.send(csvContent);
   }));
 
   app.get('/api/admin/orders/:orderSn/accesstrade-details', requireAdmin, asyncHandler(async (req, res) => {
@@ -3949,11 +4234,18 @@ function registerCashbackRoutes(app) {
       q: req.query.q || '',
       status: req.query.status || ''
     });
+    const userById = new Map((db.users || []).map((u) => [u.id, u]));
+    const enrichedItems = (result.items || []).map((w) => {
+      const u = userById.get(w.userId);
+      const cosmetics = u ? getActiveUserCosmetics(u) : null;
+      const hasFastWithdrawPerk = Boolean(cosmetics?.perks?.some((p) => p.code === 'fast_withdraw'));
+      return { ...w, hasFastWithdrawPerk };
+    });
     logger.logLeave('GET /api/admin/withdrawals', {
       page: result.pagination.page,
       total: result.pagination.total
     });
-    return res.json({ withdrawals: result.items, pagination: result.pagination });
+    return res.json({ withdrawals: enrichedItems, pagination: result.pagination });
   }));
 
   // Reveal raw postback URL on explicit admin request
@@ -3998,6 +4290,13 @@ function registerCashbackRoutes(app) {
     safeSettings.zaloWidgetEnabled = db.settings.zaloWidgetEnabled ?? true;
     safeSettings.leaderboardSeason = getNormalizedLeaderboardSeason(db.settings);
     safeSettings.leaderboardRewards = getNormalizedLeaderboardRewards(db.settings);
+    safeSettings.settingsVersion = Number(db.settings.settingsVersion || 1);
+    safeSettings.securityStatus = {
+      hasTurnstile: Boolean(process.env.TURNSTILE_SITE_KEY || db.settings.turnstileSiteKey),
+      hasSettingsEncryption: Boolean(process.env.SETTINGS_ENCRYPTION_KEY || process.env.JWT_SECRET || process.env.AUTH_SECRET),
+      hasEmailOtp: resolveMailConfig(db.settings).enabled,
+      role: req.adminUser?.role || 'admin'
+    };
     const secretEnvFallbacks = {
       postbackToken,
       shopeeAppSecret: process.env.SHOPEE_APP_SECRET || '',
@@ -4015,8 +4314,39 @@ function registerCashbackRoutes(app) {
       }
     }
 
+    const recentSettingsChanges = (Array.isArray(db.auditLogs) ? db.auditLogs : [])
+      .filter((a) => a && a.action === 'update_settings')
+      .slice(0, 15)
+      .map((a) => ({
+        id: a.id,
+        adminName: a.adminName || 'Quản Trị Viên',
+        createdAt: a.createdAt,
+        keysUpdated: Array.isArray(a.details?.keysUpdated) ? a.details.keysUpdated : [],
+        changes: a.details?.changes && typeof a.details.changes === 'object' ? a.details.changes : null,
+        passwordChanged: Boolean(a.details?.passwordChanged)
+      }));
+
     logger.logLeave('GET /api/admin/settings');
-    return res.json({ settings: safeSettings });
+    return res.json({ settings: safeSettings, recentSettingsChanges });
+  }));
+
+  app.get('/api/admin/settings/history', requireAdmin, asyncHandler(async (req, res) => {
+    logger.logEnter('GET /api/admin/settings/history');
+    const db = ensureDbLoaded();
+    const limit = Math.min(50, Math.max(1, Number(req.query?.limit || 30)));
+    const history = (Array.isArray(db.auditLogs) ? db.auditLogs : [])
+      .filter((a) => a && a.action === 'update_settings')
+      .slice(0, limit)
+      .map((a) => ({
+        id: a.id,
+        adminName: a.adminName || 'Quản Trị Viên',
+        createdAt: a.createdAt,
+        keysUpdated: Array.isArray(a.details?.keysUpdated) ? a.details.keysUpdated : [],
+        changes: a.details?.changes && typeof a.details.changes === 'object' ? a.details.changes : null,
+        passwordChanged: Boolean(a.details?.passwordChanged)
+      }));
+    logger.logLeave('GET /api/admin/settings/history', { count: history.length });
+    return res.json({ history });
   }));
 
   app.post('/api/admin/settings', asyncHandler(async (req, res) => {
@@ -4025,6 +4355,22 @@ function registerCashbackRoutes(app) {
 
     const db = ensureDbLoaded();
     const body = req.body || {};
+
+    // Optimistic concurrency guard when client passes expectedSettingsVersion
+    const currentVersion = Number(db.settings.settingsVersion || 1);
+    if (body.expectedSettingsVersion !== undefined && body.expectedSettingsVersion !== null) {
+      const expected = Number(body.expectedSettingsVersion);
+      if (Number.isFinite(expected) && expected !== currentVersion) {
+        return res.status(409).json({
+          error: 'Cấu hình vừa được cập nhật ở phiên/tab khác. Vui lòng tải lại để tránh ghi đè dữ liệu.',
+          code: 'SETTINGS_VERSION_CONFLICT',
+          currentVersion
+        });
+      }
+    }
+
+    // Snapshot previous values before mutation for accurate audit diff
+    const beforeSnapshot = JSON.parse(JSON.stringify(db.settings || {}));
 
     const textKeys = [
       'siteName',
@@ -4197,14 +4543,37 @@ function registerCashbackRoutes(app) {
       adminPasswordChangedUser = adminUser;
     }
 
+    // Compute real before -> after diff (masking all sensitive keys)
+    const sensitiveSet = new Set(SENSITIVE_SETTING_KEYS);
+    const changes = {};
+    const candidateKeys = Object.keys(body).filter(
+      (k) => k !== 'currentPassword' && k !== 'newAdminPassword' && k !== 'expectedSettingsVersion'
+    );
+    for (const k of candidateKeys) {
+      const prevVal = beforeSnapshot[k];
+      const nextVal = db.settings[k];
+      if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
+        if (sensitiveSet.has(k)) {
+          changes[k] = { from: prevVal ? '***' : '(trống)', to: nextVal ? '*** (đã cập nhật)' : '(trống)' };
+        } else {
+          changes[k] = { from: prevVal ?? null, to: nextVal ?? null };
+        }
+      }
+    }
+    const changedKeys = Object.keys(changes);
+    if (changedKeys.length > 0 || adminPasswordChangedUser) {
+      db.settings.settingsVersion = currentVersion + 1;
+    }
+
     recordAuditLog(db, {
       adminId: req.adminUser?.id || 'admin',
       adminName: req.adminUser?.name || 'Quản Trị Viên',
       action: 'update_settings',
       targetId: 'settings',
       details: {
-        keysUpdated: Object.keys(body).filter((k) => k !== 'currentPassword' && k !== 'newAdminPassword'),
-        passwordChanged: Boolean(body.newAdminPassword)
+        keysUpdated: changedKeys.length > 0 ? changedKeys : candidateKeys,
+        changes,
+        passwordChanged: Boolean(adminPasswordChangedUser)
       }
     });
 
@@ -4217,8 +4586,12 @@ function registerCashbackRoutes(app) {
       setAuthCookie(res, freshToken, freshRefresh.policy.accessTtlSec);
       setRefreshCookie(res, freshRefresh.rawRefreshToken, freshRefresh.policy.idleTtlSec);
     }
-    logger.logLeave('POST /api/admin/settings');
-    return res.json({ status: 'ok' });
+    logger.logLeave('POST /api/admin/settings', { changedCount: changedKeys.length, version: db.settings.settingsVersion });
+    return res.json({
+      status: 'ok',
+      settingsVersion: Number(db.settings.settingsVersion || currentVersion),
+      changesCount: changedKeys.length
+    });
   }));
 
   // Admin: Distribute Leaderboard Top 3 Period Rewards (anti-fraud minSpend + budget cap + dedupe + audit)
@@ -4319,6 +4692,181 @@ function registerCashbackRoutes(app) {
     return res.json({ status: 'ok', winners, totalBudgetUsed });
   }));
 
+  // Loyalty & Leaderboard Reward V2 APIs (Independent 2-Board Config, Budget Forecast, Preview, Settle, History, Revoke)
+  app.get('/api/admin/leaderboard/config-v2', requireAdmin, asyncHandler(async (req, res) => {
+    const db = ensureDbLoaded();
+    const configV2 = getNormalizedLeaderboardConfigV2(db.settings);
+    return res.json({
+      ok: true,
+      configV2,
+      presets: Object.values(REWARD_PRESETS),
+      budgets: {
+        spend: estimateBoardBudget(configV2.boards.spend),
+        cashback: estimateBoardBudget(configV2.boards.cashback)
+      }
+    });
+  }));
+
+  app.post('/api/admin/leaderboard/config-v2', requireAdmin, asyncHandler(async (req, res) => {
+    const db = ensureDbLoaded();
+    const normalized = getNormalizedLeaderboardConfigV2({
+      leaderboardConfigV2: req.body?.configV2 || req.body,
+      leaderboardRewards: db.settings.leaderboardRewards
+    });
+    const spendBudget = estimateBoardBudget(normalized.boards.spend);
+    const cbBudget = estimateBoardBudget(normalized.boards.cashback);
+
+    if (normalized.boards.spend.enabled && spendBudget.warningLevel === 'exceeded') {
+      return res.status(400).json({
+        error: `Bảng Đại Gia LiLa có tổng chi phí tối đa (${spendBudget.totalWorstCase.toLocaleString('vi-VN')}đ) vượt ngân sách trần (${spendBudget.budgetLimit.toLocaleString('vi-VN')}đ).`
+      });
+    }
+    if (normalized.boards.cashback.enabled && cbBudget.warningLevel === 'exceeded') {
+      return res.status(400).json({
+        error: `Bảng Vua Hoàn Tiền có tổng chi phí tối đa (${cbBudget.totalWorstCase.toLocaleString('vi-VN')}đ) vượt ngân sách trần (${cbBudget.budgetLimit.toLocaleString('vi-VN')}đ).`
+      });
+    }
+
+    db.settings.leaderboardConfigV2 = normalized;
+    leaderboardCache.version = -1;
+    recordAuditLog(db, {
+      adminId: req.adminUser?.id || 'admin',
+      adminName: req.adminUser?.name || 'Quản Trị Viên',
+      action: 'update_leaderboard_config_v2',
+      targetId: 'leaderboardConfigV2',
+      details: {
+        spendEnabled: normalized.boards.spend.enabled,
+        spendBudget: spendBudget.totalWorstCase,
+        cashbackEnabled: normalized.boards.cashback.enabled,
+        cashbackBudget: cbBudget.totalWorstCase
+      }
+    });
+    await saveDb(db);
+    return res.json({
+      ok: true,
+      configV2: normalized,
+      budgets: { spend: spendBudget, cashback: cbBudget }
+    });
+  }));
+
+  app.post('/api/admin/leaderboard/seasons/preview', requireAdmin, asyncHandler(async (req, res) => {
+    const db = ensureDbLoaded();
+    const boardType = String(req.body?.boardType || 'spend').trim().toLowerCase() === 'cashback' ? 'cashback' : 'spend';
+    const cfgV2 = getNormalizedLeaderboardConfigV2(db.settings);
+    const boardCfg = cfgV2.boards[boardType];
+    const periodParam = String(req.body?.periodMode || boardCfg.periodMode || 'monthly').trim().toLowerCase();
+    const seasonCfg = getNormalizedLeaderboardSeason(db.settings);
+    const seasonWindow = resolveSeasonWindow(seasonCfg, periodParam === 'off' ? 'monthly' : periodParam, Date.now());
+    const { rankedSpend, rankedCashback } = computeLeaderboardData(db, seasonWindow);
+    const rankedList = boardType === 'cashback' ? rankedCashback : rankedSpend;
+
+    const preview = await previewSeasonSettlement({ db, boardType, rankedList, seasonWindow });
+    return res.json({ ok: true, preview });
+  }));
+
+  app.post('/api/admin/leaderboard/seasons/settle', requireAdmin, asyncHandler(async (req, res) => {
+    const db = ensureDbLoaded();
+    const boardType = String(req.body?.boardType || 'spend').trim().toLowerCase() === 'cashback' ? 'cashback' : 'spend';
+    const cfgV2 = getNormalizedLeaderboardConfigV2(db.settings);
+    const boardCfg = cfgV2.boards[boardType];
+    const periodParam = String(req.body?.periodMode || boardCfg.periodMode || 'monthly').trim().toLowerCase();
+    const seasonCfg = getNormalizedLeaderboardSeason(db.settings);
+    const seasonWindow = resolveSeasonWindow(seasonCfg, periodParam === 'off' ? 'monthly' : periodParam, Date.now());
+    const { rankedSpend, rankedCashback } = computeLeaderboardData(db, seasonWindow);
+    const rankedList = boardType === 'cashback' ? rankedCashback : rankedSpend;
+    const excludedUserIds = Array.isArray(req.body?.excludedUserIds) ? req.body.excludedUserIds : [];
+
+    try {
+      const result = await settleSeasonRewards({
+        db,
+        boardType,
+        rankedList,
+        seasonWindow,
+        adminUser: req.adminUser,
+        excludedUserIds,
+        withUserLock,
+        appendLedgerEntry,
+        recalculateUserWallet,
+        createNotification,
+        recordAuditLog,
+        saveDb
+      });
+      leaderboardCache.version = -1;
+      return res.json({ ok: true, ...result });
+    } catch (err) {
+      return res.status(err.status || 400).json({ ok: false, error: err.message });
+    }
+  }));
+
+  app.get('/api/admin/leaderboard/seasons/history', requireAdmin, asyncHandler(async (req, res) => {
+    const limit = Number(req.query.limit || 25);
+    const data = await listSeasonHistory({ limit });
+    return res.json({ ok: true, ...data });
+  }));
+
+  app.post('/api/admin/leaderboard/rewards/:id/revoke', requireAdmin, asyncHandler(async (req, res) => {
+    const db = ensureDbLoaded();
+    const rewardId = String(req.params.id || '').trim();
+    const reason = String(req.body?.reason || 'Điều chỉnh sau đối soát').trim();
+    try {
+      const result = await revokeLeaderboardReward({
+        db,
+        rewardId,
+        reason,
+        adminUser: req.adminUser,
+        withUserLock,
+        appendLedgerEntry,
+        recalculateUserWallet,
+        createNotification,
+        recordAuditLog,
+        saveDb
+      });
+      leaderboardCache.version = -1;
+      return res.json(result);
+    } catch (err) {
+      return res.status(err.status || 400).json({ ok: false, error: err.message });
+    }
+  }));
+
+  app.get('/api/leaderboard/seasons', leaderboardLimiter, asyncHandler(async (req, res) => {
+    const limit = Number(req.query.limit || 10);
+    const seasons = await getPublicSeasonHallOfFame({ limit });
+    return res.json({ ok: true, seasons });
+  }));
+
+  app.get('/api/leaderboard/my-history', asyncHandler(async (req, res) => {
+    const user = getAuthUser(req);
+    if (!user) return res.status(401).json({ error: 'Vui lòng đăng nhập.' });
+    const db = ensureDbLoaded();
+    const limit = Number(req.query.limit || 20);
+    const data = await getUserSeasonHistory({ db, userId: user.id, limit });
+    return res.json({ ok: true, ...data });
+  }));
+
+  app.post('/api/admin/leaderboard/seasons/auto-snapshot', requireAdmin, asyncHandler(async (req, res) => {
+    const db = ensureDbLoaded();
+    const result = await autoSnapshotEndedSeasons({
+      db,
+      computeRankedListForWindow: (dbRef, boardType, prevWin) => {
+        const { rankedSpend, rankedCashback } = computeLeaderboardData(dbRef, {
+          activePeriod: prevWin.periodMode,
+          startMs: prevWin.startMs,
+          endMs: prevWin.endMs,
+          label: prevWin.label
+        });
+        return boardType === 'cashback' ? rankedCashback : rankedSpend;
+      }
+    });
+    return res.json({ ok: true, ...result });
+  }));
+
+  app.get('/api/admin/leaderboard/roi', requireAdmin, asyncHandler(async (req, res) => {
+    const db = ensureDbLoaded();
+    const limit = Number(req.query.limit || 12);
+    const report = await getSeasonRoiReport({ db, limit });
+    return res.json({ ok: true, ...report });
+  }));
+
   app.post('/api/admin/orders', requireAdmin, asyncHandler(async (req, res) => {
     logger.logEnter('POST /api/admin/orders');
     const admin = req.adminUser;
@@ -4333,7 +4881,9 @@ function registerCashbackRoutes(app) {
       orderAmount,
       totalCommission,
       userCashbackAmount,
-      status
+      status,
+      expectedCurrentStatus,
+      confirmNegativeWallet
     } = req.body || {};
 
     const orderById = id ? db.orders.find(o => o.id === id || orderId(o) === id) : null;
@@ -4440,6 +4990,40 @@ function registerCashbackRoutes(app) {
 
     const prevOrderUserId = targetOrder?.userId || null;
     const prevOrderUserCode = targetOrder?.userCode || null;
+    const prevOrderStatus = targetOrder ? String(targetOrder.status || 'pending').toLowerCase() : null;
+
+    if (targetOrder && expectedCurrentStatus) {
+      const expectedNorm = String(expectedCurrentStatus).trim().toLowerCase();
+      if (prevOrderStatus !== expectedNorm) {
+        return res.status(409).json({
+          error: 'Trạng thái đơn hàng đã thay đổi bởi thao tác khác. Vui lòng tải lại danh sách trước khi thực hiện lại.',
+          code: 'ORDER_STATUS_CONFLICT',
+          currentStatus: prevOrderStatus
+        });
+      }
+    }
+
+    if (
+      targetOrder &&
+      prevOrderStatus === 'approved' &&
+      status &&
+      validStatus !== 'approved' &&
+      effectiveOrderUser &&
+      !confirmNegativeWallet
+    ) {
+      const currentAvail = Number(effectiveOrderUser.balanceAvailable || 0);
+      const revokeAmt = Math.max(0, Number(targetOrder.userCashbackAmount || 0));
+      if (revokeAmt > 0 && currentAvail < revokeAmt) {
+        const projected = currentAvail - revokeAmt;
+        return res.status(409).json({
+          error: `Khách hàng hiện chỉ còn ${currentAvail.toLocaleString('vi-VN')}đ khả dụng (có thể đã rút tiền). Thu hồi ${revokeAmt.toLocaleString('vi-VN')}đ sẽ khiến số dư về ${projected.toLocaleString('vi-VN')}đ. Vui lòng xác nhận nếu vẫn muốn tiếp tục.`,
+          code: 'NEGATIVE_WALLET_WARNING',
+          currentAvailable: currentAvail,
+          revokeAmount: revokeAmt,
+          projectedBalance: projected
+        });
+      }
+    }
 
     if (targetOrder) {
       if (targetOrder.lockedCashbackRate === undefined || targetOrder.lockedCashbackRate === null) {
@@ -4539,9 +5123,11 @@ function registerCashbackRoutes(app) {
       targetId: targetOrder.id,
       details: {
         orderSn: targetOrder.orderSn,
+        previousStatus: prevOrderStatus,
         status: targetOrder.status,
         userCashbackAmount: targetOrder.userCashbackAmount,
-        hasCustomCashback: targetOrder.hasCustomCashback
+        hasCustomCashback: targetOrder.hasCustomCashback,
+        confirmNegativeWallet: Boolean(confirmNegativeWallet)
       }
     });
 
@@ -4582,6 +5168,12 @@ function registerCashbackRoutes(app) {
     );
     if (!preliminary) {
       return res.status(404).json({ error: 'Không tìm thấy đơn hàng cần xóa.' });
+    }
+    if (String(preliminary.status || 'pending').toLowerCase() === 'approved') {
+      return res.status(409).json({
+        error: 'Không thể xóa trực tiếp đơn đã duyệt. Vui lòng Hoàn tác về Chờ đối soát trước khi xóa.',
+        code: 'ORDER_APPROVED_DELETE_BLOCKED'
+      });
     }
 
     const lockKey = preliminary.userId || 'global';

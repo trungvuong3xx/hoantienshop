@@ -336,6 +336,7 @@ function sanitizeUser(user) {
     leaderboardAnonymous: Boolean(user.leaderboardAnonymous),
     leaderboardHideAmount: Boolean(user.leaderboardHideAmount),
     lbNotifyDisabled: Boolean(user.lbNotifyDisabled),
+    activeCosmetics: user.activeCosmetics || null,
     createdAt: user.createdAt || ''
   };
 }
@@ -3133,6 +3134,8 @@ function recalculateUserWallet(userId, { persist = false } = {}) {
     if (
       entry.type === 'order_cashback' ||
       entry.type === 'referral_bonus' ||
+      entry.type === 'leaderboard_reward' ||
+      entry.type === 'leaderboard_reward_clawback' ||
       entry.type === 'order_revocation' ||
       entry.type === 'order_cancellation' ||
       entry.type === 'order_clawback'

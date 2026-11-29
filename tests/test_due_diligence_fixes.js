@@ -189,6 +189,38 @@ async function runTests() {
       const userBefore = db.users.find((u) => u.id === testUserId);
       assert.strictEqual(userBefore.balanceAvailable, 15000, 'User balance must be 15000 before deletion');
 
+      // ORD-02: Direct hard-delete of an approved order must be blocked with 409
+      const blockedDelRes = await fetch(`${baseUrl}/api/admin/orders/delete`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`
+        },
+        body: JSON.stringify({
+          id: testOrderId,
+          orderSn: testOrderSn
+        })
+      });
+      const blockedDelData = await blockedDelRes.json();
+      assert.strictEqual(blockedDelRes.status, 409, `Expected 409 when deleting approved order directly, got ${blockedDelRes.status}`);
+      assert.strictEqual(blockedDelData.code, 'ORDER_APPROVED_DELETE_BLOCKED');
+
+      // Unapprove back to pending first (revokes credited cashback), then delete cleanly
+      const unapproveRes = await fetch(`${baseUrl}/api/admin/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`
+        },
+        body: JSON.stringify({
+          id: testOrderId,
+          orderSn: testOrderSn,
+          status: 'pending',
+          expectedCurrentStatus: 'approved'
+        })
+      });
+      assert.strictEqual(unapproveRes.status, 200, 'Expected 200 on unapprove before delete');
+
       const delRes = await fetch(`${baseUrl}/api/admin/orders/delete`, {
         method: 'POST',
         headers: {
@@ -319,8 +351,8 @@ async function runTests() {
       const ordersTableMatch = indexHtml.match(/<thead>((?:(?!<\/thead>)[\s\S])*)<\/thead>\s*<tbody id="admOrdersTableBody"/i);
       assert.ok(ordersTableMatch, 'Could not locate admOrdersTableBody table header in public/index.html');
       const ordersThCount = (ordersTableMatch[1].match(/<th\b/gi) || []).length;
-      assert.strictEqual(ordersThCount, 9, `Admin orders table must have 9 <th> columns, found ${ordersThCount}`);
-      assert.ok(appJs.includes('colspan="9"'), 'public/app.js must use colspan="9" for empty admin orders state');
+      assert.strictEqual(ordersThCount, 10, `Admin orders table must have 10 <th> columns, found ${ordersThCount}`);
+      assert.ok(appJs.includes('colspan="10"'), 'public/app.js must use colspan="10" for empty admin orders state');
 
       const withdrawTableMatch = indexHtml.match(/<thead>((?:(?!<\/thead>)[\s\S])*)<\/thead>\s*<tbody id="admWithdrawalsTableBody"/i);
       assert.ok(withdrawTableMatch, 'Could not locate admWithdrawalsTableBody table header in public/index.html');

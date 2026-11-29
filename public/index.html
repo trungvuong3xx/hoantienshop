@@ -64,11 +64,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link id="webFont" media="print" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=2.9.41" />
+  <link rel="stylesheet" href="/styles.css?v=2.9.50" />
   <link rel="stylesheet" href="/selectPopup.css?v=5" />
   <script src="/analytics.js?v=1.0.2" defer></script>
   <script src="/faq.js?v=1.0.0" defer></script>
-  <script src="/app.js?v=2.9.39" defer></script>
+  <script src="/loyaltyRewards.js?v=2.0.0" defer></script>
+  <script src="/app.js?v=2.9.47" defer></script>
   <script src="/selectPopup.js?v=4" defer></script>
 </head>
 <body>
@@ -101,6 +102,10 @@
             <span class="user-name-label" id="headerUserName">Tài khoản</span>
             <span class="user-balance-pill" id="headerUserBalance">0đ</span>
           </div>
+          <button type="button" class="btn-header-admin-mobile hidden" id="headerMobileAdminBtn" data-nav="admin" aria-label="Mở trang Quản trị" title="Trang Quản trị">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 19 6.5v5.3c0 4.4-3 7.7-7 8.9-4-1.2-7-4.5-7-8.9V6.5l7-3Z"/><path d="m9.2 12.1 1.9 1.9 3.8-4"/></svg>
+            <span>Admin</span>
+          </button>
           <button type="button" class="btn btn-ghost btn-sm nav-logout-desktop" id="logoutBtn">Đăng xuất</button>
         </div>
       </div>
@@ -798,6 +803,7 @@
             <span class="profile-bank-text">Chưa lưu thông tin ngân hàng nhận tiền</span>
             <span class="profile-bank-edit">Cập nhật ›</span>
           </button>
+          <div id="accountLoyaltyCard" class="hidden" style="margin-top:10px;"></div>
         </div>
 
         <!-- Right Column / Main Stack (Grid Area: settings) -->
@@ -1255,6 +1261,7 @@
 
             <!-- Rising White Sheet for Ranks #4+ -->
             <div class="lb-sheet">
+              <div id="lbV2RewardsStrip" class="lb-v2-rewards-strip hidden"></div>
               <div id="leaderboardListHeading" class="lb-list-heading hidden"></div>
 
               <div id="leaderboardTableWrap" class="lb-table-wrap">
@@ -1486,6 +1493,7 @@
           <div class="kpi-meta">
             <span class="stat-label">Hoa Hồng Thực Nhận (Sau thuế)</span>
             <strong class="stat-value" id="admTotalComm">0đ</strong>
+            <span class="stat-sub" id="admTotalCommSub"></span>
           </div>
         </div>
         <div class="stat-box stat-orange admin-kpi-card">
@@ -1495,6 +1503,7 @@
           <div class="kpi-meta">
             <span class="stat-label">Hoàn Cho Khách</span>
             <strong class="stat-value" id="admUserShare">0đ</strong>
+            <span class="stat-sub" id="admUserShareSub"></span>
           </div>
         </div>
         <div class="stat-box stat-blue admin-kpi-card">
@@ -1502,8 +1511,9 @@
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/></svg>
           </div>
           <div class="kpi-meta">
-            <span class="stat-label">Lợi Nhuận Ròng Của Bạn (30%)</span>
+            <span class="stat-label">Lợi Nhuận Ròng Thực Tế</span>
             <strong class="stat-value" id="admProfit">0đ</strong>
+            <span class="stat-sub" id="admProfitSub"></span>
           </div>
         </div>
         <div class="stat-box stat-gray admin-kpi-card">
@@ -1513,6 +1523,7 @@
           <div class="kpi-meta">
             <span class="stat-label">Thành Viên / Đơn Hàng</span>
             <strong class="stat-value" id="admUsersOrders">0 / 0</strong>
+            <span class="stat-sub" id="admUsersOrdersSub"></span>
           </div>
         </div>
       </div>
@@ -1649,29 +1660,68 @@
         </details>
 
         <div class="panel admin-table-panel">
-          <div class="admin-panel-header">
+          <div class="admin-panel-header ord-panel-header-compact">
             <div>
               <h3>Danh Sách Đơn Hàng &amp; Đối Soát</h3>
               <p class="panel-sub-inline">Theo dõi đơn hàng, duyệt tiền hoàn hoặc chỉnh sửa thông tin đối soát.</p>
             </div>
-            <div class="admin-filter-bar">
-              <input type="search" id="admOrderSearchInput" name="adm_order_search_q" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" readonly aria-label="Tìm đơn hàng" placeholder="Tìm mã đơn, mã khách, sản phẩm..." />
-              <select id="admOrderPlatformFilter" aria-label="Lọc theo sàn">
-                <option value="">Tất cả sàn</option>
-                <option value="shopee">Shopee</option>
-                <option value="tiktok">TikTok Shop</option>
-              </select>
-              <select id="admOrderStatusFilter" aria-label="Trạng thái đơn hàng">
-                <option value="">Tất cả trạng thái</option>
-                <option value="pending">Chờ đối soát</option>
-                <option value="approved">Đã duyệt</option>
-                <option value="cancelled">Đã huỷ</option>
-              </select>
-              <button type="button" class="btn btn-outline btn-sm" id="admOrderSearchBtn">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <span>Tìm</span>
+            <button type="button" class="btn btn-outline btn-sm btn-icon-svg" id="admOrderExportCsvBtn" title="Xuất danh sách đơn hàng theo bộ lọc hiện tại ra file CSV chuẩn Excel">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Xuất CSV</span>
+            </button>
+          </div>
+
+          <div class="ord-status-chips" id="admOrderStatusChips" role="tablist" aria-label="Lọc nhanh trạng thái đơn hàng">
+            <button type="button" class="ord-status-chip active" data-ord-status-chip="" role="tab" aria-selected="true">
+              <span>Tất cả</span>
+              <span class="ord-chip-count" id="admChipCountAll">0</span>
+            </button>
+            <button type="button" class="ord-status-chip is-pending" data-ord-status-chip="pending" role="tab" aria-selected="false">
+              <span>Chờ đối soát</span>
+              <span class="ord-chip-count" id="admChipCountPending">0</span>
+            </button>
+            <button type="button" class="ord-status-chip is-approved" data-ord-status-chip="approved" role="tab" aria-selected="false">
+              <span>Đã duyệt</span>
+              <span class="ord-chip-count" id="admChipCountApproved">0</span>
+            </button>
+            <button type="button" class="ord-status-chip is-cancelled" data-ord-status-chip="cancelled" role="tab" aria-selected="false">
+              <span>Đã hủy</span>
+              <span class="ord-chip-count" id="admChipCountCancelled">0</span>
+            </button>
+          </div>
+
+          <div class="admin-filter-bar ord-unified-filter-bar">
+            <input type="search" id="admOrderSearchInput" name="adm_order_search_q" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" readonly aria-label="Tìm đơn hàng" placeholder="Tìm mã đơn, mã khách, sản phẩm..." />
+            <select id="admOrderPlatformFilter" aria-label="Lọc theo sàn">
+              <option value="">Tất cả sàn</option>
+              <option value="shopee">Shopee</option>
+              <option value="tiktok">TikTok Shop</option>
+            </select>
+            <input type="hidden" id="admOrderStatusFilter" value="" />
+            <div class="ord-date-range-pill" role="group" aria-label="Lọc theo khoảng ngày">
+              <button type="button" class="ord-date-picker-btn" data-date-pick="admOrderDateFrom" title="Chọn từ ngày" aria-label="Chọn từ ngày">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              </button>
+              <span class="ord-date-slot">
+                <input type="text" id="admOrderDateFromText" class="ord-date-text-input" data-date-for="admOrderDateFrom" inputmode="numeric" maxlength="10" placeholder="dd/MM/yyyy" autocomplete="off" aria-label="Từ ngày (dd/MM/yyyy)" title="Từ ngày (dd/MM/yyyy)" />
+                <input type="date" id="admOrderDateFrom" class="ord-date-native" tabindex="-1" aria-hidden="true" />
+              </span>
+              <span class="ord-date-sep" aria-hidden="true">→</span>
+              <span class="ord-date-slot">
+                <input type="text" id="admOrderDateToText" class="ord-date-text-input" data-date-for="admOrderDateTo" inputmode="numeric" maxlength="10" placeholder="dd/MM/yyyy" autocomplete="off" aria-label="Đến ngày (dd/MM/yyyy)" title="Đến ngày (dd/MM/yyyy)" />
+                <input type="date" id="admOrderDateTo" class="ord-date-native" tabindex="-1" aria-hidden="true" />
+              </span>
+              <button type="button" class="ord-date-picker-btn" data-date-pick="admOrderDateTo" title="Chọn đến ngày" aria-label="Chọn đến ngày">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              </button>
+              <button type="button" class="ord-date-clear-x hidden" id="admOrderDateClearBtn" title="Xóa khoảng ngày" aria-label="Xóa khoảng ngày">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
               </button>
             </div>
+            <button type="button" class="btn btn-outline btn-sm" id="admOrderSearchBtn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <span>Tìm</span>
+            </button>
           </div>
 
           <div class="table-responsive">
@@ -1683,8 +1733,9 @@
                   <th>Khách</th>
                   <th>Sản phẩm</th>
                   <th>Giá trị đơn</th>
-                  <th>Hoa hồng</th>
-                  <th>Hoàn khách</th>
+                  <th class="ord-th-has-tip" title="Hoa hồng gốc từ sàn (trước thuế 10%).&#10;• Sau thuế = Hoa hồng × 90%&#10;• Hoàn khách = Sau thuế × Tỷ lệ hoàn (VIP / Riêng)&#10;• Lợi nhuận = Sau thuế − Hoàn khách">Hoa hồng <span class="ord-th-sub">(trước thuế)</span></th>
+                  <th class="ord-th-has-tip" title="Hoàn khách = Hoa hồng sau thuế (90%) × Tỷ lệ hoàn VIP hoặc % riêng của khách">Hoàn khách</th>
+                  <th class="ord-th-has-tip" title="Lợi nhuận ròng = Hoa hồng sau thuế (90%) − Hoàn khách">Lợi nhuận</th>
                   <th>Trạng thái</th>
                   <th>Thao tác</th>
                 </tr>
@@ -1693,7 +1744,17 @@
             </table>
           </div>
           <div class="admin-pagination-bar">
-            <span id="admOrdersPageInfo">Trang 1/1</span>
+            <div class="ord-pagination-meta">
+              <span id="admOrdersPageInfo">Trang 1/1</span>
+              <label class="ord-limit-picker">
+                <span>Hiển thị</span>
+                <select id="admOrdersLimitSelect" aria-label="Số đơn hàng mỗi trang">
+                  <option value="20">20 / trang</option>
+                  <option value="50" selected>50 / trang</option>
+                  <option value="100">100 / trang</option>
+                </select>
+              </label>
+            </div>
             <div class="admin-pagination-btns">
               <button type="button" class="btn btn-outline btn-xs btn-icon-svg" id="admOrdersPrevBtn"><svg class="svg-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg><span>Trước</span></button>
               <button type="button" class="btn btn-outline btn-xs btn-icon-svg" id="admOrdersNextBtn"><span>Sau</span><svg class="svg-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></button>
@@ -2045,336 +2106,531 @@
       </div>
 
       <div id="admTabSettings" class="admin-tab-pane">
-        <div class="admin-settings-grid">
-          <!-- Card 1: Affiliate & API Integrations -->
-          <div class="panel admin-card admin-card-wide">
-            <div class="admin-card-head">
-              <span class="admin-card-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        <div id="admSettingsHub" class="adm-set-hub" data-mobile-view="overview" data-active-group="overview">
+          <!-- Desktop Left Sidebar / Mobile Master Hub -->
+          <aside class="adm-set-sidebar" aria-label="Danh mục cấu hình hệ thống">
+            <div class="adm-set-search-wrap">
+              <span class="adm-set-search-ico" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               </span>
-              <div>
-                <h3>1. Kết Nối Sàn &amp; Affiliate API</h3>
-                <p class="panel-sub-inline">Cấu hình Shopee, TikTok Shop, AddLiveTag &amp; Webhook AccessTrade.</p>
-              </div>
+              <input type="search" id="admSetSearchInput" class="adm-set-search-input" placeholder="Tìm cấu hình (VD: VIP, rút tiền, Shopee...)" autocomplete="off" />
+              <button type="button" id="admSetSearchClear" class="adm-set-search-clear hidden" aria-label="Xóa tìm kiếm">✕</button>
+              <div id="admSetSearchResults" class="adm-set-search-results hidden" role="listbox" aria-label="Kết quả tìm kiếm cấu hình"></div>
             </div>
-            <div class="form-stack">
-              <div class="two-inputs">
-                <div class="form-group">
-                  <label for="admShopeeMode">Chế độ Shopee Affiliate</label>
-                  <select id="admShopeeMode">
-                    <option value="an_redir">Ghép bằng Affiliate ID (an_redir)</option>
-                    <option value="openapi">Shopee Open API (App ID &amp; Secret)</option>
-                  </select>
+
+            <nav class="adm-set-nav" id="admSetNav" aria-label="Nhóm cấu hình">
+              <button type="button" class="adm-set-nav-btn active" data-set-nav="overview">
+                <span class="adm-set-nav-ico" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg></span>
+                <span class="adm-set-nav-label">Tổng quan</span>
+              </button>
+              <button type="button" class="adm-set-nav-btn" data-set-nav="cashback">
+                <span class="adm-set-nav-ico" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span>
+                <span class="adm-set-nav-label">Hoàn tiền &amp; Giới thiệu</span>
+                <span class="adm-set-nav-badges" data-nav-badge="cashback"></span>
+              </button>
+              <button type="button" class="adm-set-nav-btn" data-set-nav="vip">
+                <span class="adm-set-nav-ico" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg></span>
+                <span class="adm-set-nav-label">Phân hạng VIP</span>
+                <span class="adm-set-nav-badges" data-nav-badge="vip"></span>
+              </button>
+              <button type="button" class="adm-set-nav-btn" data-set-nav="wallet">
+                <span class="adm-set-nav-ico" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg></span>
+                <span class="adm-set-nav-label">Ví &amp; Rút tiền</span>
+                <span class="adm-set-nav-badges" data-nav-badge="wallet"></span>
+              </button>
+              <button type="button" class="adm-set-nav-btn" data-set-nav="leaderboard">
+                <span class="adm-set-nav-ico" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4h10v6a5 5 0 0 1-10 0V4Z"/><path d="M12 15v4M8.5 19h7"/></svg></span>
+                <span class="adm-set-nav-label">BXH &amp; Thưởng mùa giải</span>
+                <span class="adm-set-nav-badges" data-nav-badge="leaderboard"></span>
+              </button>
+              <button type="button" class="adm-set-nav-btn" data-set-nav="ui_community">
+                <span class="adm-set-nav-ico" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
+                <span class="adm-set-nav-label">Giao diện &amp; Cộng đồng</span>
+                <span class="adm-set-nav-badges" data-nav-badge="ui_community"></span>
+              </button>
+              <button type="button" class="adm-set-nav-btn" data-set-nav="integrations">
+                <span class="adm-set-nav-ico" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></span>
+                <span class="adm-set-nav-label">Tích hợp Sàn &amp; Email</span>
+                <span class="adm-set-nav-badges" data-nav-badge="integrations"></span>
+              </button>
+              <button type="button" class="adm-set-nav-btn" data-set-nav="security">
+                <span class="adm-set-nav-ico" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
+                <span class="adm-set-nav-label">Bảo mật &amp; Nhật ký</span>
+                <span class="adm-set-nav-badges" data-nav-badge="security"></span>
+              </button>
+            </nav>
+          </aside>
+
+          <!-- Main Content Workspace (Shows ONLY active screen) -->
+          <div class="adm-set-main">
+            <!-- Mobile Detail Sticky Back Header -->
+            <div class="adm-set-mobile-bar" id="admSetMobileBar">
+              <button type="button" class="adm-set-back-btn" id="admSetMobileBackBtn" aria-label="Quay lại danh mục cấu hình">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                <span>Danh mục</span>
+              </button>
+              <strong id="admSetMobileTitle" class="adm-set-mobile-title">Cấu hình</strong>
+            </div>
+
+            <!-- PANEL 0: OVERVIEW HUB -->
+            <section class="adm-set-panel active" data-set-panel="overview">
+              <div class="adm-set-panel-head">
+                <div>
+                  <h3>Trung Tâm Cấu Hình Hệ Thống</h3>
+                  <p class="panel-sub-inline">Quản lý tập trung toàn bộ chính sách hoàn tiền, VIP, tích hợp sàn và bảo mật của LiLa.</p>
                 </div>
-                <div class="form-group">
-                  <label for="admShopeeAffiliateId">Mã Shopee Affiliate ID</label>
-                  <input type="text" id="admShopeeAffiliateId" placeholder="Nhập Affiliate ID..." />
-                </div>
+                <span class="adm-set-ver-pill" id="admSetVersionBadge">Phiên bản #1</span>
               </div>
 
-              <div class="two-inputs">
-                <div class="form-group">
-                  <label for="admShopeeAppId">Shopee Open API - App ID</label>
-                  <input type="text" id="admShopeeAppId" placeholder="Tùy chọn (Khuyên dùng ở Vercel Env)..." />
+              <div id="admSetAlertsBox" class="adm-set-alerts hidden" aria-live="polite"></div>
+
+              <div id="admSetOverviewGrid" class="adm-set-overview-grid" aria-label="Danh sách nhóm cấu hình"></div>
+
+              <div class="panel adm-set-recent-box">
+                <div class="adm-set-subhead">
+                  <h4>Thay đổi gần đây</h4>
+                  <button type="button" class="btn btn-ghost btn-xs" data-set-jump="security">Xem toàn bộ nhật ký →</button>
                 </div>
-                <div class="form-group">
-                  <label for="admShopeeAppSecret">Shopee Open API - Secret Key</label>
-                  <input type="password" id="admShopeeAppSecret" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="********" />
+                <div id="admSetOverviewRecent" class="adm-set-recent-list">
+                  <p class="adm-set-empty-muted">Đang tải lịch sử thay đổi...</p>
                 </div>
               </div>
+            </section>
 
-              <div class="admin-highlight-box">
-                <label for="admAddlivetagApiKey">Khóa API Dữ Liệu Sản Phẩm &amp; Hoa Hồng (addlivetag.com / bcat95)</label>
-                <input type="password" id="admAddlivetagApiKey" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="******** (Key lấy từ data.addlivetag.com)" />
-                <small>Tự động lấy tên sản phẩm, ảnh thật, giá niêm yết và tỷ lệ % hoa hồng chính xác cho Shopee &amp; TikTok Shop mà không cần tài khoản Open API Shopee duyệt quyền.</small>
+            <!-- PANEL 1: CASHBACK & REFERRAL -->
+            <section class="adm-set-panel" data-set-panel="cashback">
+              <div class="adm-set-panel-head">
+                <div>
+                  <h3>Hoàn Tiền &amp; Giới Thiệu</h3>
+                  <p class="panel-sub-inline">Quy tắc tính thuế sàn, tỷ lệ hoàn tiền mặc định và thưởng mời bạn bè.</p>
+                </div>
+                <span class="adm-set-risk-pill is-financial">Nhạy cảm tài chính</span>
               </div>
 
-              <hr class="divider" />
-
-              <div class="two-inputs">
-                <div class="form-group">
-                  <label for="admTiktokMode">Chế độ TikTok Shop (Đã tắt Cookie để bảo mật)</label>
-                  <select id="admTiktokMode">
-                    <option value="deeplink">DeepLink (AccessTrade / Ecomobi)</option>
-                    <option value="openapi">TikTok Shop Open API chính thức</option>
-                    <option value="disabled">Tạm tắt TikTok Shop</option>
-                  </select>
-                </div>
-                <div class="form-group">
-                  <label for="admTiktokDeepLink">Mẫu DeepLink TikTok</label>
-                  <input type="text" id="admTiktokDeepLink" placeholder="URL DeepLink..." />
-                </div>
-              </div>
-
-              <div class="two-inputs">
-                <div class="form-group">
-                  <label for="admAccesstradeApiKey">AccessTrade API Key (Tự động kéo đơn TikTok/Shopee)</label>
-                  <input type="password" id="admAccesstradeApiKey" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="******** (Lấy tại AccessTrade → Thông tin tài khoản → API Key)" />
-                </div>
-                <div class="form-group">
-                  <label for="admPostbackUrl">Link Postback AccessTrade Tự Động 24/7</label>
-                  <div style="display:flex;gap:6px;">
-                    <input type="text" id="admPostbackUrl" readonly placeholder="Đang tải URL Postback..." />
-                    <button type="button" class="btn btn-outline btn-sm" id="copyPostbackUrlBtn" style="white-space:nowrap;">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                      <span>Copy URL Thật</span>
-                    </button>
+              <div class="panel adm-set-section">
+                <div class="adm-set-sec-title">Công thức chia hoa hồng 2 tầng</div>
+                <p class="adm-set-sec-desc">Hoa hồng gộp từ sàn sẽ khấu trừ thuế trước, sau đó nhân với % hoàn cho khách (hoặc % theo hạng VIP nếu bật VIP). Không hồi tố đơn cũ.</p>
+                <div class="two-inputs">
+                  <div class="form-group" data-setting-field="taxDeductPercent">
+                    <label for="admTaxDeductPercent">% Khấu trừ Thuế sàn (TNCN)</label>
+                    <input type="number" id="admTaxDeductPercent" inputmode="numeric" value="10" min="0" max="50" />
+                    <small class="adm-set-hint">Mặc định: 10% (hợp lệ 0% – 50%).</small>
+                  </div>
+                  <div class="form-group" data-setting-field="cashbackPercent">
+                    <label for="admCashbackPercent">% Hoa hồng hoàn mặc định</label>
+                    <input type="number" id="admCashbackPercent" inputmode="numeric" value="70" min="1" max="100" />
+                    <small class="adm-set-hint">Áp dụng cho thành viên mới hoặc khi tắt phân hạng VIP.</small>
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
 
-          <!-- Card 2: Cashback Policy & Rates -->
-          <div class="panel admin-card">
-            <div class="admin-card-head">
-              <span class="admin-card-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-              </span>
-              <div>
-                <h3>2. Chính Sách Hoàn Tiền &amp; Hoa Hồng</h3>
-                <p class="panel-sub-inline">Điều chỉnh tỷ lệ chia hoa hồng, thuế và thưởng giới thiệu.</p>
-              </div>
-            </div>
-            <div class="form-stack">
-              <div class="two-inputs">
-                <div class="form-group">
-                  <label for="admTaxDeductPercent">% Khấu trừ Thuế sàn (TNCN)</label>
-                  <input type="number" id="admTaxDeductPercent" value="10" min="0" max="50" />
-                </div>
-                <div class="form-group">
-                  <label for="admCashbackPercent">% Hoa hồng hoàn cho Khách</label>
-                  <input type="number" id="admCashbackPercent" value="70" min="1" max="100" />
-                </div>
-              </div>
-              <div class="two-inputs">
-                <div class="form-group">
-                  <label for="admMinWithdraw">Rút tối thiểu (VNĐ)</label>
-                  <input type="number" id="admMinWithdraw" value="50000" step="10000" />
-                </div>
-                <div class="form-group">
+              <div class="panel adm-set-section">
+                <div class="adm-set-sec-title">Thưởng giới thiệu thành viên mới</div>
+                <div class="form-group" data-setting-field="referralBountyAmount">
                   <label for="admReferralBounty">Thưởng giới thiệu đơn đầu (VNĐ)</label>
-                  <input type="number" id="admReferralBounty" value="10000" step="1000" min="0" placeholder="10000" />
+                  <input type="number" id="admReferralBounty" inputmode="numeric" value="10000" step="1000" min="0" max="1000000" placeholder="10000" />
+                  <small class="adm-set-hint">Cộng trực tiếp vào ví người giới thiệu khi người được mời có đơn duyệt hợp lệ đầu tiên.</small>
                 </div>
               </div>
-              <div class="form-group">
-                <label for="admShortener">Rút gọn link phụ (Khuyên tắt cho Shopee)</label>
-                <select id="admShortener">
-                  <option value="none">Giữ nguyên s.shopee.vn (Mở thẳng App)</option>
-                  <option value="isgd">is.gd</option>
-                  <option value="tinyurl">TinyURL</option>
-                </select>
+            </section>
+
+            <!-- PANEL 2: VIP TIERING -->
+            <section class="adm-set-panel" data-set-panel="vip">
+              <div class="adm-set-panel-head">
+                <div>
+                  <h3>Phân Hạng Thành Viên VIP</h3>
+                  <p class="panel-sub-inline">Cài đặt ngưỡng chi tiêu tích lũy (đơn đã duyệt) và % hoàn tiền riêng cho từng hạng.</p>
+                </div>
+                <span class="adm-set-risk-pill is-financial">Nhạy cảm tài chính</span>
+              </div>
+
+              <div class="panel adm-set-section">
+                <div class="form-group" data-setting-field="vipTiersEnabled" style="margin-bottom:14px;">
+                  <label for="admVipTiersEnabled" class="adm-set-toggle-row">
+                    <input type="checkbox" id="admVipTiersEnabled" checked />
+                    <span>
+                      <strong>Bật tự động phân hạng VIP theo tổng chi tiêu</strong>
+                      <small>Tự động nâng/hạ hạng khi đơn hàng được duyệt hoặc hủy. Không hồi tố đơn cũ.</small>
+                    </span>
+                  </label>
+                </div>
+
+                <div class="table-responsive adm-set-vip-table-wrap" data-setting-field="vipTiers">
+                  <table class="data-table admin-data-table adm-vip-responsive-table">
+                    <thead>
+                      <tr>
+                        <th>Mã bậc</th>
+                        <th>Tên hiển thị</th>
+                        <th>Ngưỡng chi tiêu (VNĐ)</th>
+                        <th>% Hoàn tiền</th>
+                      </tr>
+                    </thead>
+                    <tbody id="admVipTiersTableBody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+
+            <!-- PANEL 3: WALLET & WITHDRAWALS -->
+            <section class="adm-set-panel" data-set-panel="wallet">
+              <div class="adm-set-panel-head">
+                <div>
+                  <h3>Ví &amp; Rút Tiền</h3>
+                  <p class="panel-sub-inline">Điều kiện tạo lệnh rút tiền và quy tắc bảo vệ số dư Ví LiLa.</p>
+                </div>
+                <span class="adm-set-risk-pill is-financial">Nhạy cảm tài chính</span>
+              </div>
+
+              <div class="panel adm-set-section">
+                <div class="adm-set-sec-title">Hạn mức rút tiền</div>
+                <div class="form-group" data-setting-field="minWithdrawAmount">
+                  <label for="admMinWithdraw">Số tiền rút tối thiểu (VNĐ)</label>
+                  <input type="number" id="admMinWithdraw" inputmode="numeric" value="50000" step="10000" min="10000" max="100000000" />
+                  <small class="adm-set-hint">Mặc định: 50.000đ. Phí rút tiền hiện tại: 0đ (miễn phí). Sổ cái Ví được khóa nguyên tử (withUserLock).</small>
+                </div>
+              </div>
+            </section>
+
+            <!-- PANEL 4: LEADERBOARD & SEASON REWARDS -->
+            <section class="adm-set-panel" data-set-panel="leaderboard">
+              <div class="adm-set-panel-head">
+                <div>
+                  <h3>Bảng Xếp Hạng &amp; Thưởng Mùa Giải</h3>
+                  <p class="panel-sub-inline">Quản lý chu kỳ hiển thị BXH và trình phát thưởng mùa giải V2 tách biệt rõ ràng.</p>
+                </div>
+              </div>
+
+              <div class="adm-set-subtabs" role="tablist" aria-label="Phân mục Bảng xếp hạng">
+                <button type="button" class="adm-set-subtab active" data-lb-subtab="display" role="tab" aria-selected="true">Chu kỳ &amp; Hiển thị Podium</button>
+                <button type="button" class="adm-set-subtab" data-lb-subtab="loyalty_v2" role="tab" aria-selected="false">Quản lý Thưởng V2 &amp; ROI</button>
+              </div>
+
+              <!-- Sub-tab 4A: Season Cycle & Display -->
+              <div class="adm-set-subpane active" data-lb-subpane="display">
+                <div class="panel adm-set-section">
+                  <div class="adm-set-sec-title">Chu kỳ mùa giải hiển thị</div>
+                  <div class="two-inputs">
+                    <div class="form-group" data-setting-field="leaderboardSeason.mode">
+                      <label for="admLbSeasonMode">Chu kỳ mùa giải</label>
+                      <select id="admLbSeasonMode">
+                        <option value="all_time">Không thời hạn (Toàn thời gian — Mặc định)</option>
+                        <option value="weekly">Theo Tuần (Thứ 2 → Chủ Nhật)</option>
+                        <option value="monthly">Theo Tháng (Ngày 01 → Cuối tháng)</option>
+                        <option value="yearly">Theo Năm (01/01 → 31/12)</option>
+                      </select>
+                    </div>
+                    <div class="form-group" data-setting-field="leaderboardSeason.seasonName">
+                      <label for="admLbSeasonName">Tên hiển thị mùa giải (tùy chọn)</label>
+                      <input type="text" id="admLbSeasonName" maxlength="60" placeholder="VD: Đua Top Tháng 12..." />
+                    </div>
+                  </div>
+                  <div class="form-group" data-setting-field="leaderboardSeason.showAllTimeTab">
+                    <label for="admLbShowAllTimeTab" class="adm-set-toggle-row">
+                      <input type="checkbox" id="admLbShowAllTimeTab" checked />
+                      <span>
+                        <strong>Hiển thị thêm tab "Toàn thời gian" song song</strong>
+                        <small>Giúp thành viên xem cả thứ hạng theo kỳ lẫn tích lũy toàn thời gian.</small>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="panel adm-set-section">
+                  <div class="adm-set-sec-title">Nhãn phần thưởng Top 3 trên Podium</div>
+                  <div class="form-group" data-setting-field="leaderboardRewards.enabled">
+                    <label for="admLbRewardsEnabled" class="adm-set-toggle-row">
+                      <input type="checkbox" id="admLbRewardsEnabled" />
+                      <span>
+                        <strong>Bật hiển thị phần thưởng Top 3 theo kỳ</strong>
+                        <small>Hiện nhãn quà tặng trên Podium &amp; khung CTA Bảng xếp hạng.</small>
+                      </span>
+                    </label>
+                  </div>
+
+                  <div id="admLbRewardsConfigBox" class="adm-set-conditional">
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+                      <button type="button" class="btn btn-outline btn-xs" id="admLbPresetZeroCostBtn">Mẫu 0đ tiền mặt (+3% / +2% / +1%)</button>
+                      <button type="button" class="btn btn-outline btn-xs" id="admLbPresetWalletBtn">Mẫu Thưởng Ví (50k / 30k / 15k)</button>
+                    </div>
+                    <div class="form-group" data-setting-field="leaderboardRewards.rewardType">
+                      <label for="admLbRewardType">Loại phần thưởng</label>
+                      <select id="admLbRewardType">
+                        <option value="cashback_boost">Cộng +% hoàn tiền tạm thời (0đ tiền mặt)</option>
+                        <option value="wallet_bonus">Thưởng cộng thẳng vào Ví / Voucher (VNĐ)</option>
+                        <option value="badge_only">Chỉ vinh danh Huy hiệu độc quyền</option>
+                      </select>
+                    </div>
+                    <div class="adm-set-three-inputs">
+                      <div class="form-group" data-setting-field="leaderboardRewards.minSpend">
+                        <label for="admLbRewardsMinSpend">Chi tiêu tối thiểu (VNĐ)</label>
+                        <input type="number" id="admLbRewardsMinSpend" inputmode="numeric" min="0" step="50000" value="500000" />
+                      </div>
+                      <div class="form-group" data-setting-field="leaderboardRewards.boostDays">
+                        <label for="admLbRewardsBoostDays">Số ngày hiệu lực (+%)</label>
+                        <input type="number" id="admLbRewardsBoostDays" inputmode="numeric" min="1" max="90" value="7" />
+                      </div>
+                      <div class="form-group" data-setting-field="leaderboardRewards.budgetLimit">
+                        <label for="admLbRewardsBudgetLimit">Ngân sách tối đa/kỳ (VNĐ)</label>
+                        <input type="number" id="admLbRewardsBudgetLimit" inputmode="numeric" min="0" step="10000" value="100000" />
+                      </div>
+                    </div>
+                    <div class="table-responsive" style="margin-top:10px;">
+                      <table class="data-table admin-data-table adm-lb-rewards-table">
+                        <thead>
+                          <tr>
+                            <th style="width:68px;">Hạng</th>
+                            <th>Giá trị (% hoặc VNĐ)</th>
+                            <th>Huy hiệu độc quyền</th>
+                            <th>Nhãn hiển thị Podium</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <td><strong>Top 1</strong></td>
+                            <td data-label="Giá trị"><input type="number" id="admLbRewardVal1" inputmode="numeric" min="0" value="3" /></td>
+                            <td data-label="Huy hiệu"><input type="text" id="admLbRewardBadge1" maxlength="32" value="Quán Quân Kỳ" /></td>
+                            <td data-label="Nhãn Podium"><input type="text" id="admLbRewardTop1" maxlength="60" placeholder="Để trống tự tạo..." /></td>
+                          </tr>
+                          <tr>
+                            <td><strong>Top 2</strong></td>
+                            <td data-label="Giá trị"><input type="number" id="admLbRewardVal2" inputmode="numeric" min="0" value="2" /></td>
+                            <td data-label="Huy hiệu"><input type="text" id="admLbRewardBadge2" maxlength="32" value="Á Quân Kỳ" /></td>
+                            <td data-label="Nhãn Podium"><input type="text" id="admLbRewardTop2" maxlength="60" placeholder="Để trống tự tạo..." /></td>
+                          </tr>
+                          <tr>
+                            <td><strong>Top 3</strong></td>
+                            <td data-label="Giá trị"><input type="number" id="admLbRewardVal3" inputmode="numeric" min="0" value="1" /></td>
+                            <td data-label="Huy hiệu"><input type="text" id="admLbRewardBadge3" maxlength="32" value="Top 3 Kỳ" /></td>
+                            <td data-label="Nhãn Podium"><input type="text" id="admLbRewardTop3" maxlength="60" placeholder="Để trống tự tạo..." /></td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Sub-tab 4B: Loyalty Rewards V2 Manager -->
+              <div class="adm-set-subpane" data-lb-subpane="loyalty_v2">
+                <div class="panel adm-set-section">
+                  <div id="admLoyaltyV2Mount" class="loy-admin-mount">
+                    <p class="adm-an-muted">Đang tải trình quản lý Thưởng Mùa Giải V2...</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- PANEL 5: UI & COMMUNITY -->
+            <section class="adm-set-panel" data-set-panel="ui_community">
+              <div class="adm-set-panel-head">
+                <div>
+                  <h3>Giao Diện &amp; Cộng Đồng</h3>
+                  <p class="panel-sub-inline">Tên thương hiệu, kênh hỗ trợ Zalo và hiển thị nút cộng đồng trên trang khách hàng.</p>
+                </div>
+              </div>
+
+              <div class="panel adm-set-section">
+                <div class="adm-set-sec-title">Thương hiệu &amp; Hỗ trợ</div>
+                <div class="two-inputs">
+                  <div class="form-group" data-setting-field="siteName">
+                    <label for="admSiteName">Tên website / Thương hiệu</label>
+                    <input type="text" id="admSiteName" maxlength="40" placeholder="LiLa" />
+                    <small class="adm-set-hint">Hiển thị trên thanh điều hướng và thông báo hệ thống.</small>
+                  </div>
+                  <div class="form-group" data-setting-field="supportZalo">
+                    <label for="admSupportZalo">SĐT / Zalo Hỗ trợ (Hotline CSKH)</label>
+                    <input type="text" id="admSupportZalo" placeholder="Số điện thoại hoặc Zalo CSKH..." />
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel adm-set-section">
+                <div class="adm-set-sec-title">Nhóm Zalo Cộng Đồng</div>
+                <div class="form-group" data-setting-field="zaloGroupUrl">
+                  <label for="admZaloGroupUrl">Link Nhóm Zalo Cộng Đồng</label>
+                  <input type="url" id="admZaloGroupUrl" placeholder="https://zalo.me/g/..." />
+                  <small class="adm-set-hint">Bắt buộc đường dẫn HTTPS thuộc domain <code>zalo.me</code>.</small>
+                </div>
+                <div class="form-group" data-setting-field="zaloWidgetEnabled">
+                  <label for="admZaloWidgetEnabled" class="adm-set-toggle-row">
+                    <input type="checkbox" id="admZaloWidgetEnabled" checked />
+                    <span>
+                      <strong>Hiển thị nút Zalo nổi trên toàn trang</strong>
+                      <small>Bật/tắt nút tròn Zalo hỗ trợ ở góc dưới bên phải màn hình.</small>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </section>
+
+            <!-- PANEL 6: INTEGRATIONS & EMAIL -->
+            <section class="adm-set-panel" data-set-panel="integrations">
+              <div class="adm-set-panel-head">
+                <div>
+                  <h3>Tích Hợp Sàn, API &amp; Email</h3>
+                  <p class="panel-sub-inline">Kết nối Shopee Affiliate, TikTok Shop, AddLiveTag, AccessTrade và Resend OTP.</p>
+                </div>
+                <span class="adm-set-risk-pill is-security">API &amp; Attribution</span>
+              </div>
+
+              <div class="panel adm-set-section">
+                <div class="adm-set-sec-title">Shopee Affiliate &amp; AddLiveTag</div>
+                <div class="two-inputs">
+                  <div class="form-group" data-setting-field="shopeeMode">
+                    <label for="admShopeeMode">Chế độ Shopee Affiliate</label>
+                    <select id="admShopeeMode">
+                      <option value="an_redir">Ghép bằng Affiliate ID (an_redir)</option>
+                      <option value="openapi">Shopee Open API (App ID &amp; Secret)</option>
+                    </select>
+                  </div>
+                  <div class="form-group" data-setting-field="shopeeAffiliateId">
+                    <label for="admShopeeAffiliateId">Mã Shopee Affiliate ID</label>
+                    <input type="text" id="admShopeeAffiliateId" placeholder="Nhập Affiliate ID..." />
+                  </div>
+                </div>
+
+                <div id="admShopeeOpenApiFields" class="two-inputs adm-set-conditional">
+                  <div class="form-group" data-setting-field="shopeeAppId">
+                    <label for="admShopeeAppId">Shopee Open API - App ID</label>
+                    <input type="text" id="admShopeeAppId" placeholder="App ID (Khuyên đặt ở Vercel Env)..." />
+                  </div>
+                  <div class="form-group" data-setting-field="shopeeAppSecret">
+                    <label for="admShopeeAppSecret">Shopee Open API - Secret Key</label>
+                    <input type="password" id="admShopeeAppSecret" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="********" />
+                  </div>
+                </div>
+
+                <div class="admin-highlight-box" data-setting-field="addlivetagApiKey">
+                  <label for="admAddlivetagApiKey">Khóa API Dữ Liệu Sản Phẩm (addlivetag.com)</label>
+                  <input type="password" id="admAddlivetagApiKey" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="******** (Key lấy từ data.addlivetag.com)" />
+                  <small>Lấy tên, ảnh thật, giá và tỷ lệ hoa hồng Shopee &amp; TikTok Shop không cần duyệt Open API.</small>
+                </div>
+              </div>
+
+              <div class="panel adm-set-section">
+                <div class="adm-set-sec-title">TikTok Shop &amp; AccessTrade</div>
+                <div class="two-inputs">
+                  <div class="form-group" data-setting-field="tiktokMode">
+                    <label for="admTiktokMode">Chế độ TikTok Shop</label>
+                    <select id="admTiktokMode">
+                      <option value="deeplink">DeepLink (AccessTrade / Ecomobi)</option>
+                      <option value="openapi">TikTok Shop Open API chính thức</option>
+                      <option value="disabled">Tạm tắt TikTok Shop</option>
+                    </select>
+                  </div>
+                  <div class="form-group" id="admTiktokDeepLinkField" data-setting-field="tiktokDeepLinkTemplate">
+                    <label for="admTiktokDeepLink">Mẫu DeepLink TikTok</label>
+                    <input type="text" id="admTiktokDeepLink" placeholder="URL DeepLink..." />
+                  </div>
+                </div>
+
+                <div id="admTiktokOpenApiFields" class="adm-set-conditional hidden">
+                  <div class="two-inputs">
+                    <div class="form-group" data-setting-field="tiktokAppKey">
+                      <label for="admTiktokAppKey">TikTok Open API - App Key</label>
+                      <input type="text" id="admTiktokAppKey" placeholder="Nhập TikTok App Key..." />
+                    </div>
+                    <div class="form-group" data-setting-field="tiktokAppSecret">
+                      <label for="admTiktokAppSecret">TikTok Open API - App Secret</label>
+                      <input type="password" id="admTiktokAppSecret" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="********" />
+                    </div>
+                  </div>
+                  <div class="form-group" data-setting-field="tiktokAccessToken">
+                    <label for="admTiktokAccessToken">TikTok Open API - Access Token</label>
+                    <input type="password" id="admTiktokAccessToken" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="********" />
+                  </div>
+                </div>
+
+                <div class="two-inputs">
+                  <div class="form-group" data-setting-field="accesstradeApiKey">
+                    <label for="admAccesstradeApiKey">AccessTrade API Key</label>
+                    <input type="password" id="admAccesstradeApiKey" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="********" />
+                  </div>
+                  <div class="form-group" data-setting-field="postbackUrlTemplate">
+                    <label for="admPostbackUrl">Link Postback AccessTrade 24/7</label>
+                    <div style="display:flex;gap:6px;">
+                      <input type="text" id="admPostbackUrl" readonly placeholder="Đang tải URL Postback..." />
+                      <button type="button" class="btn btn-outline btn-sm" id="copyPostbackUrlBtn" style="white-space:nowrap;">
+                        <span>Copy URL Thật</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel adm-set-section">
+                <div class="adm-set-sec-title">Rút gọn link &amp; Email gửi OTP (Resend)</div>
+                <div class="form-group" data-setting-field="shortenerProvider">
+                  <label for="admShortener">Rút gọn link phụ (Khuyên tắt cho Shopee)</label>
+                  <select id="admShortener">
+                    <option value="none">Giữ nguyên s.shopee.vn (Mở thẳng App)</option>
+                    <option value="isgd">is.gd</option>
+                    <option value="tinyurl">TinyURL</option>
+                  </select>
+                </div>
+                <div class="two-inputs">
+                  <div class="form-group" data-setting-field="resendApiKey">
+                    <label for="admResendApiKey">Resend API Key (OTP Quên mật khẩu)</label>
+                    <input type="password" id="admResendApiKey" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="re_... (Lấy tại resend.com)" />
+                  </div>
+                  <div class="form-group" data-setting-field="mailFrom">
+                    <label for="admMailFrom">Email người gửi (From)</label>
+                    <input type="text" id="admMailFrom" maxlength="120" placeholder="LiLa Hoàn Tiền <no-reply@hoantiensan.online>" />
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- PANEL 7: SECURITY & AUDIT LOG -->
+            <section class="adm-set-panel" data-set-panel="security">
+              <div class="adm-set-panel-head">
+                <div>
+                  <h3>Bảo Mật &amp; Nhật Ký Cấu Hình</h3>
+                  <p class="panel-sub-inline">Đổi mật khẩu tài khoản quản trị, trạng thái bảo vệ hệ thống và lịch sử chỉnh sửa.</p>
+                </div>
+                <span class="adm-set-risk-pill is-security">Bảo mật cao</span>
+              </div>
+
+              <div class="panel adm-set-section">
+                <div class="adm-set-sec-title">Trạng thái bảo vệ hiện tại</div>
+                <div id="admSetSecurityBadges" class="adm-set-sec-badges"></div>
+              </div>
+
+              <div class="panel adm-set-section">
+                <div class="adm-set-sec-title">Đổi mật khẩu Quản trị viên</div>
+                <p class="adm-set-sec-desc">Sau khi đổi mật khẩu, mọi phiên đăng nhập Admin khác sẽ tự động bị thu hồi để đảm bảo an toàn.</p>
+                <div class="two-inputs">
+                  <div class="form-group" data-setting-field="currentPassword">
+                    <label for="admCurrentPass">Mật khẩu Admin hiện tại</label>
+                    <input type="password" id="admCurrentPass" autocomplete="current-password" placeholder="Nhập mật khẩu hiện tại..." />
+                  </div>
+                  <div class="form-group" data-setting-field="newAdminPassword">
+                    <label for="admNewPass">Mật khẩu Admin mới (≥ 6 ký tự)</label>
+                    <input type="password" id="admNewPass" autocomplete="new-password" placeholder="Bỏ trống nếu không đổi..." />
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel adm-set-section">
+                <div class="adm-set-subhead">
+                  <div class="adm-set-sec-title" style="margin:0;">Lịch sử thay đổi cấu hình</div>
+                  <button type="button" class="btn btn-outline btn-xs" id="admSetRefreshHistoryBtn">Làm mới</button>
+                </div>
+                <div id="admSetHistoryList" class="adm-set-history-list">
+                  <p class="adm-set-empty-muted">Đang tải nhật ký thay đổi...</p>
+                </div>
+              </div>
+            </section>
+
+            <!-- Unified Per-Group Sticky Save Bar -->
+            <div class="adm-set-save-bar hidden" id="admSetGroupSaveBar" aria-live="polite">
+              <div class="adm-set-save-status" id="admSetSaveStatus">Chưa có thay đổi</div>
+              <div class="adm-set-save-actions">
+                <button type="button" class="btn btn-outline btn-sm" id="admSetDiscardBtn" disabled>Khôi phục</button>
+                <button type="button" class="btn btn-primary btn-sm" id="admSetGroupSaveBtn" disabled>Lưu thay đổi</button>
               </div>
             </div>
           </div>
-
-          <!-- Card 2B: VIP Tiering Configuration Table -->
-          <div class="panel admin-card admin-card-wide">
-            <div class="admin-card-head">
-              <span class="admin-card-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
-              </span>
-              <div>
-                <h3>2B. Bảng Tùy Chỉnh Phân Hạng VIP (VIP Tiering)</h3>
-                <p class="panel-sub-inline">Cài đặt ngưỡng chi tiêu tích lũy (đơn đã duyệt) và % hoàn tiền cho từng hạng. Không hồi tố đơn cũ.</p>
-              </div>
-            </div>
-            <div class="form-group" style="margin-top: 10px;">
-              <label for="admVipTiersEnabled" style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:0;font-weight:600;">
-                <input type="checkbox" id="admVipTiersEnabled" checked style="width:18px;height:18px;margin:0;cursor:pointer;" />
-                <span>Bật tự động phân hạng VIP theo tổng chi tiêu</span>
-              </label>
-            </div>
-            <div class="table-responsive" style="margin-top: 10px;">
-              <table class="data-table admin-data-table">
-                <thead>
-                  <tr>
-                    <th>Mã bậc</th>
-                    <th>Tên hiển thị</th>
-                    <th>Ngưỡng chi tiêu (VNĐ)</th>
-                    <th>% Hoàn tiền</th>
-                  </tr>
-                </thead>
-                <tbody id="admVipTiersTableBody"></tbody>
-              </table>
-            </div>
-            <div style="margin-top: 10px;">
-              <button type="button" class="btn btn-primary btn-sm" id="admSaveVipTiersBtn">Lưu Bảng Hạng VIP</button>
-            </div>
-          </div>
-
-          <!-- Card 2C: Leaderboard Season Configuration -->
-          <div class="panel admin-card">
-            <div class="admin-card-head">
-              <span class="admin-card-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4h10v6a5 5 0 0 1-10 0V4Z"/><path d="M12 15v4M8.5 19h7"/></svg>
-              </span>
-              <div>
-                <h3>2C. Cấu Hình Mùa Giải Bảng Xếp Hạng</h3>
-                <p class="panel-sub-inline">Mặc định để Không thời hạn khi còn ít thành viên; có thể chuyển sang Tuần, Tháng hoặc Năm bất cứ lúc nào.</p>
-              </div>
-            </div>
-            <div class="form-stack" style="margin-top: 10px;">
-              <div class="form-group">
-                <label for="admLbSeasonMode">Chu kỳ mùa giải</label>
-                <select id="admLbSeasonMode">
-                  <option value="all_time">Không thời hạn (Toàn thời gian — Mặc định)</option>
-                  <option value="weekly">Theo Tuần (Thứ 2 → Chủ Nhật)</option>
-                  <option value="monthly">Theo Tháng (Ngày 01 → Cuối tháng)</option>
-                  <option value="yearly">Theo Năm (01/01 → 31/12)</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="admLbSeasonName">Tên hiển thị mùa giải (tùy chọn)</label>
-                <input type="text" id="admLbSeasonName" maxlength="60" placeholder="VD: Bảng Vinh Danh LiLa hoặc Đua Top Tháng 12..." />
-              </div>
-              <div class="form-group">
-                <label for="admLbShowAllTimeTab" style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:0;font-weight:600;">
-                  <input type="checkbox" id="admLbShowAllTimeTab" checked style="width:18px;height:18px;margin:0;cursor:pointer;" />
-                  <span>Hiển thị thêm tab "Toàn thời gian" song song khi bật Tuần / Tháng / Năm</span>
-                </label>
-              </div>
-              <hr style="border:none;border-top:1px solid var(--border);margin:6px 0;" />
-              <div class="form-group">
-                <label for="admLbRewardsEnabled" style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:0;font-weight:700;">
-                  <input type="checkbox" id="admLbRewardsEnabled" style="width:18px;height:18px;margin:0;cursor:pointer;" />
-                  <span>Bật Phần thưởng Top 3 theo kỳ (hiện badge quà trên Podium &amp; CTA)</span>
-                </label>
-              </div>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
-                <button type="button" class="btn btn-outline btn-xs" id="admLbPresetZeroCostBtn">Mẫu 0đ tiền mặt (+3% / +2% / +1%)</button>
-                <button type="button" class="btn btn-outline btn-xs" id="admLbPresetWalletBtn">Mẫu Thưởng Ví (50k / 30k / 15k)</button>
-              </div>
-              <div class="form-group">
-                <label for="admLbRewardType">Loại phần thưởng</label>
-                <select id="admLbRewardType">
-                  <option value="cashback_boost">Cộng +% hoàn tiền tạm thời (0đ tiền mặt — khuyên dùng khi ít user)</option>
-                  <option value="wallet_bonus">Thưởng cộng thẳng vào Ví / Voucher (VNĐ)</option>
-                  <option value="badge_only">Chỉ vinh danh Huy hiệu độc quyền</option>
-                </select>
-              </div>
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;">
-                <div class="form-group" style="margin-bottom:0;">
-                  <label for="admLbRewardsMinSpend">Ngưỡng chi tiêu tối thiểu (VNĐ)</label>
-                  <input type="number" id="admLbRewardsMinSpend" min="0" step="50000" value="500000" />
-                </div>
-                <div class="form-group" style="margin-bottom:0;">
-                  <label for="admLbRewardsBoostDays">Số ngày hiệu lực (+%)</label>
-                  <input type="number" id="admLbRewardsBoostDays" min="1" max="90" value="7" />
-                </div>
-                <div class="form-group" style="margin-bottom:0;">
-                  <label for="admLbRewardsBudgetLimit">Ngân sách tối đa/kỳ (VNĐ)</label>
-                  <input type="number" id="admLbRewardsBudgetLimit" min="0" step="10000" value="100000" />
-                </div>
-              </div>
-              <div class="table-responsive" style="margin-top:8px;">
-                <table class="data-table admin-data-table">
-                  <thead>
-                    <tr>
-                      <th style="width:68px;">Hạng</th>
-                      <th>Giá trị (% hoặc VNĐ)</th>
-                      <th>Huy hiệu độc quyền</th>
-                      <th>Nhãn hiển thị trên Podium</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td><strong>Top 1</strong></td>
-                      <td><input type="number" id="admLbRewardVal1" min="0" value="3" /></td>
-                      <td><input type="text" id="admLbRewardBadge1" maxlength="32" value="Quán Quân Kỳ" /></td>
-                      <td><input type="text" id="admLbRewardTop1" maxlength="60" placeholder="Để trống tự tạo từ giá trị..." /></td>
-                    </tr>
-                    <tr>
-                      <td><strong>Top 2</strong></td>
-                      <td><input type="number" id="admLbRewardVal2" min="0" value="2" /></td>
-                      <td><input type="text" id="admLbRewardBadge2" maxlength="32" value="Á Quân Kỳ" /></td>
-                      <td><input type="text" id="admLbRewardTop2" maxlength="60" placeholder="Để trống tự tạo từ giá trị..." /></td>
-                    </tr>
-                    <tr>
-                      <td><strong>Top 3</strong></td>
-                      <td><input type="number" id="admLbRewardVal3" min="0" value="1" /></td>
-                      <td><input type="text" id="admLbRewardBadge3" maxlength="32" value="Top 3 Kỳ" /></td>
-                      <td><input type="text" id="admLbRewardTop3" maxlength="60" placeholder="Để trống tự tạo từ giá trị..." /></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
-                <button type="button" class="btn btn-primary btn-sm" id="admSaveLbSeasonBtn">Lưu Mùa Giải &amp; Phần Thưởng</button>
-                <button type="button" class="btn btn-outline btn-sm" id="admDistributeLbSpendBtn">Chốt thưởng Top 3 Đại Gia</button>
-                <button type="button" class="btn btn-outline btn-sm" id="admDistributeLbCashbackBtn">Chốt thưởng Top 3 Vua Hoàn Tiền</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Card 3: Zalo Community & Admin Security -->
-          <div class="panel admin-card">
-            <div class="admin-card-head">
-              <span class="admin-card-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-              </span>
-              <div>
-                <h3>3. Cộng Đồng Zalo &amp; Bảo Mật Quản Trị</h3>
-                <p class="panel-sub-inline">Kênh hỗ trợ Zalo khách hàng và đổi mật khẩu tài khoản Admin.</p>
-              </div>
-            </div>
-            <div class="form-stack">
-              <div class="form-group">
-                <label for="admSupportZalo">SĐT / Zalo Hỗ trợ (Hotline CSKH)</label>
-                <input type="text" id="admSupportZalo" placeholder="Số điện thoại hoặc Zalo CSKH cá nhân..." />
-              </div>
-
-              <div class="two-inputs">
-                <div class="form-group">
-                  <label for="admResendApiKey">Resend API Key (Gửi OTP Quên mật khẩu)</label>
-                  <input type="password" id="admResendApiKey" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="re_... (Lấy tại resend.com)" />
-                </div>
-                <div class="form-group">
-                  <label for="admMailFrom">Email người gửi (From)</label>
-                  <input type="text" id="admMailFrom" maxlength="120" placeholder="LiLa Hoàn Tiền <no-reply@hoantiensan.online>" />
-                </div>
-              </div>
-
-              <div class="form-group">
-                <label for="admZaloGroupUrl">Link Nhóm Zalo Cộng Đồng</label>
-                <input type="url" id="admZaloGroupUrl" placeholder="https://zalo.me/g/..." />
-                <small style="color:#64748b;font-size:12px;display:block;margin-top:2px;">
-                  Đường dẫn tham gia nhóm Zalo mở trên nút nổi (Bắt buộc dạng https://zalo.me/g/...).
-                </small>
-              </div>
-
-              <div class="form-group">
-                <label for="admZaloWidgetEnabled" style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:0;font-weight:600;">
-                  <input type="checkbox" id="admZaloWidgetEnabled" checked style="width:18px;height:18px;margin:0;cursor:pointer;" />
-                  <span>Hiển thị nút Zalo nổi trên toàn trang</span>
-                </label>
-                <small style="color:#64748b;font-size:12px;display:block;margin-top:2px;">
-                  Bật/tắt nút tròn Zalo hỗ trợ cộng đồng ở góc dưới bên phải màn hình.
-                </small>
-              </div>
-
-              <hr class="divider" />
-
-              <div class="two-inputs">
-                <div class="form-group">
-                  <label for="admCurrentPass">Mật khẩu Admin hiện tại</label>
-                  <input type="password" id="admCurrentPass" autocomplete="current-password" placeholder="Nhập mật khẩu cũ khi đổi MK..." />
-                </div>
-                <div class="form-group">
-                  <label for="admNewPass">Mật khẩu Admin mới (≥ 6 ký tự)</label>
-                  <input type="password" id="admNewPass" autocomplete="new-password" placeholder="Bỏ trống nếu không đổi..." />
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="admin-settings-save-bar">
-          <div class="save-bar-hint">Mọi thay đổi được đồng bộ trực tiếp lên Cloud PostgreSQL.</div>
-          <button type="button" class="btn btn-primary btn-icon-svg" id="saveAdminSettingsBtn">
-            <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-            <span>Lưu Cấu Hình</span>
-          </button>
         </div>
       </div>
     </section>

@@ -1,6 +1,6 @@
 # BUG FIX HISTORY — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-11-28  
+> **Cập nhật lần cuối:** 2026-11-29  
 > **Quy định trạng thái:**  
 > `[1-Phát hiện]` Chưa sửa · `[2-Đang xử lý]` Đang làm · `[3-Đã sửa/Chưa test đủ]` · `[4-Đã sửa & Test PASS]` · `[5-Xác nhận ổn định]` · `[6-Đã thay thế]`  
 > **Bắt buộc:** AI Agent phải tìm kiếm trong file này trước khi đề xuất sửa lỗi để tránh sửa lặp hoặc ghi đè giải pháp cũ.
@@ -30,6 +30,10 @@
 | `BUG-016` | 2026-11-28 | `index.html` / `styles.css` / `app.js` | Popup Chia sẻ ảnh BXH (`#lbShareModal`) & `#lbCelebrateModal` bị render xuống cuối trang thay vì nổi overlay | `[4-Đã sửa & Test PASS]` |
 | `BUG-017` | 2026-11-28 | `analyticsService.js` / `public/analytics.js` / `public/app.js` | Audit LiLa Analytics GĐ 1 (`AN-01`..`AN-04`): race condition mất nguồn truy cập khi click < 5s, đếm trùng `page_view`/retry, lẫn traffic của Admin, lệch `page_views` qua nửa đêm, `activeMembers + anonymousVisitors > uniqueVisitors`, mở nhiều tab tạo nhiều session | `[4-Đã sửa & Test PASS]` |
 | `BUG-018` | 2026-11-29 | `avatarStorageService.js` / `cashbackController.js` / `public/app.js` / `public/styles.css` / `public/index.html` | Nâng cấp Upload & Crop Avatar: sửa mất cache BXH gây ảnh cũ 404 sau khi đổi avatar, thêm `cleanupOrphanAvatars` chống rác Storage, sửa EXIF orientation & downscale ảnh 12-48MP, thêm pinch-to-zoom/tappable `−`/`+`/proportional zoom, sửa nút đóng vỡ ký tự & padding Mobile Safe Area | `[4-Đã sửa & Test PASS]` |
+| `BUG-019` | 2026-11-29 | `src/services/loyalty/rewardEngine.js` / `dbService.js` / `cashbackController.js` | Nâng cấp Hệ thống Thưởng BXH V2 (GĐ 1): sửa 3 lỗi P0/P1 cũ — (1) `cashback_boost` chỉ gửi thông báo mà không cộng tiền thật & không có trần `maxCapVnd`; (2) `periodTag` theo ngày `YYYY-MM-DD` cho phép chốt trùng cùng tháng/tuần (đổi sang canonical `seasonKey` + `UNIQUE(season_key, board_type)`); (3) kiểm tra `budgetLimit` nằm trong vòng lặp sau khi đã cộng Top 1/2 & gán nhầm loại sổ cái `'referral_bonus'` (chuyển pre-flight check trước khi ghi ledger & tách riêng `'leaderboard_reward'` / `'leaderboard_reward_clawback'`) | `[4-Đã sửa & Test PASS]` |
+| `BUG-020` | 2026-11-29 | `cashbackController.js` / `index.html` / `app.js` / `styles.css` / `adminMobile.*` | Audit Quản lý Đơn hàng Admin — Đợt 1 (`ORD-01`, `ORD-04`, `ORD-05`, `ORD-08`): KPI ghi cứng `(30%)` gây hiểu nhầm & gộp chung đã duyệt/chờ duyệt; bảng Desktop bẻ dòng Mã đơn/Ngày/Khách & thiếu cột Lợi nhuận; thanh tab Admin Mobile 5 tab bị rớt xuống 2 hàng | `[4-Đã sửa & Test PASS]` |
+| `BUG-021` | 2026-11-29 | `cashbackController.js` / `postgresRepository.js` / `index.html` / `app.js` / `styles.css` / `adminMobile.*` | Audit Quản lý Đơn hàng Admin — Đợt 2 (`ORD-03`, `ORD-06`, `ORD-07`, `ORD-09`, `ORD-11`): cụm nút thao tác Web lộn xộn dễ bấm nhầm tiền; thiếu kiểm soát `expectedCurrentStatus` & cảnh báo ví âm khi hoàn tác duyệt; thiếu chip lọc trạng thái nhanh kèm bộ đếm server; thanh Bottom Nav Mobile chen 6 mục khi đăng nhập Admin | `[4-Đã sửa & Test PASS]` |
+| `BUG-022` | 2026-11-29 | `cashbackController.js` / `postgresRepository.js` / `index.html` / `app.js` / `styles.css` / `adminMobile.css` | Audit Quản lý Đơn hàng Admin — Đợt 3 (`ORD-02`, `ORD-10`): chặn xóa cứng trực tiếp đơn đã `approved` (trả `409 ORDER_APPROVED_DELETE_BLOCKED`); thêm lọc khoảng ngày `dateFrom`/`dateTo`, chọn `20/50/100` dòng/trang, Xuất CSV chuẩn Excel (UTF-8 BOM, bọc mã đơn, chống formula injection), và refresh nhẹ `GET /api/admin/orders?includeStats=1` không tải lại toàn Dashboard | `[4-Đã sửa & Test PASS]` |
 
 ---
 
@@ -89,3 +93,10 @@
 * **Nguyên nhân:** Các endpoint `/api/compare/*/link` gắn `source` (`compare_sp_to_tt`, `compare_tt_to_sp`, `home_deal_shelf`) và `dealGroup` vào `clickRecord`, nhưng bảng `clicks` trên PostgreSQL chỉ có 9 cột cũ nên dữ liệu attribution bị bỏ qua khi lưu vào DB.
 * **Giải pháp:** Thêm idempotent `ALTER TABLE clicks ADD COLUMN IF NOT EXISTS source TEXT; ALTER TABLE clicks ADD COLUMN IF NOT EXISTS deal_group TEXT;`, cập nhật `INSERT` trong `appendClickRecords` và map lại trong `finalClicks` & `findClickById`.
 * **Kiểm thử:** Thêm `tests/compare/test_affiliate_attribution.js` PASS, chạy lại 5 bộ test compare/deals + `npm run lint` (0 lỗi).
+
+### `BUG-020` — Audit Quản lý Đơn hàng Admin — Đợt 1 (`ORD-01`, `ORD-04`, `ORD-05`, `ORD-08`, 2026-11-29)
+* **Module:** `src/services/cashbackController.js`, `public/index.html`, `public/app.js`, `public/styles.css`, `public/adminMobile.css`, `public/adminMobile.js`, `public/sw.js`
+* **Biểu hiện:** (1) Thẻ KPI hiển thị cứng `Lợi Nhuận Ròng Của Bạn (30%)` và gộp đơn `approved` + `pending` không phân tách; (2) Bảng đơn hàng Desktop bẻ dòng giữa chừng ở Mã đơn, Ngày, Mã khách và thiếu cột Lợi nhuận thực tế; (3) Thanh tab Admin Mobile bị rớt nút thứ 5 (`LiLa Analytics`) xuống hàng 2 do grid cố định 4 cột.
+* **Giải pháp:** Tách chỉ số `confirmed*` / `pending*` trong `GET /api/admin/dashboard` và hiển thị `.stat-sub` dưới 4 thẻ KPI; nâng cấp bảng lên 10 cột (`Lợi nhuận` = `adminShareAmount`, `white-space: nowrap` cho Ngày/Mã đơn/Khách/Tiền, copy mã đơn 1 chạm, cập nhật cả 2 block CSS Desktop & ánh xạ `nth-child` Mobile); chuyển `.admin-tabs-nav` Mobile sang cuộn ngang 1 hàng + nhãn gọn `Thống kê`.
+* **Kiểm thử:** `npm run lint` (0 lỗi), `tests/test_due_diligence_fixes.js` (7/7 PASS), `tests/test_security_audit_remediation.js` PASS, Playwright E2E Desktop `1280px` & Mobile `360px`/`390px` PASS (`snLines=1`, `dateLines=1`, `userLines=1`, 5 tab 1 hàng, 0px overflow).
+* **Lưu ý chống tái phát:** `public/styles.css` có **2** block quy tắc Desktop cho `#admTabOrders .admin-data-table` (~dòng 6079 và ~dòng 10145) và `public/adminMobile.css` ánh xạ cell theo `td:nth-child(N)` — khi thêm/bớt cột bảng đơn hàng phải đồng bộ cả 3 nơi và cập nhật `tests/test_due_diligence_fixes.js`.

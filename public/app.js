@@ -214,7 +214,7 @@ function getStatusClass(status) {
   return STATUS_CLASS_MAP[String(status).toLowerCase()] || 'st-pending';
 }
 
-function showToast(msg, type = 'auto') {
+function showToast(msg, type = 'auto', opts = null) {
   const t = document.getElementById('toast');
   if (!t) return;
   const text = String(msg || '');
@@ -235,14 +235,34 @@ function showToast(msg, type = 'auto') {
       ? UI_ICONS.infoCircle
       : UI_ICONS.checkCircle;
 
-  t.classList.remove('toast-success', 'toast-error', 'toast-info', 'hidden');
+  const hasAction = Boolean(opts && opts.actionLabel && typeof opts.onAction === 'function');
+  const durationMs = Math.max(1500, Number(opts?.durationMs) || (hasAction ? 5000 : 3000));
+
+  t.classList.remove('toast-success', 'toast-error', 'toast-info', 'toast-has-action', 'hidden');
   t.classList.add(`toast-${resolvedType}`);
-  t.innerHTML = `<span class="toast-icon" aria-hidden="true">${iconSvg}</span><span class="toast-text">${escapeHtml(text)}</span>`;
+  if (hasAction) t.classList.add('toast-has-action');
+  t.innerHTML = `<span class="toast-icon" aria-hidden="true">${iconSvg}</span><span class="toast-text">${escapeHtml(text)}</span>${
+    hasAction ? `<button type="button" class="toast-action-btn">${escapeHtml(opts.actionLabel)}</button>` : ''
+  }`;
+  if (hasAction) {
+    const actionBtn = t.querySelector('.toast-action-btn');
+    if (actionBtn) {
+      actionBtn.addEventListener('click', async () => {
+        actionBtn.disabled = true;
+        clearTimeout(showToast._timer);
+        try {
+          await opts.onAction();
+        } finally {
+          t.classList.add('hidden');
+        }
+      }, { once: true });
+    }
+  }
   t.setAttribute('role', 'status');
   t.setAttribute('aria-live', 'polite');
   t.setAttribute('aria-atomic', 'true');
   clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => t.classList.add('hidden'), 3000);
+  showToast._timer = setTimeout(() => t.classList.add('hidden'), durationMs);
 }
 
 async function copyText(text, msg = 'Đã sao chép thành công!') {
@@ -416,7 +436,11 @@ async function apiFetch(url, options = {}) {
       if (res.status >= 500 && !options.silentConnectionNotice) {
         showConnectionNotice('Máy chủ đang gặp lỗi. Vui lòng thử lại sau vài phút.');
       }
-      throw new Error(data.error || `Lỗi kết nối (${res.status})`);
+      const apiErr = new Error(data.error || `Lỗi kết nối (${res.status})`);
+      apiErr.status = res.status;
+      apiErr.code = data.code || '';
+      apiErr.data = data;
+      throw apiErr;
     }
     if (typeof hideConnectionNotice === 'function') {
       hideConnectionNotice();
@@ -498,10 +522,11 @@ function ensureAdminAssetsLoaded() {
     });
 
   adminAssetsPromise = Promise.all([
-    loadStyle('/adminMobile.css?v=3'),
+    loadStyle('/adminMobile.css?v=6'),
     loadScript('/csvImport.js?v=2.3.3'),
     loadScript('/tiktokReply.js?v=2'),
-    loadScript('/adminMobile.js?v=3')
+    loadScript('/adminMobile.js?v=5'),
+    loadScript('/adminSettingsHub.js?v=2')
   ]).then(() => true);
 
   return adminAssetsPromise;
@@ -1056,8 +1081,22 @@ function syncUserAvatarEverywhere(user) {
   const initial = displayName.trim().charAt(0).toUpperCase() || 'U';
   const avatarUrl = user && isSafeAvatarUrl(user.avatarUrl) ? user.avatarUrl : '';
 
-  renderAvatarEl(document.getElementById('accountAvatarInitial'), avatarUrl, initial, displayName);
-  renderAvatarEl(document.getElementById('headerUserAvatar'), avatarUrl, initial, displayName);
+  const accAvt = document.getElementById('accountAvatarInitial');
+  const hdrAvt = document.getElementById('headerUserAvatar');
+  renderAvatarEl(accAvt, avatarUrl, initial, displayName);
+  renderAvatarEl(hdrAvt, avatarUrl, initial, displayName);
+
+  const frameCls = typeof window.getAvatarFrameClass === 'function'
+    ? window.getAvatarFrameClass(user?.activeCosmetics)
+    : '';
+  [accAvt, hdrAvt].forEach((el) => {
+    if (!el) return;
+    el.classList.remove('lila-frame-gold', 'lila-frame-silver', 'lila-frame-bronze', 'lila-frame-top10');
+    if (frameCls) el.classList.add(frameCls);
+  });
+  if (typeof window.renderAccountLoyaltyCard === 'function') {
+    window.renderAccountLoyaltyCard(user);
+  }
 
   const mobileAvatarEl = document.getElementById('mobileNavAccountAvatar');
   const mobileIconSvg = document.getElementById('mobileNavAccountIconSvg');
@@ -1163,6 +1202,7 @@ function syncAuthUi() {
   const navUserArea = document.getElementById('navUserArea');
   const navAdminBtn = document.getElementById('navAdminBtn');
   const mobileNavAdminBtn = document.getElementById('mobileNavAdminBtn');
+  const headerMobileAdminBtn = document.getElementById('headerMobileAdminBtn');
   const accountAdminMenuBtn = document.getElementById('accountAdminMenuBtn');
   const walletGuestPrompt = document.getElementById('walletGuestPrompt');
   const walletAuthenticatedContent = document.getElementById('walletAuthenticatedContent');
@@ -1190,7 +1230,9 @@ function syncAuthUi() {
 
     const isAdmin = currentUser.role === 'admin';
     navAdminBtn?.classList.toggle('hidden', !isAdmin);
-    mobileNavAdminBtn?.classList.toggle('hidden', !isAdmin);
+    // Keep Mobile Bottom Nav strictly 5 items; expose Admin shortcut in top header & Account menu.
+    mobileNavAdminBtn?.classList.add('hidden');
+    headerMobileAdminBtn?.classList.toggle('hidden', !isAdmin);
     accountAdminMenuBtn?.classList.toggle('hidden', !isAdmin);
     if (isAdmin) {
       ensureAdminAssetsLoaded();
@@ -1202,6 +1244,7 @@ function syncAuthUi() {
     navUserArea?.classList.add('hidden');
     navAdminBtn?.classList.add('hidden');
     mobileNavAdminBtn?.classList.add('hidden');
+    headerMobileAdminBtn?.classList.add('hidden');
     accountAdminMenuBtn?.classList.add('hidden');
     document.getElementById('mobileOrdersNotifyDot')?.classList.add('hidden');
     document.getElementById('mobileWalletNotifyDot')?.classList.add('hidden');
@@ -4040,11 +4083,13 @@ if (admOrdCommission) {
 
 function loadAdminSettings(settings) {
   const s = settings || {};
+  window.currentAdminSettings = s;
   const setVal = (id, val) => {
     const el = document.getElementById(id);
     if (el) el.value = val;
   };
 
+  setVal('admSiteName', s.siteName || 'LiLa');
   setVal('admShopeeMode', s.shopeeMode || 'an_redir');
   setVal('admShopeeAffiliateId', s.shopeeAffiliateId || '');
   setVal('admShopeeAppId', s.shopeeAppId || '');
@@ -4052,6 +4097,9 @@ function loadAdminSettings(settings) {
   setVal('admAddlivetagApiKey', s.addlivetagApiKey || '');
   setVal('admTiktokMode', s.tiktokMode || 'deeplink');
   setVal('admTiktokDeepLink', s.tiktokDeepLinkTemplate || '');
+  setVal('admTiktokAppKey', s.tiktokAppKey || '');
+  setVal('admTiktokAppSecret', s.tiktokAppSecret || '');
+  setVal('admTiktokAccessToken', s.tiktokAccessToken || '');
   setVal('admAccesstradeApiKey', s.accesstradeApiKey || '');
   setVal('admPostbackUrl', s.postbackUrlTemplate || '');
   setVal('admTaxDeductPercent', s.taxDeductPercent ?? 10);
@@ -4099,6 +4147,8 @@ function loadAdminSettings(settings) {
   setVal('admLbRewardTop1', lbRew.top1 || '');
   setVal('admLbRewardTop2', lbRew.top2 || '');
   setVal('admLbRewardTop3', lbRew.top3 || '');
+
+  window.AdminSettingsHub?.sync?.(s);
 }
 
 const ADMIN_PAGE_LIMIT = 50;
@@ -4174,54 +4224,132 @@ function switchAdminTab(tabKey) {
   }
 })();
 
+const ORD_MORE_SVG =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>';
+
+function syncAdminOrderStatusChips(counts) {
+  if (counts && typeof counts === 'object') {
+    const setCount = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = String(Math.max(0, Number(val || 0)));
+    };
+    setCount('admChipCountAll', counts.all);
+    setCount('admChipCountPending', counts.pending);
+    setCount('admChipCountApproved', counts.approved);
+    setCount('admChipCountCancelled', counts.cancelled);
+  }
+  const activeStatus = document.getElementById('admOrderStatusFilter')?.value?.trim() || '';
+  document.querySelectorAll('#admOrderStatusChips [data-ord-status-chip]').forEach((btn) => {
+    const val = btn.getAttribute('data-ord-status-chip') || '';
+    const isActive = val === activeStatus;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+  });
+}
+
 function renderAdminOrdersTable(orders) {
   const ordTbody = document.getElementById('admOrdersTableBody');
   if (!ordTbody) return;
   if (!Array.isArray(orders) || orders.length === 0) {
     ordTbody.innerHTML =
-      '<tr><td colspan="9" class="text-center">Chưa có đơn hàng nào.</td></tr>';
+      '<tr><td colspan="10" class="text-center">Chưa có đơn hàng nào.</td></tr>';
     return;
   }
+  const formatOrdDate = (iso) => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = d.getFullYear();
+    return `${dd}/${mm}/${yyyy}`;
+  };
   ordTbody.innerHTML = orders
     .map((o) => {
       const ordKey = escapeHtml(o.id || o.orderSn);
       const ordSnEsc = escapeHtml(o.orderSn);
+      const stNorm = String(o.status || 'pending').toLowerCase();
       const plat = String(o.platform || 'shopee').toLowerCase() === 'tiktok' ? 'tiktok' : 'shopee';
       const platLabel = plat === 'tiktok' ? 'TikTok' : 'Shopee';
-      const actionButtons =
-        o.status === 'pending'
-          ? `<button type="button" class="btn btn-success btn-xs btn-icon-svg" data-ord-action="approve" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Duyệt đơn và cộng tiền hoàn vào ví khách">${ADMIN_SVG.check}<span>Duyệt</span></button>
-             <button type="button" class="btn btn-warning btn-xs btn-icon-svg" data-ord-action="cancel" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Hủy đơn này">${ADMIN_SVG.x}<span>Hủy</span></button>
-             <button type="button" class="btn btn-outline btn-xs btn-icon-svg" data-ord-action="edit" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Chỉnh sửa chi tiết & số tiền hoàn">${ADMIN_SVG.edit}<span>Sửa</span></button>
-             <button type="button" class="btn btn-ghost btn-xs text-danger btn-icon-svg" data-ord-action="delete" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Xóa vĩnh viễn đơn này">${ADMIN_SVG.trash}<span>Xóa</span></button>`
-          : o.status === 'approved'
-          ? `<button type="button" class="btn btn-secondary btn-xs btn-icon-svg" data-ord-action="unapprove" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Hủy duyệt và thu hồi tiền hoàn về chờ duyệt">${ADMIN_SVG.undo}<span>Hủy duyệt</span></button>
-             <button type="button" class="btn btn-warning btn-xs btn-icon-svg" data-ord-action="cancel" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Hủy đơn này">${ADMIN_SVG.x}<span>Hủy</span></button>
-             <button type="button" class="btn btn-outline btn-xs btn-icon-svg" data-ord-action="edit" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Chỉnh sửa">${ADMIN_SVG.edit}<span>Sửa</span></button>
-             <button type="button" class="btn btn-ghost btn-xs text-danger btn-icon-svg" data-ord-action="delete" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Xóa vĩnh viễn">${ADMIN_SVG.trash}<span>Xóa</span></button>`
-          : `<button type="button" class="btn btn-outline btn-xs btn-icon-svg" data-ord-action="reopen" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Khôi phục về trạng thái chờ duyệt">${ADMIN_SVG.refresh}<span>Khôi phục</span></button>
-             ${o.merchant || o.rejectReason ? `<button type="button" class="btn btn-outline btn-xs btn-icon-svg" data-ord-action="reject-reason" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${escapeHtml(plat)}" title="Xem lý do hủy đơn từ AccessTrade"><span>Lý do</span></button>` : ''}
-             <button type="button" class="btn btn-outline btn-xs btn-icon-svg" data-ord-action="edit" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Chỉnh sửa">${ADMIN_SVG.edit}<span>Sửa</span></button>
-             <button type="button" class="btn btn-ghost btn-xs text-danger btn-icon-svg" data-ord-action="delete" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Xóa vĩnh viễn">${ADMIN_SVG.trash}<span>Xóa</span></button>`;
 
-      const dt = o.createdAt ? new Date(o.createdAt).toLocaleDateString('vi-VN') : '—';
-      const stCls = getStatusClass(o.status);
+      const primaryBtn =
+        stNorm === 'pending'
+          ? `<button type="button" class="btn btn-success btn-xs btn-icon-svg ord-primary-btn" data-ord-action="approve" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-status="pending" title="Duyệt đơn và cộng tiền hoàn vào ví khách">${ADMIN_SVG.check}<span>Duyệt</span></button>`
+          : stNorm === 'approved'
+          ? `<button type="button" class="btn btn-outline btn-xs btn-icon-svg ord-primary-btn ord-btn-unapprove" data-ord-action="unapprove" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-status="approved" title="Hoàn tác duyệt và thu hồi tiền hoàn về chờ duyệt">${ADMIN_SVG.undo}<span>Hoàn tác</span></button>`
+          : `<button type="button" class="btn btn-outline btn-xs btn-icon-svg ord-primary-btn" data-ord-action="reopen" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-status="cancelled" title="Khôi phục về trạng thái chờ duyệt">${ADMIN_SVG.refresh}<span>Khôi phục</span></button>`;
+
+      const menuItems = [
+        stNorm === 'cancelled' && (o.merchant || o.rejectReason)
+          ? `<button type="button" class="ord-menu-item" data-ord-action="reject-reason" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${escapeHtml(plat)}">${UI_ICONS.infoCircle}<span>Xem lý do hủy</span></button>`
+          : '',
+        `<button type="button" class="ord-menu-item" data-ord-action="edit" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}">${ADMIN_SVG.edit}<span>Chỉnh sửa</span></button>`,
+        stNorm !== 'cancelled'
+          ? `<button type="button" class="ord-menu-item is-warn" data-ord-action="cancel" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-status="${escapeHtml(stNorm)}">${ADMIN_SVG.x}<span>${stNorm === 'pending' ? 'Từ chối / Hủy đơn' : 'Hủy đơn'}</span></button>`
+          : '',
+        stNorm === 'approved'
+          ? `<button type="button" class="ord-menu-item is-danger is-disabled" data-ord-action="delete-blocked" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Hoàn tác về Chờ đối soát trước khi xóa">${ADMIN_SVG.trash}<span>Xóa đơn (cần hoàn tác)</span></button>`
+          : `<button type="button" class="ord-menu-item is-danger" data-ord-action="delete" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-status="${escapeHtml(stNorm)}">${ADMIN_SVG.trash}<span>Xóa đơn</span></button>`
+      ]
+        .filter(Boolean)
+        .join('');
+
+      const actionButtons = `${primaryBtn}
+        <details class="ord-more-menu">
+          <summary class="ord-more-trigger" aria-label="Thao tác khác cho đơn ${ordSnEsc}" title="Thao tác khác">${ORD_MORE_SVG}</summary>
+          <div class="ord-more-menu-list" role="menu">${menuItems}</div>
+        </details>`;
+
+      const dt = formatOrdDate(o.createdAt);
+      const stCls = getStatusClass(stNorm);
+      const stLabel =
+        stNorm === 'approved' ? 'Đã duyệt' : stNorm === 'cancelled' ? 'Đã hủy' : 'Chờ đối soát';
+      const rowCls = stNorm === 'pending' ? ' class="is-order-pending"' : '';
+      const rawRate = o.lockedCashbackRate ?? o.cashbackRate;
+      const rateTag =
+        stNorm !== 'cancelled' && rawRate !== undefined && rawRate !== null && Number.isFinite(Number(rawRate))
+          ? `<div class="ord-rate-sub">${o.hasCustomCashback ? 'Tùy chỉnh' : `${Number(rawRate)}%`}</div>`
+          : '';
+      const netComm = Number(o.netCommission || o.totalCommission || 0);
+      const cbAmt = Number(o.userCashbackAmount || 0);
+      const profitAmt =
+        stNorm === 'cancelled'
+          ? 0
+          : Math.round(Number(o.adminShareAmount ?? Math.max(0, netComm - cbAmt)));
+      const cashbackHtml =
+        stNorm === 'cancelled'
+          ? '<span class="ord-muted-dash">—</span>'
+          : `<strong class="ord-cb-val">${fmtVnd(cbAmt)}</strong>${rateTag}`;
+      const profitHtml =
+        stNorm === 'cancelled'
+          ? '<span class="ord-muted-dash">—</span>'
+          : stNorm === 'pending'
+          ? `<strong class="ord-profit-pending">${fmtVnd(profitAmt)}</strong><div class="ord-rate-sub">Dự kiến</div>`
+          : `<strong class="ord-profit-confirmed">${fmtVnd(profitAmt)}</strong>`;
+      const prodNameEsc = escapeHtml(o.productName || '');
+
       return `
-        <tr>
-          <td>${dt}</td>
-          <td>
-            <div><strong>${ordSnEsc}</strong></div>
-            <span class="platform-pill ${plat}">${platLabel}</span>
+        <tr${rowCls} data-ord-status="${escapeHtml(stNorm)}">
+          <td class="ord-col-date">${dt}</td>
+          <td class="ord-col-sn">
+            <div class="ord-sn-cell">
+              <div class="ord-sn-row">
+                <code class="ord-sn-code" title="${ordSnEsc}">${ordSnEsc}</code>
+                <button type="button" class="ord-sn-copy-btn" data-copy-order-sn="${ordSnEsc}" title="Sao chép mã đơn ${ordSnEsc}" aria-label="Sao chép mã đơn ${ordSnEsc}">${UI_ICONS.copy}</button>
+              </div>
+              <span class="platform-pill ${plat}">${platLabel}</span>
+            </div>
           </td>
-          <td><span style="font-weight:600;color:#2563eb;">${escapeHtml(
+          <td class="ord-col-user"><span class="ord-user-code">${escapeHtml(
             o.userCode || 'GUEST'
           )}</span></td>
-          <td>${escapeHtml(o.productName)}</td>
-          <td><strong>${Number(o.orderAmount) > 0 ? fmtVnd(o.orderAmount) : '—'}</strong></td>
-          <td><strong>${fmtVnd(o.grossCommission || o.totalCommission)}</strong></td>
-          <td><strong style="color:#059669;">${fmtVnd(o.userCashbackAmount)}</strong></td>
-          <td><span class="status-badge ${stCls}">${escapeHtml(o.status)}</span></td>
-          <td><div class="admin-action-group">${actionButtons}</div></td>
+          <td class="ord-col-product" title="${prodNameEsc}"><div class="ord-product-clamp" title="${prodNameEsc}">${prodNameEsc}</div></td>
+          <td class="ord-col-num"><strong>${Number(o.orderAmount) > 0 ? fmtVnd(o.orderAmount) : '—'}</strong></td>
+          <td class="ord-col-num"><strong>${fmtVnd(o.grossCommission || o.totalCommission)}</strong></td>
+          <td class="ord-col-num">${cashbackHtml}</td>
+          <td class="ord-col-num" title="${stNorm === 'cancelled' ? 'Đơn đã hủy' : `Lợi nhuận ròng = Hoa hồng sau thuế (${fmtVnd(netComm)}) − Hoàn khách (${fmtVnd(cbAmt)})`}">${profitHtml}</td>
+          <td class="ord-col-status"><span class="status-badge ${stCls}">${stLabel}</span></td>
+          <td class="ord-col-actions"><div class="admin-action-group">${actionButtons}</div></td>
         </tr>
       `;
     })
@@ -4266,23 +4394,80 @@ function renderAdminUsersTable(users) {
     .join('');
 }
 
-async function loadAdminOrdersPage(page = 1) {
+function applyAdminKpiStats(st) {
+  if (!st || typeof st !== 'object') return;
+  const setTxt = (id, txt) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = txt;
+  };
+  setTxt('admTotalComm', fmtVnd(st.totalCommission || 0));
+  setTxt(
+    'admTotalCommSub',
+    `Duyệt: ${fmtVnd(st.confirmedCommission || 0)} · Chờ: ${fmtVnd(st.pendingCommission || 0)}`
+  );
+  setTxt('admUserShare', fmtVnd(st.totalUserCashback || 0));
+  setTxt(
+    'admUserShareSub',
+    `Duyệt: ${fmtVnd(st.confirmedUserCashback || 0)} · Chờ: ${fmtVnd(st.pendingUserCashback || 0)}`
+  );
+  setTxt('admProfit', fmtVnd(st.totalAdminProfit || 0));
+  const marginTxt =
+    Number.isFinite(Number(st.avgAdminMarginPercent)) && Number(st.avgAdminMarginPercent) > 0
+      ? ` · TB ${st.avgAdminMarginPercent}% sau thuế`
+      : '';
+  setTxt(
+    'admProfitSub',
+    `Duyệt: ${fmtVnd(st.confirmedAdminProfit || 0)} · Chờ: ${fmtVnd(st.pendingAdminProfit || 0)}${marginTxt}`
+  );
+  setTxt('admUsersOrders', `${st.totalUsers || 0} / ${st.totalOrders || 0}`);
+  setTxt(
+    'admUsersOrdersSub',
+    `Chờ: ${st.pendingOrdersCount ?? 0} · Duyệt: ${st.confirmedOrdersCount ?? 0} · Hủy: ${st.cancelledOrdersCount ?? 0}`
+  );
+  setTxt('admTabOrdersBadge', String(st.totalOrders ?? latestAdminOrders.length));
+  if (st.pendingWithdrawals !== undefined) {
+    setTxt('admTabWithdrawalsBadge', String(st.pendingWithdrawals ?? 0));
+  }
+  if (st.totalUsers !== undefined) {
+    setTxt('admTabUsersBadge', String(st.totalUsers ?? latestAdminUsers.length));
+  }
+}
+
+function getAdminOrdersFilterParams(page = 1, opts = {}) {
+  const q = document.getElementById('admOrderSearchInput')?.value?.trim() || '';
+  const status = document.getElementById('admOrderStatusFilter')?.value?.trim() || '';
+  const platform = document.getElementById('admOrderPlatformFilter')?.value?.trim() || '';
+  const dateFrom = document.getElementById('admOrderDateFrom')?.value?.trim() || '';
+  const dateTo = document.getElementById('admOrderDateTo')?.value?.trim() || '';
+  const limitSel = Number(document.getElementById('admOrdersLimitSelect')?.value || ADMIN_PAGE_LIMIT);
+  const limit = [20, 50, 100].includes(limitSel) ? limitSel : ADMIN_PAGE_LIMIT;
+
+  const clearDateBtn = document.getElementById('admOrderDateClearBtn');
+  if (clearDateBtn) clearDateBtn.classList.toggle('hidden', !(dateFrom || dateTo));
+
+  const params = new URLSearchParams({
+    page: String(Math.max(1, Number(page) || 1)),
+    limit: String(limit)
+  });
+  if (q) params.set('q', q);
+  if (status) params.set('status', status);
+  if (platform) params.set('platform', platform);
+  if (dateFrom) params.set('dateFrom', dateFrom);
+  if (dateTo) params.set('dateTo', dateTo);
+  if (opts.includeStats) params.set('includeStats', '1');
+  return params;
+}
+
+async function loadAdminOrdersPage(page = 1, opts = {}) {
   const tbody = document.getElementById('admOrdersTableBody');
   tbody?.classList.add('admin-tbody-loading');
   try {
-    const q = document.getElementById('admOrderSearchInput')?.value?.trim() || '';
-    const status = document.getElementById('admOrderStatusFilter')?.value?.trim() || '';
-    const platform = document.getElementById('admOrderPlatformFilter')?.value?.trim() || '';
-    const params = new URLSearchParams({
-      page: String(Math.max(1, Number(page) || 1)),
-      limit: String(ADMIN_PAGE_LIMIT)
-    });
-    if (q) params.set('q', q);
-    if (status) params.set('status', status);
-    if (platform) params.set('platform', platform);
+    const params = getAdminOrdersFilterParams(page, opts);
     const data = await apiFetch('/api/admin/orders?' + params.toString());
     latestAdminOrders = data.orders || [];
     renderAdminOrdersTable(latestAdminOrders);
+    syncAdminOrderStatusChips(data.statusCounts);
+    if (data.stats) applyAdminKpiStats(data.stats);
     const state = updateAdminPaginationUi({
       infoId: 'admOrdersPageInfo',
       prevBtnId: 'admOrdersPrevBtn',
@@ -4372,7 +4557,7 @@ function renderAdminWithdrawalsTable(withdrawals) {
       return `
         <tr>
           <td>${dt}</td>
-          <td><strong>${escapeHtml(w.userCode || w.userId)}</strong></td>
+          <td><strong>${escapeHtml(w.userCode || w.userId)}</strong>${w.hasFastWithdrawPerk ? '<div><span class="loy-fast-wd-pill">⚡ Ưu tiên rút nhanh</span></div>' : ''}</td>
           <td><strong style="color:#059669;">${fmtVnd(w.amount)}</strong></td>
           <td>
             <div>${escapeHtml(w.bankName)} - <strong>${escapeHtml(
@@ -4426,6 +4611,9 @@ async function loadAdminDashboard() {
   const previousPages = { orders: adminOrdersPage, users: adminUsersPage, withdrawals: adminWithdrawalsPage };
   try {
     const data = await apiFetch('/api/admin/dashboard');
+    if (typeof window.loadAdminLoyaltyConfigV2 === 'function') {
+      void window.loadAdminLoyaltyConfigV2();
+    }
     const st = data.stats || {};
     const s = data.settings || {};
     currentAdminSettings = s;
@@ -4494,24 +4682,22 @@ async function loadAdminDashboard() {
       }
     }
 
-    const setTxt = (id, txt) => {
-      const el = document.getElementById(id);
-      if (el) el.textContent = txt;
-    };
+    applyAdminKpiStats(st);
 
-    setTxt('admTotalComm', fmtVnd(st.totalCommission || 0));
-    setTxt('admUserShare', fmtVnd(st.totalUserCashback || 0));
-    setTxt('admProfit', fmtVnd(st.totalAdminProfit || 0));
-    setTxt('admUsersOrders', `${st.totalUsers || 0} / ${st.totalOrders || 0}`);
-    setTxt('admTabOrdersBadge', String(st.totalOrders ?? latestAdminOrders.length));
-    setTxt('admTabWithdrawalsBadge', String(st.pendingWithdrawals ?? 0));
-    setTxt('admTabUsersBadge', String(st.totalUsers ?? latestAdminUsers.length));
-
-    const settingsHint = document.querySelector?.('#admTabSettings .save-bar-hint');
-    if (settingsHint?.textContent !== 'Có thay đổi chưa lưu') loadAdminSettings(s);
+    if (!window.AdminSettingsHub?.isDirty?.()) {
+      loadAdminSettings(s);
+    }
 
     // Orders Table
     renderAdminOrdersTable(latestAdminOrders);
+    syncAdminOrderStatusChips(
+      data.orderStatusCounts || {
+        all: st.totalOrders ?? latestAdminOrders.length,
+        pending: st.pendingOrdersCount ?? 0,
+        approved: st.confirmedOrdersCount ?? 0,
+        cancelled: st.cancelledOrdersCount ?? 0
+      }
+    );
 
     // Withdrawals Table
     renderAdminWithdrawalsTable(latestAdminWithdrawals);
@@ -4521,8 +4707,14 @@ async function loadAdminDashboard() {
     // Preserve the active filters and pages after a mutation or manual refresh.
     const hasValue = id => Boolean(document.getElementById(id)?.value?.trim());
     await Promise.all([
-      previousPages.orders > 1 || hasValue('admOrderSearchInput') || hasValue('admOrderStatusFilter') || hasValue('admOrderPlatformFilter')
-        ? loadAdminOrdersPage(previousPages.orders) : Promise.resolve(),
+      previousPages.orders > 1 ||
+      hasValue('admOrderSearchInput') ||
+      hasValue('admOrderStatusFilter') ||
+      hasValue('admOrderPlatformFilter') ||
+      hasValue('admOrderDateFrom') ||
+      hasValue('admOrderDateTo')
+        ? loadAdminOrdersPage(previousPages.orders)
+        : Promise.resolve(),
       previousPages.users > 1 || hasValue('admUserSearchInput')
         ? loadAdminUsersPage(previousPages.users) : Promise.resolve(),
       previousPages.withdrawals > 1 || hasValue('admWithdrawalSearchInput') || hasValue('admWithdrawalStatusFilter')
@@ -4561,8 +4753,207 @@ on('admOrderSearchInput', 'keydown', (e) => {
     loadAdminOrdersPage(1);
   }
 });
-on('admOrderStatusFilter', 'change', () => loadAdminOrdersPage(1));
+on('admOrderStatusFilter', 'change', () => {
+  syncAdminOrderStatusChips();
+  loadAdminOrdersPage(1);
+});
 on('admOrderPlatformFilter', 'change', () => loadAdminOrdersPage(1));
+(() => {
+  const isoToVnDate = (iso) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+  };
+  const vnDateToIso = (vn) => {
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(vn || '').trim());
+    if (!m) return '';
+    const dd = Number(m[1]);
+    const mm = Number(m[2]);
+    const yyyy = Number(m[3]);
+    if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || yyyy < 2000 || yyyy > 2100) return '';
+    const dt = new Date(Date.UTC(yyyy, mm - 1, dd));
+    if (dt.getUTCFullYear() !== yyyy || dt.getUTCMonth() + 1 !== mm || dt.getUTCDate() !== dd) return '';
+    return `${String(yyyy).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+  };
+  const formatTypingVnDate = (raw) => {
+    const digits = String(raw || '').replace(/\D/g, '').slice(0, 8);
+    if (digits.length <= 2) return digits;
+    if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+    return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+  };
+
+  [
+    ['admOrderDateFrom', 'admOrderDateFromText'],
+    ['admOrderDateTo', 'admOrderDateToText']
+  ].forEach(([nativeId, textId]) => {
+    const nativeEl = document.getElementById(nativeId);
+    const textEl = document.getElementById(textId);
+    if (!nativeEl || !textEl) return;
+
+    nativeEl.addEventListener('change', () => {
+      textEl.value = isoToVnDate(nativeEl.value);
+      loadAdminOrdersPage(1);
+    });
+    textEl.addEventListener('input', () => {
+      const formatted = formatTypingVnDate(textEl.value);
+      if (textEl.value !== formatted) textEl.value = formatted;
+      if (!formatted) {
+        if (nativeEl.value) {
+          nativeEl.value = '';
+          loadAdminOrdersPage(1);
+        }
+        return;
+      }
+      const iso = vnDateToIso(formatted);
+      if (iso && nativeEl.value !== iso) {
+        nativeEl.value = iso;
+        loadAdminOrdersPage(1);
+      }
+    });
+    textEl.addEventListener('blur', () => {
+      const val = textEl.value.trim();
+      if (!val) {
+        if (nativeEl.value) {
+          nativeEl.value = '';
+          loadAdminOrdersPage(1);
+        }
+        return;
+      }
+      const iso = vnDateToIso(val);
+      if (iso) {
+        textEl.value = isoToVnDate(iso);
+        if (nativeEl.value !== iso) {
+          nativeEl.value = iso;
+          loadAdminOrdersPage(1);
+        }
+      } else {
+        textEl.value = isoToVnDate(nativeEl.value);
+        showToast('Ngày không hợp lệ — vui lòng nhập theo định dạng dd/MM/yyyy.', 'error');
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-date-pick]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.getAttribute('data-date-pick');
+      const nativeEl = targetId ? document.getElementById(targetId) : null;
+      if (!nativeEl) return;
+      if (typeof nativeEl.showPicker === 'function') {
+        try {
+          nativeEl.showPicker();
+          return;
+        } catch {}
+      }
+      nativeEl.focus();
+      nativeEl.click();
+    });
+  });
+
+  on('admOrderDateClearBtn', 'click', () => {
+    ['admOrderDateFrom', 'admOrderDateTo', 'admOrderDateFromText', 'admOrderDateToText'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    loadAdminOrdersPage(1);
+  });
+})();
+on('admOrdersLimitSelect', 'change', () => loadAdminOrdersPage(1));
+on('admOrderExportCsvBtn', 'click', async () => {
+  const btn = document.getElementById('admOrderExportCsvBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const params = getAdminOrdersFilterParams(1);
+    params.delete('page');
+    params.delete('limit');
+    const res = await fetch('/api/admin/orders/export?' + params.toString(), {
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' }
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error || `Không thể xuất CSV (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const todayStr = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `lila-don-hang-${todayStr}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+    showToast('Đã xuất danh sách đơn hàng ra file CSV chuẩn Excel!');
+  } catch (err) {
+    showToast(err.message || 'Không thể xuất file CSV lúc này.', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+on('admOrderStatusChips', 'click', (e) => {
+  const chip = e.target.closest('[data-ord-status-chip]');
+  if (!chip) return;
+  const nextStatus = chip.getAttribute('data-ord-status-chip') || '';
+  const sel = document.getElementById('admOrderStatusFilter');
+  if (sel) {
+    sel.value = nextStatus;
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  } else {
+    syncAdminOrderStatusChips();
+    loadAdminOrdersPage(1);
+  }
+});
+
+if (typeof document !== 'undefined') {
+  const positionOrderMoreMenu = (detailsEl) => {
+    const trigger = detailsEl.querySelector('.ord-more-trigger');
+    const list = detailsEl.querySelector('.ord-more-menu-list');
+    if (!trigger || !list) return;
+    const tr = trigger.getBoundingClientRect();
+    if (tr.bottom < 0 || tr.top > window.innerHeight || tr.right < 0 || tr.left > window.innerWidth) {
+      detailsEl.open = false;
+      return;
+    }
+    list.style.position = 'fixed';
+    list.style.top = '0px';
+    list.style.left = 'auto';
+    list.style.right = `${Math.max(12, Math.round(window.innerWidth - tr.right))}px`;
+    const menuH = list.offsetHeight || 132;
+    const spaceBelow = window.innerHeight - tr.bottom;
+    const topPx =
+      spaceBelow >= menuH + 14
+        ? Math.round(tr.bottom + 6)
+        : Math.max(12, Math.round(tr.top - menuH - 6));
+    list.style.top = `${topPx}px`;
+  };
+  const closeAllOrderMoreMenus = () => {
+    document.querySelectorAll('details.ord-more-menu[open]').forEach((el) => {
+      el.open = false;
+    });
+  };
+  const syncOpenOrderMoreMenus = () => {
+    document.querySelectorAll('details.ord-more-menu[open]').forEach((el) => {
+      positionOrderMoreMenu(el);
+    });
+  };
+  document.addEventListener('toggle', (e) => {
+    const target = e.target;
+    if (!(target instanceof HTMLDetailsElement) || !target.classList.contains('ord-more-menu') || !target.open) return;
+    document.querySelectorAll('details.ord-more-menu[open]').forEach((other) => {
+      if (other !== target) other.open = false;
+    });
+    positionOrderMoreMenu(target);
+  }, true);
+  document.addEventListener('click', (e) => {
+    if (e.target && e.target.closest && e.target.closest('details.ord-more-menu')) return;
+    closeAllOrderMoreMenus();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    closeAllOrderMoreMenus();
+  });
+  window.addEventListener('resize', syncOpenOrderMoreMenus, { passive: true });
+  window.addEventListener('scroll', syncOpenOrderMoreMenus, { passive: true, capture: true });
+}
 on('admOrdersPrevBtn', 'click', () => {
   if (adminOrdersPage > 1) loadAdminOrdersPage(adminOrdersPage - 1);
 });
@@ -4779,22 +5170,84 @@ on('admSaveOrderBtn', 'click', async () => {
 const viewAdmin = document.getElementById('view-admin');
 if (viewAdmin) {
   viewAdmin.addEventListener('click', async (e) => {
+    const copySnBtn = e.target.closest('[data-copy-order-sn]');
+    if (copySnBtn) {
+      const sn = copySnBtn.getAttribute('data-copy-order-sn');
+      if (sn) copyText(sn, `Đã sao chép mã đơn ${sn}`);
+      return;
+    }
+
     const ordActionBtn = e.target.closest('[data-ord-action]');
     if (ordActionBtn) {
+      const parentMenu = ordActionBtn.closest('details.ord-more-menu');
+      if (parentMenu) parentMenu.open = false;
+
       const action = ordActionBtn.getAttribute('data-ord-action');
       const orderId = ordActionBtn.getAttribute('data-ord-id');
       const orderSn = ordActionBtn.getAttribute('data-ord-sn');
+      const expectedStatus = ordActionBtn.getAttribute('data-ord-status') || '';
       const order = latestAdminOrders.find((o) => orderId ? (o.id || o.orderSn) === orderId : o.orderSn === orderSn);
+      const cbAmtNum = Number(order?.userCashbackAmount || 0);
+
+      const postOrderStatusUpdate = async (payload) => {
+        try {
+          return await apiFetch('/api/admin/orders', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+          });
+        } catch (err) {
+          if (err?.code === 'NEGATIVE_WALLET_WARNING') {
+            const forceOk = await askUserConfirm(
+              `${err.message}\n\nBạn có chắc chắn muốn tiếp tục thu hồi số tiền này không?`,
+              'Cảnh Báo Ví Khách Không Đủ Số Dư'
+            );
+            if (!forceOk) return null;
+            return await apiFetch('/api/admin/orders', {
+              method: 'POST',
+              body: JSON.stringify({ ...payload, confirmNegativeWallet: true })
+            });
+          }
+          if (err?.code === 'ORDER_STATUS_CONFLICT') {
+            showToast(err.message, 'error');
+            await loadAdminDashboard();
+            return null;
+          }
+          throw err;
+        }
+      };
 
       if (action === 'approve') {
         ordActionBtn.disabled = true;
         try {
-          await apiFetch('/api/admin/orders', {
-            method: 'POST',
-            body: JSON.stringify({ id: order?.id, orderSn, status: 'approved' })
+          const res = await postOrderStatusUpdate({
+            id: order?.id,
+            orderSn,
+            status: 'approved',
+            expectedCurrentStatus: expectedStatus || 'pending'
           });
-          showToast(`Đã duyệt đơn #${orderSn} và cộng tiền hoàn vào ví khách!`);
-          await loadAdminDashboard();
+          if (!res) return;
+          await loadAdminOrdersPage(adminOrdersPage, { includeStats: true });
+          const amtText = cbAmtNum > 0 ? ` (+${fmtVnd(cbAmtNum)})` : '';
+          showToast(`Đã duyệt đơn #${orderSn}${amtText}`, 'success', {
+            durationMs: 5000,
+            actionLabel: 'Hoàn tác',
+            onAction: async () => {
+              try {
+                const undoRes = await postOrderStatusUpdate({
+                  id: order?.id,
+                  orderSn,
+                  status: 'pending',
+                  expectedCurrentStatus: 'approved'
+                });
+                if (undoRes) {
+                  showToast(`Đã hoàn tác đơn #${orderSn} về Chờ đối soát.`);
+                  await loadAdminOrdersPage(adminOrdersPage, { includeStats: true });
+                }
+              } catch (undoErr) {
+                showToast(undoErr.message, 'error');
+              }
+            }
+          });
         } catch (err) {
           showToast(err.message);
         } finally {
@@ -4804,14 +5257,28 @@ if (viewAdmin) {
       }
 
       if (action === 'unapprove') {
+        const revokeLine =
+          cbAmtNum > 0
+            ? `\nSố tiền hoàn ${fmtVnd(cbAmtNum)} sẽ bị thu hồi khỏi ví khả dụng của khách về trạng thái Chờ đối soát.`
+            : '';
+        const confirmed = await askUserConfirm(
+          `Xác nhận hoàn tác duyệt đơn #${orderSn}?${revokeLine}`,
+          'Hoàn Tác Duyệt Đơn Hàng'
+        );
+        if (!confirmed) {
+          return;
+        }
         ordActionBtn.disabled = true;
         try {
-          await apiFetch('/api/admin/orders', {
-            method: 'POST',
-            body: JSON.stringify({ id: order?.id, orderSn, status: 'pending' })
+          const res = await postOrderStatusUpdate({
+            id: order?.id,
+            orderSn,
+            status: 'pending',
+            expectedCurrentStatus: expectedStatus || 'approved'
           });
-          showToast(`Đã hủy duyệt đơn #${orderSn}, tiền hoàn đã chuyển về Chờ duyệt!`);
-          await loadAdminDashboard();
+          if (!res) return;
+          showToast(`Đã hoàn tác duyệt đơn #${orderSn}, tiền hoàn đã chuyển về Chờ duyệt!`);
+          await loadAdminOrdersPage(adminOrdersPage, { includeStats: true });
         } catch (err) {
           showToast(err.message);
         } finally {
@@ -4821,8 +5288,12 @@ if (viewAdmin) {
       }
 
       if (action === 'cancel') {
+        const extraWarn =
+          (expectedStatus || order?.status) === 'approved' && cbAmtNum > 0
+            ? `\nLưu ý: Đơn đã duyệt — ${fmtVnd(cbAmtNum)} sẽ bị thu hồi khỏi ví khả dụng của khách.`
+            : '\nTiền hoàn sẽ không được cộng vào ví khách.';
         const confirmed = await askUserConfirm(
-          `Xác nhận hủy đơn hàng #${orderSn}? Tiền hoàn sẽ không được cộng vào ví khách.`,
+          `Xác nhận hủy đơn hàng #${orderSn}?${extraWarn}`,
           'Xác Nhận Hủy Đơn Hàng'
         );
         if (!confirmed) {
@@ -4830,12 +5301,15 @@ if (viewAdmin) {
         }
         ordActionBtn.disabled = true;
         try {
-          await apiFetch('/api/admin/orders', {
-            method: 'POST',
-            body: JSON.stringify({ id: order?.id, orderSn, status: 'cancelled' })
+          const res = await postOrderStatusUpdate({
+            id: order?.id,
+            orderSn,
+            status: 'cancelled',
+            expectedCurrentStatus: expectedStatus || order?.status || 'pending'
           });
-          showToast(`Đã chuyển đơn #${orderSn} sang trạng thái Đã huỷ!`);
-          await loadAdminDashboard();
+          if (!res) return;
+          showToast(`Đã chuyển đơn #${orderSn} sang trạng thái Đã hủy!`);
+          await loadAdminOrdersPage(adminOrdersPage, { includeStats: true });
         } catch (err) {
           showToast(err.message);
         } finally {
@@ -4847,12 +5321,15 @@ if (viewAdmin) {
       if (action === 'reopen') {
         ordActionBtn.disabled = true;
         try {
-          await apiFetch('/api/admin/orders', {
-            method: 'POST',
-            body: JSON.stringify({ id: order?.id, orderSn, status: 'pending' })
+          const res = await postOrderStatusUpdate({
+            id: order?.id,
+            orderSn,
+            status: 'pending',
+            expectedCurrentStatus: expectedStatus || 'cancelled'
           });
+          if (!res) return;
           showToast(`Đã khôi phục đơn #${orderSn} về Chờ duyệt!`);
-          await loadAdminDashboard();
+          await loadAdminOrdersPage(adminOrdersPage, { includeStats: true });
         } catch (err) {
           showToast(err.message);
         } finally {
@@ -4890,9 +5367,14 @@ if (viewAdmin) {
         return;
       }
 
+      if (action === 'delete-blocked') {
+        showToast('Đơn đã duyệt không thể xóa trực tiếp. Vui lòng Hoàn tác về Chờ đối soát trước khi xóa.', 'info');
+        return;
+      }
+
       if (action === 'delete') {
         const confirmed = await askUserConfirm(
-          `Bạn có chắc chắn muốn xóa vĩnh viễn đơn hàng #${orderSn} không?\nTiền hoàn của đơn sẽ bị xóa khỏi ví người dùng.`,
+          `Bạn có chắc chắn muốn xóa vĩnh viễn đơn hàng #${orderSn} không?`,
           'Xóa Vĩnh Viễn Đơn Hàng'
         );
         if (!confirmed) {
@@ -4905,7 +5387,7 @@ if (viewAdmin) {
             body: JSON.stringify({ id: order?.id, orderSn, platform: order?.platform })
           });
           showToast(`Đã xóa vĩnh viễn đơn hàng #${orderSn}!`);
-          await loadAdminDashboard();
+          await loadAdminOrdersPage(adminOrdersPage, { includeStats: true });
         } catch (err) {
           showToast(err.message);
         } finally {
@@ -7337,14 +7819,27 @@ function renderLbListCardHtml(item, isCashback) {
     `;
   }
 
+  const frameCls = typeof window.getAvatarFrameClass === 'function'
+    ? window.getAvatarFrameClass(item.activeCosmetics)
+    : '';
+  const hasHighlightPerk = typeof window.hasActivePerk === 'function'
+    ? window.hasActivePerk(item.activeCosmetics, 'lb_highlight')
+    : false;
+  const seasonBadgeHtml = item.activeCosmetics?.badge?.label
+    ? `<span class="lb-cos-badge-pill">🏅 ${escapeHtml(item.activeCosmetics.badge.label)}</span>`
+    : '';
+  const streakBadgeHtml = item.activeCosmetics?.streak?.label
+    ? `<span class="lb-cos-badge-pill is-streak">${escapeHtml(item.activeCosmetics.streak.label)}</span>`
+    : '';
+
   return `
-    <li class="lb-card${isMe ? ' is-me' : ''}" data-lb-rank="${item.rank}">
+    <li class="lb-card${isMe ? ' is-me' : ''}${hasHighlightPerk ? ' is-lb-highlight' : ''}" data-lb-rank="${item.rank}">
       <div class="lb-card-main">
         <div class="lb-rank-col">
           <span class="lb-rank-badge">${item.rank}</span>
           ${trendHtml}
         </div>
-        <span class="lb-avatar tier-${tierCode}">${avatarInner}</span>
+        <span class="lb-avatar tier-${tierCode}${frameCls ? ` ${frameCls}` : ''}">${avatarInner}</span>
         <div class="lb-info">
           <div class="lb-name-line">
             <strong class="lb-name">${escapeHtml(item.displayName)}</strong>
@@ -7352,6 +7847,8 @@ function renderLbListCardHtml(item, isCashback) {
           </div>
           <div class="lb-badges-line">
             <button type="button" class="lb-card-tier-pill tier-${tierCode}" data-open-vip-sheet="1">${renderVipBadgeSvg(item.vipTier || item.vipTierIcon, false)}<span>${escapeHtml(shortTier)}</span></button>
+            ${seasonBadgeHtml}
+            ${streakBadgeHtml}
             ${nearTop3 ? '<span class="lb-near-top3-pill">Sắp vào Top 3</span>' : ''}
           </div>
         </div>
@@ -7370,6 +7867,9 @@ function renderLeaderboardTable(mode = 'spend', { animate = false } = {}) {
     lbVisibleRowsCount = 8;
   }
   activeLeaderboardTab = nextTab;
+  if (typeof window.renderLoyaltyBoardRewardsBanner === 'function' && latestLeaderboardData) {
+    window.renderLoyaltyBoardRewardsBanner(latestLeaderboardData, activeLeaderboardTab);
+  }
   const viewEl = document.getElementById('view-leaderboard');
   const headerEl = document.getElementById('lbMetricHeader');
   const heroTitleEl = document.getElementById('lbHeroTitle');
@@ -7637,15 +8137,22 @@ function renderLeaderboardTable(mode = 'spend', { animate = false } = {}) {
         const rewardPillHtml = rewardText
           ? `<span class="lb-podium-reward" title="Phần thưởng Top ${rank}">🎁 ${escapeHtml(rewardText)}</span>`
           : '';
+        const podiumFrameCls = typeof window.getAvatarFrameClass === 'function'
+          ? window.getAvatarFrameClass(item.activeCosmetics)
+          : '';
+        const podiumBadgeHtml = item.activeCosmetics?.badge?.label
+          ? `<span class="lb-podium-cos-badge">🏅 ${escapeHtml(item.activeCosmetics.badge.label)}</span>`
+          : '';
         return `
           <div class="lb-podium-card rank-${rank}${isMe ? ' is-me' : ''}" data-lb-rank="${rank}">
             <div class="lb-podium-avatar-wrap">
               ${rank === 1 ? crownSvg : ''}
-              <div class="lb-podium-avatar">${avatarInner}</div>
+              <div class="lb-podium-avatar${podiumFrameCls ? ` ${podiumFrameCls}` : ''}">${avatarInner}</div>
               <span class="lb-podium-rank-dot">${rank}</span>
             </div>
             <div class="lb-podium-name" title="${escapeHtml(item.displayName)}">${escapeHtml(item.displayName)}${isMe ? ' (Bạn)' : ''}</div>
             ${tierPillHtml}
+            ${podiumBadgeHtml}
             <div class="lb-podium-val">${valDisplay}</div>
             ${rewardPillHtml}
           </div>
