@@ -68,6 +68,7 @@ const {
   inspectTestArtifacts,
   recordAuditLog,
   normalizePhoneNumber,
+  isValidVnPhone,
   resolveUserCashbackRate,
   getNormalizedVipTiers,
   resolveVipTier,
@@ -283,6 +284,173 @@ function getAuthUser(req) {
     return null; // Account temporarily locked
   }
   return user;
+}
+
+function getAccessTokenExpiryMs(req) {
+  const cookieToken = parseCookieToken(req);
+  const authHeader = req.headers.authorization || '';
+  const headerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const token = cookieToken || headerToken;
+  if (!token) return null;
+  const payload = verifyToken(token);
+  if (!payload || !Number.isFinite(Number(payload.exp))) return null;
+  return Number(payload.exp) * 1000;
+}
+
+/**
+ * When client indicates an active logged-in UI state (`X-Lila-Session-Expected: 1`)
+ * but the 1h `hts_auth` access cookie expired, reject with 401 so `apiFetch` refreshes
+ * via `hts_refresh` BEFORE any click_id is recorded as GUEST.
+ */
+function rejectIfExpectedSessionExpired(req, res, authUser) {
+  if (!authUser && req.headers['x-lila-session-expected'] === '1') {
+    res.status(401).json({
+      ok: false,
+      error: 'Phiên đăng nhập đang được làm mới, vui lòng thử lại.',
+      code: 'SESSION_REFRESH_REQUIRED'
+    });
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Middleware running BEFORE rate-limiters and body/DB side effects on link-creation endpoints.
+ */
+function guardExpectedSession(req, res, next) {
+  const authUser = getAuthUser(req);
+  if (rejectIfExpectedSessionExpired(req, res, authUser)) return;
+  next();
+}
+
+/**
+ * Acquires per-user locks in deterministic sorted order to prevent deadlocks
+ * when reassigning an order from one user wallet to another.
+ */
+async function withOrderedUserLocks(userIds, fn) {
+  const keys = Array.from(
+    new Set((Array.isArray(userIds) ? userIds : []).map((x) => String(x || '').trim()).filter(Boolean))
+  ).sort();
+  if (keys.length === 0) {
+    return withUserLock('global', fn);
+  }
+  const runAt = (idx) => {
+    if (idx >= keys.length) return fn();
+    return withUserLock(keys[idx], () => runAt(idx + 1));
+  };
+  return runAt(0);
+}
+
+/**
+ * Strictly resolves a single active member by clickId, exact member code, or valid VN phone number.
+ * Uses `.filter()` so duplicate phone numbers fail closed (409 AMBIGUOUS_MEMBER) instead of silently picking the first user.
+ */
+function resolveUniqueMemberByQuery(db, rawInput) {
+  const raw = String(rawInput || '').trim();
+  if (!raw) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_MEMBER_QUERY',
+      error: 'Vui lòng nhập mã khách hàng (REF-...) hoặc số điện thoại thành viên.'
+    };
+  }
+
+  const allUsers = Array.isArray(db?.users) ? db.users : [];
+  const activeUsers = allUsers.filter((u) => !u.isDeleted);
+
+  const matchedClick = (Array.isArray(db?.clicks) ? db.clicks : []).find((c) => c.clickId === raw) || null;
+  if (matchedClick?.userId) {
+    const clickUser = allUsers.find((u) => u.id === matchedClick.userId);
+    if (!clickUser || clickUser.isDeleted) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'MEMBER_NOT_FOUND',
+        error: 'Click ID này thuộc về tài khoản không còn hoạt động.'
+      };
+    }
+    if (clickUser.accountLocked) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'MEMBER_LOCKED',
+        error: 'Tài khoản thành viên này đang bị khóa, không thể gắn đơn.'
+      };
+    }
+    return { ok: true, user: clickUser, matchedClick };
+  }
+
+  const codeUpper = raw.toUpperCase();
+  const codeMatches = activeUsers.filter((u) => u.code && String(u.code).toUpperCase() === codeUpper);
+  if (codeMatches.length > 1) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'AMBIGUOUS_MEMBER',
+      error: `Có ${codeMatches.length} tài khoản trùng mã ${codeUpper}. Vui lòng kiểm tra lại dữ liệu thành viên.`
+    };
+  }
+  if (codeMatches.length === 1) {
+    const u = codeMatches[0];
+    if (u.accountLocked) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'MEMBER_LOCKED',
+        error: 'Tài khoản thành viên này đang bị khóa, không thể gắn đơn.'
+      };
+    }
+    return { ok: true, user: u, matchedClick: null };
+  }
+
+  const looksLikePhone = /^[+\d\s\-().]+$/.test(raw);
+  if (looksLikePhone) {
+    const normPhone = normalizePhoneNumber(raw);
+    if (!normPhone || !isValidVnPhone(normPhone)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_PHONE',
+        error: 'Số điện thoại không hợp lệ (cần đúng 10 số bắt đầu bằng 0, ví dụ 0912345678).'
+      };
+    }
+    const phoneMatches = activeUsers.filter(
+      (u) => normalizePhoneNumber(u.phone) === normPhone || String(u.phone || '').trim() === raw
+    );
+    if (phoneMatches.length > 1) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'AMBIGUOUS_MEMBER',
+        error: `Có ${phoneMatches.length} tài khoản dùng số ${normPhone}. Vui lòng nhập mã khách hàng (REF-...) để tránh gắn nhầm người.`
+      };
+    }
+    if (phoneMatches.length === 0) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'MEMBER_NOT_FOUND',
+        error: 'Không tìm thấy thành viên nào khớp với số điện thoại này.'
+      };
+    }
+    if (phoneMatches[0].accountLocked) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'MEMBER_LOCKED',
+        error: 'Tài khoản thành viên này đang bị khóa, không thể gắn đơn.'
+      };
+    }
+    return { ok: true, user: phoneMatches[0], matchedClick: null };
+  }
+
+  return {
+    ok: false,
+    status: 404,
+    code: 'MEMBER_NOT_FOUND',
+    error: 'Không tìm thấy thành viên khớp với mã khách hàng hoặc số điện thoại này.'
+  };
 }
 
 function requireAdmin(req, res, next) {
@@ -1219,7 +1387,10 @@ function registerCashbackRoutes(app) {
       setRefreshCookie(res, refreshSession.rawRefreshToken, refreshSession.policy.idleTtlSec);
       logger.logLeave('POST /api/auth/register', { userCode: newUser.code });
       const isBrowserXhr = Boolean(req.headers['x-requested-with']);
-      return res.json(isBrowserXhr ? { user: sanitizeUser(newUser) } : { token, user: sanitizeUser(newUser) });
+      const accessExpiresAt = Date.now() + refreshSession.policy.accessTtlSec * 1000;
+      return res.json(isBrowserXhr
+        ? { user: sanitizeUser(newUser), accessExpiresAt }
+        : { token, user: sanitizeUser(newUser), accessExpiresAt });
     } catch (err) {
       logger.error('POST /api/auth/register', 'Lỗi đăng ký tài khoản', { error: err.message });
       next(err);
@@ -1290,7 +1461,10 @@ function registerCashbackRoutes(app) {
       setRefreshCookie(res, refreshSession.rawRefreshToken, refreshSession.policy.idleTtlSec);
       logger.logLeave('POST /api/auth/login', { userCode: user.code, role: user.role });
       const isBrowserXhr = Boolean(req.headers['x-requested-with']);
-      return res.json(isBrowserXhr ? { user: sanitizeUser(user) } : { token, user: sanitizeUser(user) });
+      const accessExpiresAt = Date.now() + refreshSession.policy.accessTtlSec * 1000;
+      return res.json(isBrowserXhr
+        ? { user: sanitizeUser(user), accessExpiresAt }
+        : { token, user: sanitizeUser(user), accessExpiresAt });
     } catch (err) {
       logger.error('POST /api/auth/login', 'Lỗi đăng nhập', { error: err.message });
       next(err);
@@ -1332,7 +1506,8 @@ function registerCashbackRoutes(app) {
       userCode: rotated.user.code,
       graceReuse: Boolean(rotated.graceReuse)
     });
-    return res.json({ user: sanitizeUser(rotated.user) });
+    const accessExpiresAt = Date.now() + rotated.policy.accessTtlSec * 1000;
+    return res.json({ user: sanitizeUser(rotated.user), accessExpiresAt });
   }));
 
   const logoutLimiter = createRateLimiter({
@@ -1605,7 +1780,8 @@ function registerCashbackRoutes(app) {
       ledger: userLedger,
       ledgerPagination,
       referralCount,
-      referralBountyAmount
+      referralBountyAmount,
+      accessExpiresAt: getAccessTokenExpiryMs(req)
     });
   }));
 
@@ -2908,7 +3084,7 @@ function registerCashbackRoutes(app) {
   }));
 
   // 8. Convert Link (Generates opaque random click_id -> maps to userId in db.clicks)
-  app.post('/api/convert', convertIpLimiter, convertLimiter, asyncHandler(async (req, res) => {
+  app.post('/api/convert', guardExpectedSession, convertIpLimiter, convertLimiter, asyncHandler(async (req, res) => {
     logger.logEnter('POST /api/convert');
     try {
       const { text } = req.body || {};
@@ -3105,7 +3281,7 @@ function registerCashbackRoutes(app) {
     failClosed: true
   });
 
-  app.post('/api/compare/tiktok/link', compareTikTokLinkLimiter, asyncHandler(async (req, res) => {
+  app.post('/api/compare/tiktok/link', guardExpectedSession, compareTikTokLinkLimiter, asyncHandler(async (req, res) => {
     logger.logEnter('POST /api/compare/tiktok/link');
     try {
       const { productId, productName, verifyToken, matchScore, matchTier, source, dealGroup } = req.body || {};
@@ -3287,7 +3463,7 @@ function registerCashbackRoutes(app) {
     failClosed: true
   });
 
-  app.post('/api/compare/shopee/link', compareShopeeLinkLimiter, asyncHandler(async (req, res) => {
+  app.post('/api/compare/shopee/link', guardExpectedSession, compareShopeeLinkLimiter, asyncHandler(async (req, res) => {
     logger.logEnter('POST /api/compare/shopee/link');
     try {
       const { itemId, shopId, productName, verifyToken, matchScore, matchTier, source, dealGroup } = req.body || {};
@@ -4941,20 +5117,55 @@ function registerCashbackRoutes(app) {
     migrateLegacyOrderIdentity(db);
     const targetOrderExisted = Boolean(targetOrder);
 
+    const hasUserCodeInput = userCode !== undefined && String(userCode).trim() !== '';
     const rawCode = String(userCode || 'ADMIN').trim();
-    // Match either by clickId in db.clicks OR by user code / phone
-    const matchedClick = db.clicks.find((c) => c.clickId === rawCode);
-    const matchedUser = matchedClick?.userId
-      ? db.users.find((u) => u.id === matchedClick.userId)
-      : db.users.find(
-          (u) =>
-            (u.code && String(u.code).toUpperCase() === rawCode.toUpperCase()) ||
-            String(u.phone || '').trim() === rawCode ||
-            (normalizePhoneNumber(u.phone) && normalizePhoneNumber(u.phone) === normalizePhoneNumber(rawCode))
-        );
-    const effectiveOrderUser = targetOrder?.userId
-      ? db.users.find((u) => u.id === targetOrder.userId) || matchedUser
-      : matchedUser;
+    let matchedClick = db.clicks.find((c) => c.clickId === rawCode) || null;
+    let matchedUser = null;
+    let isReassigningExistingOrder = false;
+
+    if (targetOrderExisted && hasUserCodeInput) {
+      const currentOrderCode = String(targetOrder.userCode || '').trim().toUpperCase();
+      const inputUpper = rawCode.toUpperCase();
+      const keepingGuestUnassigned = !targetOrder.userId && inputUpper === 'GUEST';
+      if (!keepingGuestUnassigned) {
+        const resolvedMember = resolveUniqueMemberByQuery(db, rawCode);
+        if (!resolvedMember.ok) {
+          return res.status(resolvedMember.status).json({
+            ok: false,
+            code: resolvedMember.code,
+            error: resolvedMember.error
+          });
+        }
+        matchedUser = resolvedMember.user;
+        matchedClick = resolvedMember.matchedClick || matchedClick;
+        isReassigningExistingOrder = (targetOrder.userId || null) !== matchedUser.id;
+        if (isReassigningExistingOrder && String(targetOrder.status || 'pending').toLowerCase() === 'approved') {
+          return res.status(409).json({
+            ok: false,
+            code: 'ORDER_APPROVED_REASSIGN_BLOCKED',
+            error: 'Đơn hàng đã duyệt tiền vào ví. Không thể đổi người nhận trên đơn đã duyệt.'
+          });
+        }
+        if (!isReassigningExistingOrder && currentOrderCode && currentOrderCode !== matchedUser.code) {
+          isReassigningExistingOrder = true;
+        }
+      }
+    } else if (hasUserCodeInput) {
+      const resolvedMember = resolveUniqueMemberByQuery(db, rawCode);
+      if (resolvedMember.ok) {
+        matchedUser = resolvedMember.user;
+        matchedClick = resolvedMember.matchedClick || matchedClick;
+      } else if (rawCode.toUpperCase() !== 'ADMIN' && rawCode.toUpperCase() !== 'GUEST') {
+        matchedClick = db.clicks.find((c) => c.clickId === rawCode) || null;
+        matchedUser = matchedClick?.userId
+          ? db.users.find((u) => u.id === matchedClick.userId && !u.isDeleted)
+          : null;
+      }
+    }
+
+    const effectiveOrderUser = matchedUser || (targetOrder?.userId
+      ? db.users.find((u) => u.id === targetOrder.userId)
+      : null);
 
     const cbRateToUse = targetOrder?.lockedCashbackRate ?? resolveUserCashbackRate(effectiveOrderUser, db.settings);
     const taxRateToUse = targetOrder?.lockedTaxRate ?? db.settings.taxDeductPercent;
@@ -4990,6 +5201,7 @@ function registerCashbackRoutes(app) {
 
     const prevOrderUserId = targetOrder?.userId || null;
     const prevOrderUserCode = targetOrder?.userCode || null;
+    const prevOrderCashbackAmount = targetOrder ? Number(targetOrder.userCashbackAmount || 0) : null;
     const prevOrderStatus = targetOrder ? String(targetOrder.status || 'pending').toLowerCase() : null;
 
     if (targetOrder && expectedCurrentStatus) {
@@ -5035,9 +5247,24 @@ function registerCashbackRoutes(app) {
 
       targetOrder.orderSn = cleanOrderSn;
       targetOrder.platform = validPlatform;
-      if (userCode !== undefined && String(userCode).trim() !== '') {
-        targetOrder.userCode = matchedUser ? matchedUser.code : rawCode.toUpperCase();
-        targetOrder.userId = matchedUser ? matchedUser.id : null;
+      if (hasUserCodeInput && matchedUser) {
+        if (isReassigningExistingOrder) {
+          targetOrder.lastAssignmentSnapshot = {
+            userId: prevOrderUserId,
+            userCode: prevOrderUserCode || 'GUEST',
+            cashbackRate: targetOrder.cashbackRate ?? null,
+            lockedCashbackRate: targetOrder.lockedCashbackRate ?? null,
+            userCashbackAmount: Number(targetOrder.userCashbackAmount || 0),
+            adminShareAmount: Number(targetOrder.adminShareAmount || 0),
+            hasCustomCashback: Boolean(targetOrder.hasCustomCashback),
+            assignedAt: new Date().toISOString(),
+            assignedBy: admin?.id || 'admin'
+          };
+          targetOrder.assignedBy = admin?.id || 'admin';
+          targetOrder.assignedAt = new Date().toISOString();
+        }
+        targetOrder.userCode = matchedUser.code;
+        targetOrder.userId = matchedUser.id;
       }
       if (productName) targetOrder.productName = String(productName).slice(0, 150);
       if (orderAmount !== undefined && orderAmount !== null && orderAmount !== '') {
@@ -5125,30 +5352,295 @@ function registerCashbackRoutes(app) {
         orderSn: targetOrder.orderSn,
         previousStatus: prevOrderStatus,
         status: targetOrder.status,
+        previousUserId: prevOrderUserId,
+        previousUserCode: prevOrderUserCode,
+        newUserId: targetOrder.userId || null,
+        newUserCode: targetOrder.userCode || null,
+        previousCashbackAmount: prevOrderCashbackAmount,
         userCashbackAmount: targetOrder.userCashbackAmount,
         hasCustomCashback: targetOrder.hasCustomCashback,
         confirmNegativeWallet: Boolean(confirmNegativeWallet)
       }
     });
 
-    const lockKey = targetOrder?.userId || matchedUser?.id || 'global';
-    await withUserLock(lockKey, async () => {
-      recalculateAffectedWallets(
-        [
-          prevOrderUserId,
-          prevOrderUserCode,
-          targetOrder?.userId,
-          targetOrder?.userCode,
-          matchedUser?.id,
-          matchedUser?.code
-        ],
-        { persist: false }
-      );
-      await saveDb(db);
-    });
+    await withOrderedUserLocks(
+      [prevOrderUserId, targetOrder?.userId, matchedUser?.id],
+      async () => {
+        recalculateAffectedWallets(
+          [
+            prevOrderUserId,
+            prevOrderUserCode,
+            targetOrder?.userId,
+            targetOrder?.userCode,
+            matchedUser?.id,
+            matchedUser?.code
+          ],
+          { persist: false }
+        );
+        await saveDb(db);
+      }
+    );
 
     logger.logLeave('POST /api/admin/orders', { orderSn: targetOrder.orderSn, status: targetOrder.status, cashback: targetOrder.userCashbackAmount });
     return res.json({ order: targetOrder });
+  }));
+
+  // Dedicated endpoint to safely assign/reassign customer on a pending/unassigned order with snapshot + Undo support
+  app.post('/api/admin/orders/:id/assign-user', requireAdmin, asyncHandler(async (req, res) => {
+    logger.logEnter('POST /api/admin/orders/:id/assign-user');
+    const admin = req.adminUser;
+    const targetId = String(req.params.id || '').trim();
+    const {
+      userQuery,
+      userCode,
+      expectedCurrentStatus,
+      expectedUserId,
+      recalculateVipRate = true
+    } = req.body || {};
+
+    const cleanQuery = String(userQuery ?? userCode ?? '').trim();
+    if (!cleanQuery || cleanQuery.toUpperCase() === 'GUEST') {
+      return res.status(400).json({
+        ok: false,
+        code: 'INVALID_MEMBER_QUERY',
+        error: 'Vui lòng nhập mã thành viên (REF-...) hoặc số điện thoại hợp lệ.'
+      });
+    }
+
+    const db = ensureDbLoaded();
+    migrateLegacyOrderIdentity(db);
+    const preliminary = db.orders.find((o) => o.id === targetId || orderId(o) === targetId);
+    if (!preliminary) {
+      return res.status(404).json({ ok: false, code: 'ORDER_NOT_FOUND', error: 'Không tìm thấy đơn hàng.' });
+    }
+
+    const resolvedMember = resolveUniqueMemberByQuery(db, cleanQuery);
+    if (!resolvedMember.ok) {
+      return res.status(resolvedMember.status).json({
+        ok: false,
+        code: resolvedMember.code,
+        error: resolvedMember.error
+      });
+    }
+
+    const result = await withOrderedUserLocks(
+      [preliminary.userId, resolvedMember.user.id],
+      async () => {
+        const order = db.orders.find((o) => o.id === targetId || orderId(o) === targetId);
+        if (!order) {
+          return { status: 404, body: { ok: false, code: 'ORDER_NOT_FOUND', error: 'Không tìm thấy đơn hàng.' } };
+        }
+
+        const currentStatus = String(order.status || 'pending').toLowerCase();
+        if (expectedCurrentStatus !== undefined && expectedCurrentStatus !== null && String(expectedCurrentStatus).trim() !== '') {
+          const expectedNorm = String(expectedCurrentStatus).trim().toLowerCase();
+          if (currentStatus !== expectedNorm) {
+            return {
+              status: 409,
+              body: {
+                ok: false,
+                code: 'ORDER_STATUS_CONFLICT',
+                error: 'Trạng thái đơn hàng đã thay đổi bởi thao tác khác. Vui lòng tải lại danh sách.',
+                currentStatus
+              }
+            };
+          }
+        }
+        if (expectedUserId !== undefined) {
+          const normalizedExpectedUser = expectedUserId ? String(expectedUserId) : null;
+          if ((order.userId || null) !== normalizedExpectedUser) {
+            return {
+              status: 409,
+              body: {
+                ok: false,
+                code: 'ORDER_ASSIGNMENT_CONFLICT',
+                error: 'Đơn hàng vừa được gắn cho khách hàng khác trước đó. Vui lòng tải lại danh sách.'
+              }
+            };
+          }
+        }
+        if (currentStatus === 'approved') {
+          return {
+            status: 409,
+            body: {
+              ok: false,
+              code: 'ORDER_APPROVED_REASSIGN_BLOCKED',
+              error: 'Đơn hàng đã duyệt tiền vào ví. Không thể thay đổi người nhận trên đơn đã duyệt.'
+            }
+          };
+        }
+        if (currentStatus === 'cancelled') {
+          return {
+            status: 409,
+            body: {
+              ok: false,
+              code: 'ORDER_CANCELLED_REASSIGN_BLOCKED',
+              error: 'Đơn hàng đã hủy không thể gắn khách hàng.'
+            }
+          };
+        }
+
+        const targetUser = resolvedMember.user;
+        if ((order.userId || null) === targetUser.id && String(order.userCode || '').toUpperCase() === String(targetUser.code || '').toUpperCase()) {
+          return { status: 200, body: { ok: true, unchanged: true, canUndo: false, order } };
+        }
+
+        const prevUserId = order.userId || null;
+        const prevUserCode = order.userCode || 'GUEST';
+        const prevCashback = Number(order.userCashbackAmount || 0);
+        const nowIso = new Date().toISOString();
+
+        order.lastAssignmentSnapshot = {
+          userId: prevUserId,
+          userCode: prevUserCode,
+          cashbackRate: order.cashbackRate ?? null,
+          lockedCashbackRate: order.lockedCashbackRate ?? null,
+          userCashbackAmount: prevCashback,
+          adminShareAmount: Number(order.adminShareAmount || 0),
+          hasCustomCashback: Boolean(order.hasCustomCashback),
+          assignedAt: nowIso,
+          assignedBy: admin?.id || 'admin'
+        };
+
+        order.userId = targetUser.id;
+        order.userCode = targetUser.code;
+        order.assignedBy = admin?.id || 'admin';
+        order.assignedAt = nowIso;
+        order.statusSource = 'admin';
+        order.updatedAt = nowIso;
+
+        if (recalculateVipRate !== false && !order.hasCustomCashback) {
+          const newRate = resolveUserCashbackRate(targetUser, db.settings);
+          const netComm = Math.max(0, Number(order.netCommission ?? order.totalCommission ?? 0));
+          const newCashback = Math.round((netComm * newRate) / 100);
+          order.cashbackRate = newRate;
+          order.lockedCashbackRate = newRate;
+          order.userCashbackAmount = newCashback;
+          order.adminShareAmount = Math.max(0, netComm - newCashback);
+        }
+
+        recordAuditLog(db, {
+          adminId: admin?.id || 'admin',
+          adminName: admin?.name || admin?.phone || admin?.code || 'Admin',
+          action: 'assign_order_user',
+          targetId: order.id,
+          details: {
+            orderSn: order.orderSn,
+            previousUserId: prevUserId,
+            previousUserCode: prevUserCode,
+            newUserId: order.userId,
+            newUserCode: order.userCode,
+            previousCashbackAmount: prevCashback,
+            newCashbackAmount: order.userCashbackAmount,
+            recalculateVipRate: Boolean(recalculateVipRate !== false && !order.hasCustomCashback)
+          }
+        });
+
+        recalculateAffectedWallets([prevUserId, prevUserCode, targetUser.id, targetUser.code], { persist: false });
+        await saveDb(db);
+        return { status: 200, body: { ok: true, canUndo: true, order } };
+      }
+    );
+
+    logger.logLeave('POST /api/admin/orders/:id/assign-user', { targetId, status: result.status });
+    return res.status(result.status).json(result.body);
+  }));
+
+  // Revert the most recent customer assignment on an order using its stored snapshot
+  app.post('/api/admin/orders/:id/revert-assignment', requireAdmin, asyncHandler(async (req, res) => {
+    logger.logEnter('POST /api/admin/orders/:id/revert-assignment');
+    const admin = req.adminUser;
+    const targetId = String(req.params.id || '').trim();
+    const db = ensureDbLoaded();
+    migrateLegacyOrderIdentity(db);
+
+    const preliminary = db.orders.find((o) => o.id === targetId || orderId(o) === targetId);
+    if (!preliminary) {
+      return res.status(404).json({ ok: false, code: 'ORDER_NOT_FOUND', error: 'Không tìm thấy đơn hàng.' });
+    }
+    if (!preliminary.lastAssignmentSnapshot) {
+      return res.status(400).json({
+        ok: false,
+        code: 'NO_ASSIGNMENT_SNAPSHOT',
+        error: 'Không có lịch sử gắn khách gần nhất để hoàn tác.'
+      });
+    }
+
+    const result = await withOrderedUserLocks(
+      [preliminary.userId, preliminary.lastAssignmentSnapshot.userId],
+      async () => {
+        const order = db.orders.find((o) => o.id === targetId || orderId(o) === targetId);
+        if (!order) {
+          return { status: 404, body: { ok: false, code: 'ORDER_NOT_FOUND', error: 'Không tìm thấy đơn hàng.' } };
+        }
+        const snap = order.lastAssignmentSnapshot;
+        if (!snap) {
+          return {
+            status: 400,
+            body: {
+              ok: false,
+              code: 'NO_ASSIGNMENT_SNAPSHOT',
+              error: 'Không có lịch sử gắn khách gần nhất để hoàn tác.'
+            }
+          };
+        }
+        const currentStatus = String(order.status || 'pending').toLowerCase();
+        if (currentStatus !== 'pending') {
+          return {
+            status: 409,
+            body: {
+              ok: false,
+              code: 'ORDER_STATUS_CONFLICT',
+              error: 'Chỉ có thể hoàn tác gắn khách khi đơn hàng vẫn đang ở trạng thái chờ đối soát.'
+            }
+          };
+        }
+
+        const prevAssignedUserId = order.userId || null;
+        const prevAssignedUserCode = order.userCode || null;
+        const prevCashback = Number(order.userCashbackAmount || 0);
+
+        order.userId = snap.userId || null;
+        order.userCode = snap.userCode || 'GUEST';
+        if (snap.cashbackRate !== null && snap.cashbackRate !== undefined) {
+          order.cashbackRate = snap.cashbackRate;
+        }
+        if (snap.lockedCashbackRate !== undefined) {
+          order.lockedCashbackRate = snap.lockedCashbackRate;
+        }
+        order.userCashbackAmount = Number(snap.userCashbackAmount || 0);
+        order.adminShareAmount = Number(snap.adminShareAmount || 0);
+        order.hasCustomCashback = Boolean(snap.hasCustomCashback);
+        order.lastAssignmentSnapshot = null;
+        order.updatedAt = new Date().toISOString();
+
+        recordAuditLog(db, {
+          adminId: admin?.id || 'admin',
+          adminName: admin?.name || admin?.phone || admin?.code || 'Admin',
+          action: 'revert_order_assignment',
+          targetId: order.id,
+          details: {
+            orderSn: order.orderSn,
+            previousUserId: prevAssignedUserId,
+            previousUserCode: prevAssignedUserCode,
+            restoredUserId: order.userId,
+            restoredUserCode: order.userCode,
+            previousCashbackAmount: prevCashback,
+            restoredCashbackAmount: order.userCashbackAmount
+          }
+        });
+
+        recalculateAffectedWallets(
+          [prevAssignedUserId, prevAssignedUserCode, order.userId, order.userCode],
+          { persist: false }
+        );
+        await saveDb(db);
+        return { status: 200, body: { ok: true, order } };
+      }
+    );
+
+    logger.logLeave('POST /api/admin/orders/:id/revert-assignment', { targetId, status: result.status });
+    return res.status(result.status).json(result.body);
   }));
 
   // Admin Delete Order

@@ -267,10 +267,15 @@ async function run() {
 
     // 5. Frontend integration checks
     const appJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const sessionMgrJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'sessionManager.js'), 'utf8');
     const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
-    assert.ok(appJs.includes('function refreshAuthSession()'), 'app.js must define refreshAuthSession');
+    assert.ok(appJs.includes('function refreshAuthSession('), 'app.js must define refreshAuthSession');
     assert.ok(appJs.includes('_retriedAfterRefresh'), 'apiFetch must retry once after silent refresh');
-    assert.ok(appJs.includes('visibilitychange'), 'app.js must refresh when tab becomes visible');
+    assert.ok(
+      appJs.includes('visibilitychange') || sessionMgrJs.includes('visibilitychange'),
+      'Session manager / app.js must refresh when tab becomes visible'
+    );
+    assert.ok(sessionMgrJs.includes('BroadcastChannel') && sessionMgrJs.includes('locks'), 'sessionManager.js must implement cross-tab lock and broadcast sync');
     assert.ok(appJs.includes('logoutAllDevicesBtn'), 'app.js must bind logoutAllDevicesBtn');
     assert.ok(indexHtml.includes('id="logoutAllDevicesBtn"'), 'index.html must include logoutAllDevicesBtn');
     console.log('PASS: Frontend silent auto-refresh, multi-tab sync, and logout-all UI verified.');

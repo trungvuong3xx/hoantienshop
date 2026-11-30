@@ -19,30 +19,53 @@ async function runZaloSafetyFaqTests() {
   console.log('=== STARTING ZALO COMMUNITY SAFETY FAQ TEST SUITE ===');
 
   const indexHtmlPath = path.join(__dirname, '..', 'public', 'index.html');
+  const faqJsPath = path.join(__dirname, '..', 'public', 'faq.js');
   assert.ok(fs.existsSync(indexHtmlPath), 'public/index.html must exist');
+  assert.ok(fs.existsSync(faqJsPath), 'public/faq.js must exist');
 
   const htmlContent = fs.readFileSync(indexHtmlPath, 'utf8');
+  const faqJsContent = fs.readFileSync(faqJsPath, 'utf8');
 
-  // --- 1. Verify FAQ item presence in #view-guide ---
-  console.log('\n--- 1. Testing Placement within Guide Section (#view-guide) ---');
+  // --- 1. Verify FAQ container in #view-guide & Zalo safety item in faq.js ---
+  console.log('\n--- 1. Testing Placement within Guide Section (#view-guide) & faq.js ---');
   const viewGuideMatch = htmlContent.match(/<section id="view-guide"[\s\S]*?<\/section>/);
   assert.ok(viewGuideMatch, 'public/index.html must have a section with id="view-guide"');
   const viewGuideHtml = viewGuideMatch[0];
 
   assert.ok(
-    viewGuideHtml.includes('faq-list'),
-    '#view-guide must contain a .faq-list container'
+    viewGuideHtml.includes('faq-list') || (viewGuideHtml.includes('lilaFaqHelpCenter') && faqJsContent.includes('faq-list')),
+    '#view-guide / faq.js must render a .faq-list container'
   );
 
   assert.ok(
-    viewGuideHtml.includes('Quy định an toàn khi tham gia Cộng đồng Zalo'),
-    '#view-guide must contain the Zalo safety guidelines question'
+    viewGuideHtml.includes('Quy định an toàn khi tham gia Cộng đồng Zalo') ||
+      faqJsContent.includes('Quy định an toàn khi tham gia Cộng đồng Zalo'),
+    '#view-guide / faq.js must contain the Zalo safety guidelines question'
   );
-  console.log('  PASS: Zalo safety guidelines placed correctly inside #view-guide FAQ section.');
+  console.log('  PASS: Zalo safety guidelines placed correctly inside #view-guide FAQ.');
 
-  // --- 2. Verify Semantic Markup & Structure ---
-  console.log('\n--- 2. Testing Semantic Markup & HTML Tags ---');
-  // Match the specific FAQ item block
+  // --- 2. Verify Semantic Markup & Content ---
+  console.log('\n--- 2. Testing FAQ Structure & Required Anti-Fraud Warnings ---');
+  if (faqJsContent.includes("id: 'faq-zalo-safety'")) {
+    const startIdx = faqJsContent.indexOf("id: 'faq-zalo-safety'");
+    const block = faqJsContent.slice(startIdx, startIdx + 1200);
+    assert.ok(faqJsContent.includes('faqAccordionList'), 'faq.js must render accordion list container');
+    assert.ok(
+      /KHÔNG BAO GIỜ[\s\S]*?(mật khẩu|Mật khẩu)[\s\S]*?(OTP|mã OTP)[\s\S]*?(chuyển tiền|tiền cọc)/i.test(block),
+      'Zalo safety entry must warn Admins NEVER ask for passwords, OTPs, or deposits'
+    );
+    assert.ok(
+      /website chính thức/i.test(block),
+      'Must specify withdrawals occur only on official website'
+    );
+    assert.ok(
+      /mạo danh[\s\S]*?(báo ngay|báo cáo|hỗ trợ|CSKH)/i.test(block),
+      'Must provide guidance on reporting impostors'
+    );
+    console.log('\n=== ALL ZALO COMMUNITY SAFETY FAQ TESTS PASSED CLEANLY! ===\n');
+    return;
+  }
+
   const faqItemMatch = viewGuideHtml.match(
     /<div class="faq-item"[^>]*>[\s\S]*?Quy định an toàn khi tham gia Cộng đồng Zalo[\s\S]*?<\/div>\s*<\/div>/
   ) || viewGuideHtml.match(

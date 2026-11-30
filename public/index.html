@@ -64,12 +64,13 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link id="webFont" media="print" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=2.9.50" />
+  <link rel="stylesheet" href="/styles.css?v=2.9.52" />
   <link rel="stylesheet" href="/selectPopup.css?v=5" />
   <script src="/analytics.js?v=1.0.2" defer></script>
   <script src="/faq.js?v=1.0.0" defer></script>
   <script src="/loyaltyRewards.js?v=2.0.0" defer></script>
-  <script src="/app.js?v=2.9.47" defer></script>
+  <script src="/sessionManager.js?v=1.0.0" defer></script>
+  <script src="/app.js?v=2.9.49" defer></script>
   <script src="/selectPopup.js?v=4" defer></script>
 </head>
 <body>
@@ -1688,6 +1689,10 @@
               <span>Đã hủy</span>
               <span class="ord-chip-count" id="admChipCountCancelled">0</span>
             </button>
+            <button type="button" class="ord-status-chip is-unassigned" data-ord-status-chip="unassigned" role="tab" aria-selected="false" title="Đơn hàng phát sinh từ lượt mua chưa đăng nhập hoặc chưa khớp tài khoản">
+              <span>Chưa gắn khách</span>
+              <span class="ord-chip-count" id="admChipCountUnassigned">0</span>
+            </button>
           </div>
 
           <div class="admin-filter-bar ord-unified-filter-bar">
@@ -2910,6 +2915,7 @@
           <div class="form-group">
             <label for="editOrdUserCode">Mã Khách Hàng (hoặc SĐT)</label>
             <input type="text" id="editOrdUserCode" placeholder="Mã khách hàng hoặc SĐT..." />
+            <small id="editOrdUserHint" class="hidden" style="display:block;margin-top:4px;font-size:11.5px;color:#b45309;"></small>
           </div>
           <div class="form-group">
             <label for="editOrdPlatform">Sàn Thương Mại</label>

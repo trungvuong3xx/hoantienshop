@@ -1249,6 +1249,7 @@ async function initPostgresIfConfigured() {
         CREATE INDEX IF NOT EXISTS idx_orders_user_status_created ON orders(user_id, status, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_orders_status_updated_at ON orders(status, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_orders_unassigned_created ON orders(created_at DESC) WHERE user_id IS NULL;
         CREATE INDEX IF NOT EXISTS idx_ledger_user_created ON ledger(user_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_withdrawals_user_status ON withdrawals(user_id, status, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_clicks_created_at ON clicks(created_at DESC);
@@ -3712,12 +3713,17 @@ function getDatabaseStatus() {
 function normalizePhoneNumber(phone) {
   if (!phone) return '';
   let str = String(phone).replace(/[\s\-_.\(\)]/g, '').trim();
-  if (str.startsWith('+84')) {
+  if (/^\+84\d{9,10}$/.test(str)) {
     str = '0' + str.slice(3);
-  } else if (str.startsWith('84') && str.length >= 10 && !str.startsWith('840')) {
+  } else if (/^84[1-9]\d{8,9}$/.test(str)) {
     str = '0' + str.slice(2);
   }
   return str;
+}
+
+function isValidVnPhone(phone) {
+  const norm = normalizePhoneNumber(phone);
+  return /^0[1-9]\d{8}$/.test(norm);
 }
 
 function recordAuditLog(db, { adminId, adminName, action, targetId, details } = {}) {
@@ -3856,6 +3862,7 @@ module.exports = {
   inspectTestArtifacts,
   recordAuditLog,
   normalizePhoneNumber,
+  isValidVnPhone,
   getPgPool,
   appendClickRecords,
   findClickById,

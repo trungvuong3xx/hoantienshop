@@ -14514,3 +14514,81 @@ details.faq-accordion[open] p {
 .loy-roi-kpi.is-notice { border-color: #fde047; background: #fefce8; }
 .loy-roi-kpi.is-exceeded { border-color: #fca5a5; background: #fef2f2; }
 .loy-st.is-pending { background: #fef3c7; color: #92400e; }
+
+/* ================= GUEST ATTRIBUTION WARNING & UNASSIGNED ORDERS ================= */
+.valid-badge.is-guest-warning {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+.guest-card-note.is-prominent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: #fffbeb;
+  border: 1px solid #fbbf24;
+  color: #92400e;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.guest-card-note.is-prominent .guest-card-note-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 190px;
+}
+.btn-cta.is-guest-cta {
+  background: #475569;
+  box-shadow: none;
+}
+.btn-cta.is-guest-cta:hover {
+  background: #334155;
+}
+.ord-status-chip.is-unassigned.active,
+.ord-status-chip.is-unassigned:hover {
+  border-color: #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+}
+.ord-unassigned-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+.ord-unassigned-pill {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+.ord-unassigned-click {
+  font-size: 10.5px;
+  color: #64748b;
+  background: #f1f5f9;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.ord-assign-user-btn {
+  border: 1px solid #f59e0b;
+  background: #fff;
+  color: #b45309;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ord-assign-user-btn:hover {
+  background: #fef3c7;
+}

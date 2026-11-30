@@ -48,7 +48,9 @@ const TEST_SUITES = [
   'test_mobile_keyboard_popups.js',
   'test_forgot_password.js',
   'test_shiba_companion.js',
-  'test_avatar_upload.js'
+  'test_avatar_upload.js',
+  'test_session_attribution_guard.js',
+  'test_admin_order_assign.js'
 ];
 
 async function runAllTests() {

@@ -1,9 +1,21 @@
 # CHANGELOG — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-11-29  
+> **Cập nhật lần cuối:** 2026-11-30  
 > Ghi nhận các mốc nâng cấp quan trọng đã triển khai trên nhánh `main`.
 
 ---
+
+## 2026-11-30
+* **Khắc phục triệt để Attribution Session đa tab, Guard Rate-limit & Admin Gắn khách an toàn (`lila-pwa-v76`, `BUG-023`):**
+  * **Kiến trúc Session tập trung (`public/sessionManager.js`, `public/app.js`, `server.js`):** Tạo `window.LilaSession` dùng `navigator.locks` + `BroadcastChannel` + `storage` fallback, proactive refresh trước 4 phút theo `accessExpiresAt` trả về từ auth/me endpoints; sửa `apiFetch` dừng ngay khi refresh thất bại (giữ nguyên link đã dán, mở popup đăng nhập, **không bao giờ retry thành `GUEST` click**); cấu hình `guardExpectedSession` chạy **trước** rate-limiter trên đúng 3 endpoint tạo link và thêm `credentials: true` + `X-Lila-Session-Expected` vào CORS; vá lỗi SW `controllerchange` reload lần cài đầu tiên.
+  * **Compare & Kệ Deal (`public/app.js`):** Cảnh báo và yêu cầu đăng nhập trước khi mở tab hoặc ghi click `GUEST` khi người dùng chưa đăng nhập.
+  * **Admin Gắn khách an toàn (`src/services/cashbackController.js`, `src/services/dbService.js`):** Bổ sung `POST /api/admin/orders/:id/assign-user` & `revert-assignment` (dùng `withOrderedUserLocks`, `.filter()` chặn trùng SĐT `409`, chặn sai SĐT `400`/sai mã `404` không làm mất `userId`, chặn đổi khách đơn `approved`/`cancelled` `409`, snapshot Hoàn tác 6s, audit log chi tiết, tính lại tỷ lệ VIP) và partial index PostgreSQL `idx_orders_unassigned_created`.
+  * **Kiểm thử:** `npm run lint` 0 lỗi; `npm test` **41/41** PASS (gồm `test_session_attribution_guard.js`, `test_admin_order_assign.js`, `test_mobile_keyboard_popups.js`); Playwright `test_session_multitab.e2e.js`, `guest-to-login-convert.e2e.js`, `test_loyalty_reward_engine.js` PASS.
+* **Vá lỗi rớt định danh User khi tạo link & Bổ sung lọc/gắn khách cho đơn `Chưa gắn khách` (`lila-pwa-v75`, `BUG-020`):**
+  * **Chống hết hạn phiên ngầm (`cashbackController.js`, `public/app.js`):** Bổ sung header `X-Lila-Session-Expected: 1` từ `apiFetch` và helper `rejectIfExpectedSessionExpired` trên `/api/convert`, `/api/compare/*/link`, `/api/deals/home` để trả `401 SESSION_REFRESH_REQUIRED` trước khi tạo `clickId` `GUEST`, buộc trình duyệt tự xoay `hts_refresh` lấy cookie mới (hoặc đồng bộ đăng xuất & báo rõ); bổ sung tự làm mới phiên khi quay lại tab sau > 20 phút.
+  * **Chống nhầm lẫn cho khách chưa đăng nhập (`public/app.js`, `public/styles.css`):** Kiểm tra `data.isLoggedIn !== false`, chuyển nhãn đầu thẻ thành cảnh báo vàng `⚠️ Chưa đăng nhập — Không tính hoàn`, đưa hộp nhắc kèm nút **Đăng nhập để nhận hoàn tiền** lên ngay trên nút mở app ở Convert, So sánh giá và Kệ Deal.
+  * **Quản trị đơn chưa rõ khách (`postgresRepository.js`, `public/index.html`, `public/app.js`):** Thêm chip lọc **Chưa gắn khách** (`status=unassigned` + bộ đếm), hiển thị badge `Chưa rõ khách` + mã click gốc + nút **Gắn khách** mở thẳng modal chỉnh sửa và focus vào ô Mã KH/SĐT.
+  * **Kiểm thử:** `npm run lint` 0 lỗi; `node tests/test_session_attribution_guard.js`, `tests/test_upsert_order.js`, `tests/compare/test_affiliate_attribution.js` PASS.
 
 ## 2026-11-29
 * **Quản trị Đơn hàng & Đối soát Admin — Đợt 3 (`ORD-02`, `ORD-10`, Lọc ngày, Page size, Xuất CSV chuẩn Excel, `lila-pwa-v69`):**

@@ -116,6 +116,17 @@ app.use((req, res, next) => {
     return next();
   }
   return cors({
+    credentials: true,
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-Requested-With',
+      'X-Lila-Session-Expected',
+      'X-Analytics-Session',
+      'X-Analytics-Visitor',
+      'X-Reveal-Secrets',
+      'Idempotency-Key'
+    ],
     origin(origin, callback) {
       if (!origin) {
         return callback(null, true);

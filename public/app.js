@@ -328,45 +328,83 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   window.addEventListener('online', hideConnectionNotice);
 }
 
-let refreshInFlight = null;
+const SESSION_EXPECTED_LINK_PATHS = [
+  '/api/convert',
+  '/api/compare/shopee/link',
+  '/api/compare/tiktok/link'
+];
 
-async function refreshAuthSession() {
-  if (refreshInFlight) return refreshInFlight;
-  refreshInFlight = (async () => {
-    try {
-      const res = await fetch('/api/auth/refresh', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest'
-        },
-        body: '{}'
-      });
-      if (!res.ok) return null;
-      const data = await res.json().catch(() => null);
-      if (data && data.user) {
-        authToken = 'httponly_cookie_session';
-        currentUser = data.user;
-        safeStorage.set(
-          USER_KEY,
-          JSON.stringify({
-            code: data.user.code,
-            name: data.user.name,
-            role: data.user.role
-          })
-        );
-        syncAuthUi();
-        return data.user;
+function isLinkAttributionUrl(url) {
+  const s = String(url || '');
+  return SESSION_EXPECTED_LINK_PATHS.some((p) => s.startsWith(p));
+}
+
+async function refreshAuthSession(options = {}) {
+  if (typeof window !== 'undefined' && window.LilaSession && typeof window.LilaSession.refresh === 'function') {
+    return window.LilaSession.refresh(options);
+  }
+  return null;
+}
+
+async function fetchRawWithAuthRetry(url, fetchOptions = {}) {
+  const attempt = () =>
+    fetch(url, {
+      ...fetchOptions,
+      credentials: 'same-origin',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(fetchOptions.headers || {})
       }
-      return null;
-    } catch {
-      return null;
-    } finally {
-      refreshInFlight = null;
+    });
+  let res = await attempt();
+  if (res.status === 401) {
+    const refreshed = await refreshAuthSession({ reason: '401_retry' });
+    if (refreshed) {
+      res = await attempt();
+    } else if (authToken) {
+      await clearSession({ skipLogoutApi: true });
     }
-  })();
-  return refreshInFlight;
+  }
+  return res;
+}
+
+if (typeof window !== 'undefined' && window.LilaSession && typeof window.LilaSession.configure === 'function') {
+  window.LilaSession.configure({
+    onSessionRefreshed(user, meta = {}) {
+      if (!user) return;
+      const prevCode = currentUser && currentUser.code ? String(currentUser.code) : '';
+      authToken = 'httponly_cookie_session';
+      currentUser = user;
+      safeStorage.set(
+        USER_KEY,
+        JSON.stringify({
+          code: user.code,
+          name: user.name,
+          role: user.role
+        })
+      );
+      syncAuthUi();
+      if (meta.accountSwitched || (meta.source === 'cross_tab' && prevCode !== String(user.code || ''))) {
+        void loadUserDashboard();
+        void refreshGuestConversionAfterAuth(user);
+      }
+    },
+    async onSessionExpired() {
+      if (authToken) {
+        await clearSession({ skipLogoutApi: true, preserveHomeInputs: true });
+      }
+    },
+    async onLogoutSync() {
+      if (authToken) {
+        await clearSession({ skipLogoutApi: true });
+      }
+    },
+    onVisibilityReturn() {
+      if (authToken) {
+        void loadUserDashboard();
+      }
+    }
+  });
 }
 
 async function apiFetch(url, options = {}) {
@@ -378,9 +416,11 @@ async function apiFetch(url, options = {}) {
     typeof window !== 'undefined' && window.lilaAnalytics && typeof window.lilaAnalytics.getVisitorId === 'function'
       ? window.lilaAnalytics.getVisitorId()
       : '';
+  const expectsLinkAuth = Boolean(authToken && isLinkAttributionUrl(url));
   const headers = {
     'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
+    ...(expectsLinkAuth ? { 'X-Lila-Session-Expected': '1' } : {}),
     ...(anSessionId ? { 'X-Analytics-Session': anSessionId } : {}),
     ...(anVisitorId ? { 'X-Analytics-Visitor': anVisitorId } : {}),
     ...(options.headers || {})
@@ -421,13 +461,25 @@ async function apiFetch(url, options = {}) {
       return {};
     });
     if (res.status === 401 && !url.includes('/api/auth/') && !options._retriedAfterRefresh) {
-      const refreshedUser = await refreshAuthSession();
+      const refreshedUser = await refreshAuthSession({ reason: '401_retry' });
       if (refreshedUser) {
         clearTimeout(timeoutId);
         return apiFetch(url, { ...options, _retriedAfterRefresh: true });
       }
+      const isExpectedLink = expectsLinkAuth || data?.code === 'SESSION_REFRESH_REQUIRED';
       if (authToken) {
-        await clearSession({ skipLogoutApi: true });
+        await clearSession({ skipLogoutApi: true, preserveHomeInputs: isExpectedLink });
+      }
+      if (isExpectedLink) {
+        clearTimeout(timeoutId);
+        const msg = 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để đơn hàng được tính hoàn tiền!';
+        showToast(msg, 'error');
+        if (typeof openAuthModal === 'function') {
+          openAuthModal('login');
+        }
+        const expiredErr = new Error(msg);
+        expiredErr.code = 'SESSION_EXPIRED';
+        throw expiredErr;
       }
     } else if (res.status === 401 && authToken && !url.includes('/api/auth/')) {
       await clearSession({ skipLogoutApi: true });
@@ -1257,9 +1309,14 @@ function syncAuthUi() {
   }
 }
 
-function setSession(_token, user) {
+function setSession(_token, user, meta = {}) {
   authToken = 'httponly_cookie_session';
   currentUser = user;
+  if (typeof window !== 'undefined' && window.LilaSession && typeof window.LilaSession.markAuthenticated === 'function') {
+    window.LilaSession.markAuthenticated(user, meta?.accessExpiresAt || null, {
+      emitType: meta?.emitType || null
+    });
+  }
   safeStorage.remove(TOKEN_KEY);
   // Only store minimal non-sensitive identity in localStorage; balance/account loaded from /api/user/me
   safeStorage.set(
@@ -1275,10 +1332,14 @@ function setSession(_token, user) {
   refreshGuestConversionAfterAuth(user);
 }
 
-async function clearSession({ skipLogoutApi = false } = {}) {
+async function clearSession({ skipLogoutApi = false, preserveHomeInputs = false } = {}) {
+  const preservedInput = preserveHomeInputs ? (document.getElementById('productUrlInput')?.value?.trim() || '') : '';
   authToken = '';
   currentUser = null;
-  lastConvertedGuestText = '';
+  if (typeof window !== 'undefined' && window.LilaSession && typeof window.LilaSession.markLoggedOut === 'function') {
+    window.LilaSession.markLoggedOut({ broadcast: !skipLogoutApi });
+  }
+  lastConvertedGuestText = preservedInput;
   lastPreviewedGuestUrl = '';
   walletPayoutState.lastBank = '';
   accountPayoutState.lastBank = '';
@@ -1582,7 +1643,10 @@ async function handleDoLogin() {
       method: 'POST',
       body: JSON.stringify(payload)
     });
-    setSession(data.token, data.user);
+    setSession(data.token, data.user, {
+      accessExpiresAt: data.accessExpiresAt || null,
+      emitType: 'AUTH_LOGGED_IN'
+    });
     authModal?.classList.add('hidden');
     showToast(`Xin chào ${data.user.name}!`);
     if (data.user.role === 'admin') {
@@ -1648,7 +1712,10 @@ async function handleDoRegister() {
       method: 'POST',
       body: JSON.stringify(payload)
     });
-    setSession(data.token, data.user);
+    setSession(data.token, data.user, {
+      accessExpiresAt: data.accessExpiresAt || null,
+      emitType: 'AUTH_LOGGED_IN'
+    });
     authModal?.classList.add('hidden');
     showToast('Đăng ký tài khoản thành công!');
   } catch (err) {
@@ -2074,7 +2141,8 @@ async function handleGetCashbackLink(rawOptions) {
       return;
     }
 
-    lastConvertedGuestText = !authToken ? text : '';
+    const isAuthenticated = Boolean(authToken && data.isLoggedIn !== false);
+    lastConvertedGuestText = !isAuthenticated ? text : '';
     lastPreviewedGuestUrl = '';
 
     if (instantPreviewArea) {
@@ -2085,10 +2153,13 @@ async function handleGetCashbackLink(rawOptions) {
       conversionResultSection?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     }
 
-    const cardFooterNoticeHtml = !authToken
-      ? `<div class="guest-card-note">
-           Bạn chưa đăng nhập. Bạn có thể nhấn mua hàng nhưng sẽ không được cộng tiền hoàn vào ví.
-           <button type="button" class="inline-link" data-open-auth="login">Đăng nhập ngay</button>
+    const cardFooterNoticeHtml = !isAuthenticated
+      ? `<div class="guest-card-note is-prominent" role="alert">
+           <div class="guest-card-note-copy">
+             <strong>⚠️ Bạn chưa đăng nhập — Đơn này sẽ KHÔNG tính hoàn tiền</strong>
+             <span>Nếu mua bằng link bên dưới lúc chưa đăng nhập, hệ thống không biết cộng tiền cho tài khoản nào.</span>
+           </div>
+           <button type="button" class="btn btn-primary btn-xs" data-open-auth="login">Đăng nhập để nhận hoàn tiền</button>
          </div>`
       : isRefreshAfterAuth
       ? `<div class="auth-linked-card-note">
@@ -2160,11 +2231,15 @@ async function handleGetCashbackLink(rawOptions) {
               : 'Sản phẩm TikTok Shop';
 
           const ctaButtonHtml = safeAffUrl
-            ? `<a href="${safeAffUrl}" target="_blank" rel="noopener" class="btn btn-cta btn-open-aff btn-icon-svg">
+            ? `<a href="${safeAffUrl}" target="_blank" rel="noopener" class="btn ${isAuthenticated ? 'btn-cta' : 'btn-cta is-guest-cta'} btn-open-aff btn-icon-svg">
                  ${UI_ICONS.shoppingCart}
-                 <span>${openAppBtnText} (Mua ngay)</span>
+                 <span>${isAuthenticated ? `${openAppBtnText} (Mua ngay)` : `Tiếp tục mở ${isShopee ? 'Shopee' : isTikTok ? 'TikTok' : 'app'} (Không hoàn tiền)`}</span>
                </a>`
             : `<div style="color:#dc2626;font-size:13px;padding:8px 0;">Không thể tạo liên kết mở app cho sản phẩm này.</div>`;
+
+          const topStatusBadgeHtml = isAuthenticated
+            ? `<span class="valid-badge inline-icon-row">${UI_ICONS.checkCircle}<span>Sẵn sàng mua nhận hoàn tiền</span></span>`
+            : `<span class="valid-badge is-guest-warning inline-icon-row">${UI_ICONS.alertTriangle}<span>Chưa đăng nhập — Không tính hoàn</span></span>`;
 
           const webviewHintHtml =
             safeAffUrl && isInAppWebView()
@@ -2177,7 +2252,7 @@ async function handleGetCashbackLink(rawOptions) {
           return `
             <div class="cashback-product-card">
               <div class="cp-top">
-                <span class="valid-badge inline-icon-row">${UI_ICONS.checkCircle}<span>Sẵn sàng mua nhận hoàn tiền</span></span>
+                ${topStatusBadgeHtml}
                 ${platLabel}
               </div>
 
@@ -2194,6 +2269,7 @@ async function handleGetCashbackLink(rawOptions) {
                 </div>
 
                 ${estCashbackStripHtml}
+                ${!isAuthenticated ? cardFooterNoticeHtml : ''}
 
                 <!-- Nút Mua Hàng to rõ -->
                 <div class="cp-cta-block">
@@ -2226,7 +2302,7 @@ async function handleGetCashbackLink(rawOptions) {
                   </button>
                 </div>
 
-                ${cardFooterNoticeHtml}
+                ${isAuthenticated ? cardFooterNoticeHtml : ''}
               </div>
             </div>
           `;
@@ -2546,6 +2622,25 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
   if (!cleanId || inFlightTikTokCompareLinks.has(flightKey)) return;
 
   const feedbackEl = document.querySelector(`[data-tt-feedback-id="${cleanId}"]`);
+  if (!authToken && !meta?.allowGuest) {
+    if (feedbackEl) {
+      feedbackEl.innerHTML = `
+        <div class="tt-compare-guest-hint">
+          ⚠️ Bạn chưa đăng nhập — mua ngay sẽ <strong>không được tính hoàn tiền</strong>.
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+            <button type="button" class="inline-link" data-open-auth="login">Đăng nhập để hoàn tiền</button>
+            <button type="button" class="inline-link" data-force-guest-compare="1">Tiếp tục mua (không hoàn tiền)</button>
+          </div>
+        </div>
+      `;
+      feedbackEl.querySelector('[data-force-guest-compare]')?.addEventListener('click', () => {
+        void handleBuyTikTokCompareItem(btnEl, productId, targetPlatform, shopId, { ...meta, allowGuest: true });
+      });
+    }
+    showToast('Vui lòng đăng nhập để mua hàng được hoàn tiền!', 'info');
+    return;
+  }
+
   const sessionKey = `${targetPlatform}:${cleanId}:${authToken ? currentUser?.id || 'auth' : 'guest'}`;
 
   // Reuse already-generated affiliate link for the same product & auth state in this session
@@ -2601,7 +2696,7 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
     const opened = window.open(safeAffUrl, '_blank', 'noopener');
     const guestHintHtml =
       res.isLoggedIn === false
-        ? '<div class="tt-compare-guest-hint">Đăng nhập tài khoản LiLa trước khi mua để được ghi nhận hoàn tiền.</div>'
+        ? '<div class="tt-compare-guest-hint">⚠️ Chưa đăng nhập nên đơn sẽ không tính hoàn. <button type="button" class="inline-link" data-open-auth="login">Đăng nhập ngay</button></div>'
         : '';
 
     if (feedbackEl) {
@@ -3563,6 +3658,9 @@ async function loadUserDashboard(prefetchedData = null) {
         ? prefetchedData
         : await apiFetch('/api/user/me?' + params.toString());
     currentUser = data.user;
+    if (typeof window !== 'undefined' && window.LilaSession && typeof window.LilaSession.markAuthenticated === 'function') {
+      window.LilaSession.markAuthenticated(data.user, data.accessExpiresAt || null);
+    }
     latestPendingWithdrawn = Number(
       data.pendingWithdrawn ??
         (Array.isArray(data.withdrawals)
@@ -4237,6 +4335,7 @@ function syncAdminOrderStatusChips(counts) {
     setCount('admChipCountPending', counts.pending);
     setCount('admChipCountApproved', counts.approved);
     setCount('admChipCountCancelled', counts.cancelled);
+    setCount('admChipCountUnassigned', counts.unassigned || 0);
   }
   const activeStatus = document.getElementById('admOrderStatusFilter')?.value?.trim() || '';
   document.querySelectorAll('#admOrderStatusChips [data-ord-status-chip]').forEach((btn) => {
@@ -4328,6 +4427,15 @@ function renderAdminOrdersTable(orders) {
           : `<strong class="ord-profit-confirmed">${fmtVnd(profitAmt)}</strong>`;
       const prodNameEsc = escapeHtml(o.productName || '');
 
+      const isUnassigned = !o.userId;
+      const userCellHtml = isUnassigned
+        ? `<div class="ord-unassigned-cell">
+             <span class="ord-unassigned-pill" title="Đơn chưa xác định tài khoản khách hàng">Chưa rõ khách</span>
+             ${o.clickId ? `<code class="ord-unassigned-click" title="Mã click gốc">${escapeHtml(o.clickId)}</code>` : ''}
+             <button type="button" class="ord-assign-user-btn" data-ord-action="edit" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-focus-user="1">Gắn khách</button>
+           </div>`
+        : `<span class="ord-user-code">${escapeHtml(o.userCode || 'GUEST')}</span>`;
+
       return `
         <tr${rowCls} data-ord-status="${escapeHtml(stNorm)}">
           <td class="ord-col-date">${dt}</td>
@@ -4340,9 +4448,7 @@ function renderAdminOrdersTable(orders) {
               <span class="platform-pill ${plat}">${platLabel}</span>
             </div>
           </td>
-          <td class="ord-col-user"><span class="ord-user-code">${escapeHtml(
-            o.userCode || 'GUEST'
-          )}</span></td>
+          <td class="ord-col-user">${userCellHtml}</td>
           <td class="ord-col-product" title="${prodNameEsc}"><div class="ord-product-clamp" title="${prodNameEsc}">${prodNameEsc}</div></td>
           <td class="ord-col-num"><strong>${Number(o.orderAmount) > 0 ? fmtVnd(o.orderAmount) : '—'}</strong></td>
           <td class="ord-col-num"><strong>${fmtVnd(o.grossCommission || o.totalCommission)}</strong></td>
@@ -4864,9 +4970,8 @@ on('admOrderExportCsvBtn', 'click', async () => {
     const params = getAdminOrdersFilterParams(1);
     params.delete('page');
     params.delete('limit');
-    const res = await fetch('/api/admin/orders/export?' + params.toString(), {
-      credentials: 'same-origin',
-      headers: { 'X-Requested-With': 'XMLHttpRequest' }
+    const res = await fetchRawWithAuthRetry('/api/admin/orders/export?' + params.toString(), {
+      method: 'GET'
     });
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
@@ -5340,7 +5445,7 @@ if (viewAdmin) {
 
       if (action === 'edit') {
         if (order) {
-          openOrderEditModal(order);
+          openOrderEditModal(order, { focusUser: ordActionBtn.getAttribute('data-focus-user') === '1' });
         }
         return;
       }
@@ -5966,16 +6071,17 @@ on('btnDeleteUser', 'click', async () => {
 const orderEditModal = document.getElementById('orderEditModal');
 let currentEditingOrder = null;
 
-function openOrderEditModal(order) {
+function openOrderEditModal(order, opts = {}) {
   currentEditingOrder = order;
   if (!orderEditModal) return;
   const setVal = (id, val) => {
     const el = document.getElementById(id);
     if (el) el.value = val;
   };
+  const isUnassigned = !order.userId;
   setVal('editOrdId', order.id || '');
   setVal('editOrdSn', order.orderSn || '');
-  setVal('editOrdUserCode', order.userCode || '');
+  setVal('editOrdUserCode', isUnassigned ? '' : (order.userCode || ''));
   setVal('editOrdPlatform', order.platform || 'shopee');
   setVal('editOrdProduct', order.productName || '');
   setVal('editOrdAmount', order.orderAmount || 0);
@@ -5983,7 +6089,23 @@ function openOrderEditModal(order) {
   setVal('editOrdCashbackAmount', order.userCashbackAmount || 0);
   setVal('editOrdStatus', order.status || 'pending');
 
+  const hintEl = document.getElementById('editOrdUserHint');
+  if (hintEl) {
+    if (isUnassigned) {
+      hintEl.textContent = order.clickId
+        ? `Đơn phát sinh từ click khách chưa đăng nhập (${order.clickId}). Nhập mã KH (VD: U123456) hoặc SĐT để gắn đơn.`
+        : 'Đơn chưa gắn tài khoản khách hàng. Nhập mã KH hoặc SĐT để gắn đơn.';
+      hintEl.classList.remove('hidden');
+    } else {
+      hintEl.textContent = '';
+      hintEl.classList.add('hidden');
+    }
+  }
+
   orderEditModal.classList.remove('hidden');
+  if (opts.focusUser || isUnassigned) {
+    setTimeout(() => document.getElementById('editOrdUserCode')?.focus(), 50);
+  }
 }
 
 on('closeOrderEditModalBtn', 'click', () => {
@@ -6017,25 +6139,88 @@ on('saveOrderEditBtn', 'click', async () => {
   const userCashbackAmount = Number(document.getElementById('editOrdCashbackAmount')?.value || 0);
   const status = document.getElementById('editOrdStatus')?.value;
 
+  const snapshot = currentEditingOrder && (!id || currentEditingOrder.id === id) ? currentEditingOrder : null;
+  const hadUserId = Boolean(snapshot?.userId);
+  const prevCodeUpper = String(snapshot?.userCode || '').trim().toUpperCase();
+  const nextCodeUpper = String(userCode || '').trim().toUpperCase();
+  const isAssigningCustomer = Boolean(
+    id &&
+      snapshot &&
+      userCode &&
+      ((!hadUserId && nextCodeUpper !== 'GUEST') || (hadUserId && nextCodeUpper !== prevCodeUpper))
+  );
+
+  const prevCashback = Number(snapshot?.userCashbackAmount || 0);
+  const cashbackEdited = Boolean(!snapshot || Math.abs(userCashbackAmount - prevCashback) >= 1);
+  const otherFieldsChanged =
+    !snapshot ||
+    orderSn !== String(snapshot.orderSn || '').trim() ||
+    platform !== String(snapshot.platform || 'shopee') ||
+    productName !== String(snapshot.productName || '').trim() ||
+    orderAmount !== Number(snapshot.orderAmount || 0) ||
+    totalCommission !== Number(snapshot.grossCommission || snapshot.totalCommission || 0) ||
+    status !== String(snapshot.status || 'pending') ||
+    cashbackEdited;
+
   if (btn) btn.disabled = true;
 
   try {
-    await apiFetch('/api/admin/orders', {
-      method: 'POST',
-      body: JSON.stringify({
+    let assignResult = null;
+    let currentStatus = snapshot?.status;
+    if (isAssigningCustomer) {
+      assignResult = await apiFetch(`/api/admin/orders/${encodeURIComponent(id)}/assign-user`, {
+        method: 'POST',
+        body: JSON.stringify({
+          userQuery: userCode,
+          expectedCurrentStatus: snapshot?.status,
+          expectedUserId: snapshot?.userId || null,
+          recalculateVipRate: true
+        })
+      });
+      currentStatus = assignResult?.order?.status || currentStatus;
+    }
+
+    if (otherFieldsChanged || !isAssigningCustomer) {
+      const payload = {
         id,
         orderSn,
-        userCode,
+        ...(isAssigningCustomer ? {} : { userCode }),
         platform,
         productName,
         orderAmount,
         totalCommission,
-        userCashbackAmount,
-        status
-      })
-    });
+        ...(cashbackEdited ? { userCashbackAmount } : {}),
+        status,
+        ...(currentStatus ? { expectedCurrentStatus: currentStatus } : {})
+      };
+      await apiFetch('/api/admin/orders', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      });
+    }
+
     orderEditModal?.classList.add('hidden');
-    showToast(`Đã lưu thay đổi cho đơn #${orderSn}!`);
+    if (isAssigningCustomer && assignResult?.canUndo && (!otherFieldsChanged || status === 'pending')) {
+      const assignedCode = assignResult?.order?.userCode || userCode;
+      showToast(`Đã gắn đơn #${orderSn} cho ${assignedCode}!`, 'success', {
+        durationMs: 6000,
+        actionLabel: 'Hoàn tác',
+        onAction: async () => {
+          try {
+            await apiFetch(`/api/admin/orders/${encodeURIComponent(id)}/revert-assignment`, {
+              method: 'POST',
+              body: '{}'
+            });
+            showToast(`Đã hoàn tác gắn khách cho đơn #${orderSn}!`, 'info');
+            await loadAdminDashboard();
+          } catch (revertErr) {
+            showToast(revertErr.message || 'Không thể hoàn tác thao tác này.', 'error');
+          }
+        }
+      });
+    } else {
+      showToast(`Đã lưu thay đổi cho đơn #${orderSn}!`);
+    }
     await loadAdminDashboard();
   } catch (err) {
     showToast(err.message);
@@ -6225,7 +6410,12 @@ if ('serviceWorker' in navigator) {
       }
     };
 
+    let hadController = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) {
+        hadController = true;
+        return;
+      }
       if (!reloadingForUpdate) {
         reloadingForUpdate = true;
         window.location.reload();
@@ -6873,20 +7063,6 @@ function initMobileViewportManager() {
 }
 
 initMobileViewportManager();
-
-// Multi-tab session sync + silent refresh when returning to backgrounded mobile/desktop tab
-if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-  window.addEventListener('storage', (e) => {
-    if (e.key === USER_KEY && !e.newValue && authToken) {
-      clearSession({ skipLogoutApi: true });
-    }
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && authToken) {
-      loadUserDashboard();
-    }
-  });
-}
 
 function syncShibaToggleButton() {
   const btn = document.getElementById('toggleShibaCompanionBtn');
@@ -9489,31 +9665,18 @@ on('walletQuickHistoryBtn', 'click', () => {
   });
 
   async function uploadAvatarBlobWithRetry(blob, signal) {
-    const attemptUpload = async () => {
-      const headers = {
-        'Content-Type': blob.type || 'image/webp',
-        'X-Requested-With': 'XMLHttpRequest'
-      };
-      if (authToken && authToken !== '__cookie_session__') {
-        headers.Authorization = `Bearer ${authToken}`;
-      }
-      return fetch('/api/user/avatar', {
-        method: 'POST',
-        headers,
-        body: blob,
-        credentials: 'same-origin',
-        signal
-      });
+    const headers = {
+      'Content-Type': blob.type || 'image/webp'
     };
-
-    let res = await attemptUpload();
-    if (res.status === 401 && typeof refreshAuthSession === 'function') {
-      const refreshed = await refreshAuthSession();
-      if (refreshed) {
-        res = await attemptUpload();
-      }
+    if (authToken && authToken !== '__cookie_session__' && authToken !== 'httponly_cookie_session') {
+      headers.Authorization = `Bearer ${authToken}`;
     }
-    return res;
+    return fetchRawWithAuthRetry('/api/user/avatar', {
+      method: 'POST',
+      headers,
+      body: blob,
+      signal
+    });
   }
 
   confirmBtn?.addEventListener('click', async () => {
@@ -9720,7 +9883,7 @@ renderRecentConvertedLinks();
     });
   }
 
-  async function handleHomeDealBuy(btnEl, platform, productId, shopId, verifyToken) {
+  async function handleHomeDealBuy(btnEl, platform, productId, shopId, verifyToken, options = {}) {
     const uid = `${platform}:${productId}`;
     if (inFlightDealBuy.has(uid)) return;
 
@@ -9728,6 +9891,26 @@ renderRecentConvertedLinks();
     const platName = isShopee ? 'Shopee' : 'TikTok Shop';
     const endpoint = isShopee ? '/api/compare/shopee/link' : '/api/compare/tiktok/link';
     const feedbackEl = gridEl.querySelector(`[data-hd-feedback="${uid}"]`);
+
+    if (!authToken && !options?.allowGuest) {
+      if (feedbackEl) {
+        feedbackEl.innerHTML = `
+          <div class="hd-guest-note">
+            ⚠️ Chưa đăng nhập — mua ngay sẽ <strong>không được hoàn tiền</strong>.
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+              <button type="button" class="inline-link" data-open-auth="login">Đăng nhập ngay</button>
+              <button type="button" class="inline-link" data-force-guest-deal="1">Mở không hoàn tiền</button>
+            </div>
+          </div>
+        `;
+        feedbackEl.querySelector('[data-force-guest-deal]')?.addEventListener('click', () => {
+          void handleHomeDealBuy(btnEl, platform, productId, shopId, verifyToken, { ...options, allowGuest: true });
+        });
+      }
+      showToast('Hãy đăng nhập để mua deal được hoàn tiền!', 'info');
+      return;
+    }
+
     const sessionKey = `${uid}:${authToken ? currentUser?.id || 'auth' : 'guest'}`;
 
     const cachedUrl = createdDealLinks.get(sessionKey);
@@ -9778,7 +9961,7 @@ renderRecentConvertedLinks();
       const opened = window.open(safeUrl, '_blank', 'noopener');
       const guestNote =
         res.isLoggedIn === false
-          ? '<div class="hd-guest-note">Đăng nhập để được ghi nhận hoàn tiền.</div>'
+          ? '<div class="hd-guest-note">⚠️ Chưa đăng nhập — <button type="button" class="inline-link" data-open-auth="login">Đăng nhập</button> để được hoàn tiền.</div>'
           : '';
 
       if (feedbackEl) {
@@ -10394,12 +10577,11 @@ renderRecentConvertedLinks();
   async function downloadAnalyticsCsv(type) {
     try {
       const qs = buildFilterQuery({ type });
-      const headers = { 'X-Requested-With': 'XMLHttpRequest' };
-      if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      const res = await fetch(`/api/admin/analytics/export.csv?${qs}`, {
+      const res = await fetchRawWithAuthRetry(`/api/admin/analytics/export.csv?${qs}`, {
         method: 'GET',
-        credentials: 'same-origin',
-        headers
+        headers: authToken && authToken !== 'httponly_cookie_session'
+          ? { Authorization: `Bearer ${authToken}` }
+          : {}
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();

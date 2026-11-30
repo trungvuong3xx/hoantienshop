@@ -68,6 +68,8 @@ async function queryOrdersPaginated(db, opts = {}) {
       }
       if (status === 'pending') {
         conditions.push(`LOWER(COALESCE(status, 'pending')) NOT IN ('approved', 'cancelled')`);
+      } else if (status === 'unassigned') {
+        conditions.push(`user_id IS NULL`);
       } else if (status && ['approved', 'cancelled'].includes(status)) {
         params.push(status);
         conditions.push(`LOWER(COALESCE(status, '')) = $${params.length}`);
@@ -123,6 +125,8 @@ async function queryOrdersPaginated(db, opts = {}) {
       const st = String(o.status || 'pending').toLowerCase();
       return st !== 'approved' && st !== 'cancelled';
     });
+  } else if (status === 'unassigned') {
+    filtered = filtered.filter((o) => !o.userId);
   } else if (status && ['approved', 'cancelled'].includes(status)) {
     filtered = filtered.filter((o) => String(o.status || '').toLowerCase() === status);
   }
@@ -201,8 +205,10 @@ function computeOrderStatusCounts(db, opts = {}) {
   let pending = 0;
   let approved = 0;
   let cancelled = 0;
+  let unassigned = 0;
   for (const o of list) {
     const st = String(o.status || 'pending').toLowerCase();
+    if (!o.userId) unassigned += 1;
     if (st === 'approved') approved += 1;
     else if (st === 'cancelled') cancelled += 1;
     else pending += 1;
@@ -211,7 +217,8 @@ function computeOrderStatusCounts(db, opts = {}) {
     all: list.length,
     pending,
     approved,
-    cancelled
+    cancelled,
+    unassigned
   };
 }
 

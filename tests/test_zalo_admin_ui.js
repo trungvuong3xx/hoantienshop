@@ -81,10 +81,10 @@ async function runZaloAdminUiTestSuite() {
     'index.html must retain id="admSupportZalo" for CSKH hotline/personal support'
   );
 
-  // 1.4 save button presence
+  // 1.4 save button presence (Settings Hub unified save bar or legacy button)
   assert.ok(
-    htmlContent.includes('id="saveAdminSettingsBtn"'),
-    'index.html must retain the save button id="saveAdminSettingsBtn"'
+    htmlContent.includes('id="admSetGroupSaveBtn"') || htmlContent.includes('id="saveAdminSettingsBtn"'),
+    'index.html must include Settings Hub save button id="admSetGroupSaveBtn" or id="saveAdminSettingsBtn"'
   );
 
   console.log('  PASS: Admin HTML controls, labels, hint text, and CSKH hotline retention verified.');

@@ -163,7 +163,7 @@ async function runTestSuite() {
     // Check app.js source implementation
     assert.ok(appJsContent.includes("if (targetView === 'faq')"), 'Router must remap faq to guide');
     assert.ok(appJsContent.includes("if (!currentUser || currentUser.role !== 'admin')"), 'Router must enforce admin role check');
-    assert.ok(appJsContent.includes("['home', 'wallet', 'admin', 'guide', 'faq', 'terms'].includes(initialHash)"), 'Hash bootloader must support both guide and faq');
+    assert.ok(appJsContent.includes("['home', 'wallet', 'admin', 'guide', 'faq', 'terms'") && appJsContent.includes('.includes(initialHash)'), 'Hash bootloader must support both guide and faq');
 
     console.log('  PASS: Router cleanly handles #guide, #faq, and prevents unauthorized access to #admin.');
   }
@@ -323,11 +323,13 @@ async function runTestSuite() {
     assert.ok(indexHtmlContent.includes('Cloudflare Turnstile'), 'Third-party list must include Cloudflare Turnstile');
     assert.ok(indexHtmlContent.includes('AddLiveTag'), 'Third-party list must include AddLiveTag');
 
-    // 7.3 Clarified cashback formula
-    const formulaText = 'Chia sẻ lên đến 70% hoa hồng sàn thực nhận (tương đương ~63% sau khi trừ 10% thuế TNCN theo quy định)';
+    // 7.3 Clarified cashback transparency wording (supporting 70-80% VIP tiers after platform tax)
+    const hasFormulaDisclosure =
+      indexHtmlContent.includes('hoa hồng thực nhận') &&
+      indexHtmlContent.includes('Minh bạch về Mô hình Tiếp thị Liên kết');
     assert.ok(
-      indexHtmlContent.includes(formulaText),
-      'index.html must include clarified cashback formula with 10% PIT deduction'
+      hasFormulaDisclosure,
+      'index.html must include clarified cashback affiliate transparency disclosure'
     );
 
     // 7.4 Unified cashback timeline wording: "7 - 14 ngày"

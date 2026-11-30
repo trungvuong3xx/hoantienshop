@@ -55,3 +55,15 @@
 * **Ngày ghi nhận:** 2026-11-27 / 2026-11-28 | **Trạng thái:** `Đang hiệu lực`
 * **Phạm vi:** `src/services/tiktokCompareService.js`, `src/services/compare/*`.
 * **Nội dung:** Tách chuẩn hóa tiêu đề, từ điển thương hiệu, chấm điểm khớp, cache, circuit breaker và adapters thành các module nhỏ dưới `src/services/compare/`, trong khi giữ `tiktokCompareService.js` làm facade tương thích ngược cho routes & tests.
+
+## DEC-010 — Chuẩn hóa `public/sessionManager.js` làm đầu mối đồng bộ Session & Chống rớt định danh trước Rate-limit
+* **Ngày ghi nhận:** 2026-11-30 | **Trạng thái:** `Đang hiệu lực`
+* **Phạm vi:** `public/sessionManager.js`, `public/app.js`, `src/services/cashbackController.js`, `server.js`.
+* **Nội dung:**
+  * Tập trung hóa vòng đời refresh/đồng bộ đa tab qua `window.LilaSession` (`navigator.locks` + `BroadcastChannel` + `storage` + proactive timer 4 phút trước `accessExpiresAt`).
+  * `X-Lila-Session-Expected: 1` chỉ gắn trên đúng 3 endpoint tạo link (`/api/convert`, `/api/compare/shopee/link`, `/api/compare/tiktok/link`) với middleware `guardExpectedSession` đặt **trước** rate-limiter; khi refresh thất bại, client phải dừng hẳn quy trình tạo link và mở popup đăng nhập — tuyệt đối không fallback thành click `GUEST`.
+
+## DEC-011 — Tách quy trình Gắn khách (`assign-user` / `revert-assignment`) khỏi Sửa đơn chung
+* **Ngày ghi nhận:** 2026-11-30 | **Trạng thái:** `Đang hiệu lực`
+* **Phạm vi:** `src/services/cashbackController.js`, `src/services/dbService.js`, `public/app.js`.
+* **Nội dung:** Việc gắn hoặc đổi thành viên trên đơn chưa duyệt đi qua `POST /api/admin/orders/:id/assign-user` (và hoàn tác tức thời qua `/revert-assignment`) sử dụng `withOrderedUserLocks` đa user theo thứ tự cố định, validate nghiêm bằng `.filter()` + `isValidVnPhone` (từ chối `400/404/409` thay vì xóa `userId = null`), khóa đổi khách trên đơn `approved`/`cancelled`, và lưu `lastAssignmentSnapshot` phục vụ hoàn tác an toàn.
