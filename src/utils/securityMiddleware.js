@@ -152,11 +152,18 @@ async function verifyTurnstileIfEnabled(turnstileToken, remoteIp, options = {}) 
     return true;
   }
 
-  // Prevent accidental lockout when secretKey is present without a siteKey on frontend
+  // Fail closed in production if secret exists without siteKey; only skip in local dev to avoid self-lockout
   if (!siteKey && !turnstileToken && !explicitRequire) {
+    if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+      logger.error(
+        'verifyTurnstileIfEnabled',
+        'Fail-closed: TURNSTILE_SECRET_KEY configured without TURNSTILE_SITE_KEY in production'
+      );
+      return false;
+    }
     logger.warning(
       'verifyTurnstileIfEnabled',
-      'TURNSTILE_SECRET_KEY configured without TURNSTILE_SITE_KEY; skipping verification to prevent login lockout'
+      'TURNSTILE_SECRET_KEY configured without TURNSTILE_SITE_KEY; skipping verification in non-production'
     );
     return true;
   }
@@ -229,7 +236,10 @@ function buildVietQrImageUrl(bankName = '', bankAccount = '', amount = 0, bankOw
   const binCode = bankMap[normBank] || String(bankName).toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (!binCode || binCode === 'MOMO') return '';
 
-  const url = new URL(`https://img.vietqr.io/image/${binCode}-${encodeURIComponent(bankAccount.trim())}-compact2.png`);
+  const cleanAccount = String(bankAccount).replace(/[^A-Za-z0-9]/g, '');
+  if (!cleanAccount) return '';
+
+  const url = new URL(`https://img.vietqr.io/image/${binCode}-${encodeURIComponent(cleanAccount)}-compact2.png`);
   if (amount > 0) url.searchParams.set('amount', String(Math.round(amount)));
   if (addInfo) url.searchParams.set('addInfo', addInfo);
   if (bankOwner) url.searchParams.set('accountName', bankOwner);
@@ -240,36 +250,52 @@ function buildVietQrImageUrl(bankName = '', bankAccount = '', amount = 0, bankOw
  * CSRF protection middleware for state-changing /api/* routes authenticated via cookies.
  */
 function createCsrfGuard({ allowedOrigins = [] } = {}) {
-  const defaultSafeOrigins = [
-    'https://hoantiensan.online',
-    'https://www.hoantiensan.online',
-    'https://hoantienshop.vercel.app',
-    'http://localhost:3456',
-    'http://127.0.0.1:3456'
-  ];
+  const isProdMode = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
+  const defaultSafeOrigins = isProdMode
+    ? [
+        'https://hoantiensan.online',
+        'https://www.hoantiensan.online',
+        'https://hoantienshop.vercel.app'
+      ]
+    : [
+        'https://hoantiensan.online',
+        'https://www.hoantiensan.online',
+        'https://hoantienshop.vercel.app',
+        'http://localhost:3456',
+        'http://127.0.0.1:3456'
+      ];
   const envOrigins = process.env.ALLOWED_ORIGINS
     ? process.env.ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean)
     : [];
+  const activePreviewOrigin =
+    process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_URL
+      ? `https://${String(process.env.VERCEL_URL).trim().replace(/^https?:\/\//i, '')}`
+      : '';
   const originWhitelist = new Set([
-    ...defaultSafeOrigins,
+    ...(envOrigins.length > 0 && isProdMode ? [] : defaultSafeOrigins),
     ...envOrigins,
+    ...(activePreviewOrigin ? [activePreviewOrigin] : []),
     ...(Array.isArray(allowedOrigins) ? allowedOrigins : [])
   ]);
 
   function isOriginPermitted(candidateOrigin, req) {
     if (!candidateOrigin || candidateOrigin === 'null') return false;
-    if (
-      originWhitelist.has(candidateOrigin) ||
-      /^https:\/\/hoantienshop(-[a-z0-9-]+)?\.vercel\.app$/i.test(candidateOrigin)
-    ) {
+    if (originWhitelist.has(candidateOrigin)) {
       return true;
     }
     try {
       const parsedOrigin = new URL(candidateOrigin);
-      const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      const reqHost = String(
+        typeof req.get === 'function' ? req.get('host') : req.headers?.host || ''
+      )
         .split(',')[0]
         .trim();
-      return Boolean(reqHost && parsedOrigin.host === reqHost);
+      const expectedProtocol = `${req.protocol || (req.secure ? 'https' : 'http')}:`;
+      return Boolean(
+        reqHost &&
+        parsedOrigin.host === reqHost &&
+        parsedOrigin.protocol === expectedProtocol
+      );
     } catch {
       return false;
     }
@@ -285,8 +311,10 @@ function createCsrfGuard({ allowedOrigins = [] } = {}) {
       return next();
     }
 
+    // Normalize case to prevent uppercase /API/... CSRF bypass on Express case-insensitive routing (CRIT-04)
     const fullPath = req.originalUrl || req.path || '';
-    if (!fullPath.startsWith('/api/') || fullPath.startsWith('/api/webhooks/')) {
+    const fullPathLower = String(fullPath).toLowerCase();
+    if (!fullPathLower.startsWith('/api/') || fullPathLower.startsWith('/api/webhooks/')) {
       return next();
     }
 
@@ -296,12 +324,13 @@ function createCsrfGuard({ allowedOrigins = [] } = {}) {
       return next();
     }
 
+    const safeLogPath = String(req.path || fullPath).split('?')[0];
     const originHeader = req.headers.origin;
     if (originHeader) {
       if (!isOriginPermitted(originHeader, req)) {
         logger.warning('csrfGuardMiddleware', 'Rejected cross-origin cookie request', {
           origin: originHeader,
-          path: fullPath
+          path: safeLogPath
         });
         return res.status(403).json({
           error: 'Yêu cầu bị từ chối do nguồn gốc (Origin) không hợp lệ (CSRF Blocked).'
@@ -316,8 +345,8 @@ function createCsrfGuard({ allowedOrigins = [] } = {}) {
       }
       if (!isOriginPermitted(refererOrigin, req)) {
         logger.warning('csrfGuardMiddleware', 'Rejected cross-referer cookie request', {
-          referer: req.headers.referer,
-          path: fullPath
+          refererOrigin,
+          path: safeLogPath
         });
         return res.status(403).json({
           error: 'Yêu cầu bị từ chối do nguồn tham chiếu (Referer) không hợp lệ (CSRF Blocked).'
@@ -326,10 +355,11 @@ function createCsrfGuard({ allowedOrigins = [] } = {}) {
     }
 
     const hasBearerAuth = /^Bearer\s+\S+/i.test(String(req.headers.authorization || ''));
-    if (!hasBearerAuth && !req.headers['x-requested-with']) {
+    const requestedWith = String(req.headers['x-requested-with'] || '').trim().toLowerCase();
+    if (!hasBearerAuth && requestedWith !== 'xmlhttprequest') {
       logger.warning('csrfGuardMiddleware', 'Rejected cookie mutation without X-Requested-With', {
         contentType: String(req.headers['content-type'] || '').toLowerCase(),
-        path: fullPath
+        path: safeLogPath
       });
       return res.status(403).json({
         error: 'Yêu cầu bị từ chối để bảo vệ chống tấn công CSRF.'
@@ -376,15 +406,38 @@ async function checkLoginAccountLock(identifier) {
       });
       if (resp.ok) {
         const data = await resp.json();
+        if (!Array.isArray(data) || data.some((item) => item && item.error)) {
+          throw new Error('Upstash pipeline returned error');
+        }
         const count = Number(data?.[0]?.result || 0);
-        const ttl = Number(data?.[1]?.result || 0);
-        if (count >= MAX_LOGIN_FAILURES && ttl > 0) {
-          return { locked: true, remainingSec: ttl };
+        const ttl = Number(data?.[1]?.result ?? 0);
+        if (count >= MAX_LOGIN_FAILURES) {
+          const fallbackTtlSec = Math.ceil(LOGIN_LOCKOUT_WINDOW_MS / 1000);
+          if (ttl > 0) {
+            return { locked: true, remainingSec: ttl };
+          }
+          // Key lost its TTL (-1): repair TTL immediately instead of failing open (HIGH-26b)
+          if (ttl === -1) {
+            fetch(upstashUrl, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${redis.token}`,
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify([['EXPIRE', rKey, fallbackTtlSec]]),
+              signal: AbortSignal.timeout(1000)
+            }).catch(() => {});
+            return { locked: true, remainingSec: fallbackTtlSec };
+          }
         }
         return { locked: false, remainingSec: 0 };
       }
+      logger.warning('checkLoginAccountLock', 'Upstash non-OK response; falling back to memory', { status: resp.status });
     } catch (err) {
       logger.warning('checkLoginAccountLock', 'Upstash check fallback to memory', { error: err.message });
+    }
+    if (process.env.VERCEL || process.env.NODE_ENV === 'production' || process.env.STRICT_PRODUCTION_SECURITY === 'true') {
+      return { locked: true, remainingSec: 60 };
     }
   }
 
@@ -424,8 +477,12 @@ async function recordFailedLoginAttempt(identifier) {
       });
       if (resp.ok) {
         const data = await resp.json();
+        if (!Array.isArray(data) || data.some((item) => item && item.error)) {
+          throw new Error('Upstash pipeline returned error');
+        }
         return Number(data?.[0]?.result || 1);
       }
+      logger.warning('recordFailedLoginAttempt', 'Upstash non-OK response; falling back to memory', { status: resp.status });
     } catch (err) {
       logger.warning('recordFailedLoginAttempt', 'Upstash increment fallback to memory', { error: err.message });
     }

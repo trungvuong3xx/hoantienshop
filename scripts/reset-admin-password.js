@@ -4,14 +4,17 @@
  *
  * Dedicated utility to safely reset the admin password directly in PostgreSQL & local memory/state.
  * Usage:
- *   node scripts/reset-admin-password.js [newPassword]
+ *   ADMIN_NEW_PASSWORD='...' node scripts/reset-admin-password.js
+ *   node scripts/reset-admin-password.js            (interactive, hidden prompt)
  *
- * If no password is provided as an argument, it reads ADMIN_PASSWORD from .env or generates a secure random one.
+ * The password is never accepted as a CLI argument (shell history / process list) and never printed.
+ * Fallback order: ADMIN_NEW_PASSWORD -> ADMIN_PASSWORD (.env) -> hidden interactive prompt.
  */
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const readline = require('readline');
 const { Pool } = require('pg');
 
 // 1. Load .env config
@@ -48,35 +51,71 @@ function hashPassword(pw) {
   return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
 }
 
+function promptHidden(question) {
+  return new Promise((resolve, reject) => {
+    if (!process.stdin.isTTY) {
+      reject(new Error('Không có terminal tương tác. Hãy đặt biến môi trường ADMIN_NEW_PASSWORD.'));
+      return;
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+    const origWrite = rl._writeToOutput;
+    rl._writeToOutput = function writeMasked(str) {
+      if (rl.stdoutMuted) return;
+      origWrite.call(rl, str);
+    };
+    rl.question(question, (answer) => {
+      rl.stdoutMuted = false;
+      rl.close();
+      process.stdout.write('\n');
+      resolve(String(answer || '').trim());
+    });
+    rl.stdoutMuted = true;
+  });
+}
+
+async function resolveTargetPassword() {
+  const fromEnv = (process.env.ADMIN_NEW_PASSWORD || process.env.ADMIN_PASSWORD || '').trim();
+  if (fromEnv) return fromEnv;
+  const first = await promptHidden('Nhập mật khẩu Admin mới (ẩn): ');
+  const second = await promptHidden('Nhập lại mật khẩu Admin mới: ');
+  if (first !== second) throw new Error('Hai lần nhập mật khẩu không khớp.');
+  return first;
+}
+
 async function main() {
-  const argPassword = process.argv[2]?.trim();
-  const envPassword = (process.env.ADMIN_PASSWORD || '').trim();
-  const targetPassword = argPassword || envPassword || crypto.randomBytes(8).toString('hex') + 'A@1';
+  if (process.argv[2]) {
+    console.error('❌ Không truyền mật khẩu qua tham số dòng lệnh. Dùng ADMIN_NEW_PASSWORD hoặc nhập tương tác.');
+    process.exit(1);
+  }
+  const targetPassword = await resolveTargetPassword();
 
   if (targetPassword.length < 6) {
     console.error('❌ Mật khẩu phải có độ dài tối thiểu 6 ký tự.');
     process.exit(1);
   }
 
-  const targetPhone = (process.env.ADMIN_PHONE || 'trungvuong3x').trim();
-  const targetEmail = (process.env.ADMIN_EMAIL || 'trungvuong3x@hoantiensan.online').trim();
-  const targetCode = (process.env.ADMIN_CODE || 'TRUNGVUONG3X').trim().toUpperCase();
+  const explicitPhone = (process.env.ADMIN_PHONE || '').trim();
+  const explicitEmail = (process.env.ADMIN_EMAIL || '').trim();
+  const explicitCode = (process.env.ADMIN_CODE || '').trim().toUpperCase();
+  const defaultPhone = explicitPhone || 'trungvuong3x';
+  const defaultEmail = explicitEmail || 'trungvuong3x@hoantiensan.online';
+  const defaultCode = explicitCode || 'TRUNGVUONG3X';
   const targetName = 'Quản Trị Viên';
   const newHash = hashPassword(targetPassword);
 
   console.log('====================================================');
   console.log('🔑 ĐẶT LẠI MẬT KHẨU QUẢN TRỊ VIÊN (ADMIN PASSWORD)');
   console.log('====================================================');
-  console.log(`- Tài khoản / SĐT:  ${targetPhone}`);
-  console.log(`- Mã thành viên:    ${targetCode}`);
-  console.log(`- Email quản trị:   ${targetEmail}`);
-  console.log(`- Mật khẩu mới:     ${targetPassword}`);
+  console.log(`- Tài khoản / SĐT:  ${explicitPhone || '(giữ nguyên hiện tại nếu đã tồn tại)'}`);
+  console.log(`- Mã thành viên:    ${explicitCode || '(giữ nguyên hiện tại nếu đã tồn tại)'}`);
+  console.log(`- Email quản trị:   ${explicitEmail || '(giữ nguyên hiện tại nếu đã tồn tại)'}`);
+  console.log('- Mật khẩu mới:     (đã nhận, không hiển thị)');
   console.log('----------------------------------------------------');
 
-  const databaseUrl = process.env.DATABASE_URL;
+  const databaseUrl = (process.env.DATABASE_URL || process.env.POSTGRES_URL || '').trim();
   if (!databaseUrl) {
-    console.warn('⚠️ Không tìm thấy biến DATABASE_URL. Đang kiểm tra file database.json cục bộ...');
-    const localDbPath = path.join(__dirname, '..', 'data', 'database.json');
+    console.warn('⚠️ Không tìm thấy biến DATABASE_URL/POSTGRES_URL. Đang kiểm tra file data/db.json cục bộ...');
+    const localDbPath = path.join(__dirname, '..', 'data', 'db.json');
     if (fs.existsSync(localDbPath)) {
       const data = JSON.parse(fs.readFileSync(localDbPath, 'utf8'));
       if (Array.isArray(data.users)) {
@@ -84,10 +123,10 @@ async function main() {
         if (!admin) {
           admin = {
             id: 'usr_admin',
-            code: targetCode,
+            code: defaultCode,
             name: targetName,
-            phone: targetPhone,
-            email: targetEmail,
+            phone: defaultPhone,
+            email: defaultEmail,
             passwordHash: newHash,
             role: 'admin',
             tokenVersion: 1,
@@ -99,25 +138,55 @@ async function main() {
           };
           data.users.unshift(admin);
         } else {
-          admin.phone = targetPhone;
-          admin.email = targetEmail;
-          admin.code = targetCode;
+          if (explicitPhone) admin.phone = explicitPhone;
+          if (explicitEmail) admin.email = explicitEmail;
+          if (explicitCode) admin.code = explicitCode;
           admin.passwordHash = newHash;
           admin.tokenVersion = Number(admin.tokenVersion || 1) + 1;
+          admin.accountLocked = false;
+          admin.isDeleted = false;
+        }
+        if (Array.isArray(data.userSessions)) {
+          const nowIso = new Date().toISOString();
+          for (const s of data.userSessions) {
+            if (s && s.userId === admin.id && !s.revokedAt) {
+              s.revokedAt = nowIso;
+            }
+          }
         }
         fs.writeFileSync(localDbPath, JSON.stringify(data, null, 2), 'utf8');
-        console.log('✅ Đã cập nhật mật khẩu admin trong file data/database.json thành công!');
+        console.log('✅ Đã cập nhật mật khẩu & thu hồi phiên admin trong file data/db.json thành công!');
       }
     } else {
-      console.error('❌ Không tìm thấy PostgreSQL DATABASE_URL lẫn file data/database.json.');
+      console.error('❌ Không tìm thấy PostgreSQL DATABASE_URL/POSTGRES_URL lẫn file data/db.json.');
       process.exit(1);
     }
     return;
   }
 
+  let isLocal = false;
+  try {
+    const parsedUrl = new URL(databaseUrl);
+    isLocal = parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1';
+  } catch {
+    isLocal = databaseUrl.includes('localhost') || databaseUrl.includes('127.0.0.1');
+  }
+
+  let sslConfig = false;
+  if (!isLocal) {
+    if (process.env.PG_SSL_CA) {
+      sslConfig = {
+        rejectUnauthorized: true,
+        ca: process.env.PG_SSL_CA.replace(/\\n/g, '\n')
+      };
+    } else {
+      sslConfig = { rejectUnauthorized: true };
+    }
+  }
+
   const pool = new Pool({
     connectionString: databaseUrl,
-    ssl: { rejectUnauthorized: false },
+    ssl: sslConfig,
     connectionTimeoutMillis: 10000
   });
 
@@ -127,10 +196,18 @@ async function main() {
       await client.query('BEGIN');
 
       // Check if admin user exists in relational users table
-      const res = await client.query('SELECT id, role, token_version FROM users WHERE role = $1 OR id = $2', ['admin', 'usr_admin']);
+      const res = await client.query(
+        'SELECT id, role, phone, email, code, token_version FROM users WHERE role = $1 OR id = $2',
+        ['admin', 'usr_admin']
+      );
+      let finalLoginPhone = defaultPhone;
       if (res.rows.length > 0) {
         const existingAdmin = res.rows[0];
         const nextTokenVer = Number(existingAdmin.token_version || 1) + 1;
+        const resolvedPhone = explicitPhone || existingAdmin.phone || defaultPhone;
+        const resolvedEmail = explicitEmail || existingAdmin.email || defaultEmail;
+        const resolvedCode = explicitCode || existingAdmin.code || defaultCode;
+        finalLoginPhone = resolvedPhone;
         await client.query(
           `UPDATE users SET 
             phone = $1, 
@@ -141,9 +218,17 @@ async function main() {
             account_locked = FALSE,
             is_deleted = FALSE
            WHERE id = $6`,
-          [targetPhone, targetEmail, targetCode, newHash, nextTokenVer, existingAdmin.id]
+          [resolvedPhone, resolvedEmail, resolvedCode, newHash, nextTokenVer, existingAdmin.id]
         );
-        console.log(`✅ Đã cập nhật mật khẩu tài khoản Admin (${existingAdmin.id}) trong cơ sở dữ liệu Postgres.`);
+        // Revoke all active refresh sessions for this admin inside the same atomic transaction (CRIT-09)
+        const sessTable = await client.query(`SELECT to_regclass('public.user_sessions') AS tbl`);
+        if (sessTable.rows[0]?.tbl) {
+          await client.query(
+            'UPDATE user_sessions SET revoked_at = COALESCE(revoked_at, NOW()) WHERE user_id = $1',
+            [existingAdmin.id]
+          );
+        }
+        console.log(`✅ Đã cập nhật mật khẩu & thu hồi toàn bộ phiên đăng nhập Admin (${existingAdmin.id}) trong Postgres.`);
       } else {
         await client.query(
           `INSERT INTO users (
@@ -155,7 +240,7 @@ async function main() {
             0, 0, 0, 0,
             'MBBank', '', '', FALSE, FALSE, NOW()
           )`,
-          ['usr_admin', targetCode, targetName, targetPhone, targetEmail, newHash]
+          ['usr_admin', defaultCode, targetName, defaultPhone, defaultEmail, newHash]
         );
         console.log('✅ Đã tạo mới và đồng bộ tài khoản Admin (usr_admin) vào cơ sở dữ liệu Postgres.');
       }
@@ -169,8 +254,8 @@ async function main() {
       console.log('----------------------------------------------------');
       console.log('🎉 THÀNH CÔNG! Bạn có thể đăng nhập vào trang quản trị ngay với:');
       console.log(`👉 Link đăng nhập:   /admin (hoặc bấm Đăng nhập trên web)`);
-      console.log(`👉 Tên đăng nhập:    ${targetPhone}`);
-      console.log(`👉 Mật khẩu:         ${targetPassword}`);
+      console.log(`👉 Tên đăng nhập:    ${finalLoginPhone}`);
+      console.log('👉 Mật khẩu:         (giá trị bạn vừa nhập)');
       console.log('====================================================');
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});

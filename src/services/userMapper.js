@@ -30,6 +30,7 @@ function mapUserRow(row) { return {
       leaderboardAnonymous: Boolean(row.leaderboard_anonymous),
       leaderboardHideAmount: Boolean(row.leaderboard_hide_amount),
       lbNotifyDisabled: Boolean(row.lb_notify_disabled),
+      activeCosmetics: row.active_cosmetics && typeof row.active_cosmetics === 'object' ? row.active_cosmetics : null,
       createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString()
     }; }
 module.exports = { mapUserRow };

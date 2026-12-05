@@ -31,8 +31,8 @@ async function runTests() {
     { tiktokAccessToken: 'tok_live_123', tiktokCookie: 'sid=abc; csrf=xyz', siteName: 'LiLa' },
     'super-strong-test-key-32-chars-minimum!'
   );
-  assert(enc.tiktokAccessToken.startsWith('enc:v1:'), 'tiktokAccessToken must be encrypted');
-  assert(enc.tiktokCookie.startsWith('enc:v1:'), 'tiktokCookie must be encrypted');
+  assert(enc.tiktokAccessToken.startsWith('enc:v2:'), 'tiktokAccessToken must be encrypted with enc:v2:');
+  assert(enc.tiktokCookie.startsWith('enc:v2:'), 'tiktokCookie must be encrypted with enc:v2:');
   const dec = decryptSettingsObject(enc, 'super-strong-test-key-32-chars-minimum!');
   assert.strictEqual(dec.tiktokAccessToken, 'tok_live_123');
   assert.strictEqual(dec.tiktokCookie, 'sid=abc; csrf=xyz');
@@ -136,7 +136,7 @@ async function runTests() {
     const bottomNavSlice = indexHtml.slice(indexHtml.indexOf('id="mobileBottomNav"'));
     assert(bottomNavSlice.includes('data-nav="leaderboard"'), 'Mobile bottom nav must include leaderboard tab');
     assert(indexHtml.includes('property="og:image" content="https://hoantiensan.online/'), 'og:image must be absolute URL');
-    assert(/CACHE_NAME\s*=\s*'lila-pwa-v(1[4-9]|[2-9][0-9])'/.test(swJs), 'sw.js cache version must be bumped');
+    assert(/CACHE_NAME\s*=\s*'lila-pwa-v(1[4-9]|[2-9][0-9]|[1-9][0-9]{2,})'/.test(swJs), 'sw.js cache version must be bumped');
 
     console.log('PASS: Security & comprehensive audit remediation verified (seedDb clean, all 8 admin secrets masked, logger redaction, XHR cookie-only, mobile bottom nav leaderboard, absolute og:image, SW v14)');
   } finally {

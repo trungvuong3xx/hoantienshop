@@ -49,11 +49,11 @@ async function main() {
       return;
     }
     const name = new URL(req.url, 'http://localhost').pathname.slice(1) || 'index.html';
-    if (!['sw.js', 'offline.html', 'offline.js', 'icon.svg', 'index.html', 'styles.css', 'selectPopup.css', 'adminMobile.css', 'csvImport.js', 'app.js', 'tiktokReply.js', 'selectPopup.js', 'adminMobile.js'].includes(name)) {
+    if (!['sw.js', 'offline.html', 'offline.js', 'icon.svg', 'index.html', 'styles.css', 'selectPopup.css', 'adminMobile.css', 'csvImport.js', 'app.js', 'tiktokReply.js', 'selectPopup.js', 'adminMobile.js', 'adminSettingsHub.js', 'adminAnalytics.js', 'leaderboardShare.js', 'analytics.js', 'faq.js', 'loyaltyRewards.js', 'sessionManager.js'].includes(name)) {
       res.writeHead(404).end();
       return;
     }
-    res.setHeader('Content-Type', name.endsWith('.js') ? 'application/javascript' : name.endsWith('.svg') ? 'image/svg+xml' : 'text/html');
+    res.setHeader('Content-Type', name.endsWith('.js') ? 'application/javascript' : name.endsWith('.css') ? 'text/css' : name.endsWith('.svg') ? 'image/svg+xml' : 'text/html');
     res.end(fs.readFileSync(path.join(__dirname, '../public', name)));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

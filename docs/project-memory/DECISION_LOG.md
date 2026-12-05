@@ -1,6 +1,6 @@
 # DECISION LOG — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-11-28  
+> **Cập nhật lần cuối:** 2026-12-05
 > **Quy tắc:** Nếu AI Agent đề xuất giải pháp trái với bất kỳ quyết định `Đang hiệu lực` nào dưới đây, AI **phải**: (1) Chỉ rõ sự khác biệt, (2) Giải thích lý do, (3) Phân tích lợi ích & rủi ro, (4) Xin phê duyệt trước khi thay đổi. **Không tự ý đảo ngược quyết định cũ.**
 
 ---
@@ -67,3 +67,20 @@
 * **Ngày ghi nhận:** 2026-11-30 | **Trạng thái:** `Đang hiệu lực`
 * **Phạm vi:** `src/services/cashbackController.js`, `src/services/dbService.js`, `public/app.js`.
 * **Nội dung:** Việc gắn hoặc đổi thành viên trên đơn chưa duyệt đi qua `POST /api/admin/orders/:id/assign-user` (và hoàn tác tức thời qua `/revert-assignment`) sử dụng `withOrderedUserLocks` đa user theo thứ tự cố định, validate nghiêm bằng `.filter()` + `isValidVnPhone` (từ chối `400/404/409` thay vì xóa `userId = null`), khóa đổi khách trên đơn `approved`/`cancelled`, và lưu `lastAssignmentSnapshot` phục vụ hoàn tác an toàn.
+
+## DEC-012 — Chốt tài chính quan trọng phải idempotent & transactional
+* **Ngày ghi nhận:** 2026-12-01 | **Trạng thái:** `Đang hiệu lực`
+* **Phạm vi:** `dbService`, `loyalty/rewardEngine.js`, `webhookReceiptService.js`, `withdrawalRepository.js`.
+* **Nội dung:**
+  * Boost và snapshot gắn khách phải được persist xuống PostgreSQL để không lặp thưởng hoặc mất Hoàn tác sau cold start.
+  * Chốt mùa BXH và receipt webhook phải có khóa nghiệp vụ atomic; mỗi luồng retry/phòng đa instance chỉ được ghi nhận một lần.
+  * Thưởng referral đã phát sinh không bị tính lại theo số cấu hình mới; chỉ người chưa có thưởng mới nhận mức hiện tại.
+
+## DEC-013 — Chuẩn hóa `enc:v2:` AAD, `scrypt-sha256$`, Route Mô-đun & Tải Chậm Bundle Khách (`P2`)
+* **Ngày ghi nhận:** 2026-12-05 | **Trạng thái:** `Đang hiệu lực`
+* **Phạm vi:** `src/utils/secretCrypto.js`, `src/services/dbService.js`, `src/middleware/auth.js`, `src/routes/*`, `public/adminAnalytics.js`, `public/faq.js`, `public/app.js`.
+* **Nội dung:**
+  * Mọi cấu hình nhạy cảm mới lưu bằng AES-256-GCM **`enc:v2:`** gắn AAD theo tên trường (chống tráo trường), fail-closed khi thiếu khóa mã hóa, đồng thời giữ tương thích ngược giải mã `enc:v1:` và hỗ trợ khóa xoay `SETTINGS_ENCRYPTION_KEY_PREV`.
+  * Mọi hash mật khẩu SHA-256 cũ chưa đăng nhập lại được tự động bọc bằng `scrypt-sha256$` trong migration DB (`CURRENT_SCHEMA_VERSION = '2026_12_05_p2_v1'`) và tự nâng cấp lên `scrypt$` thuần ngay khi user đăng nhập.
+  * Tách route backend sang `src/middleware/auth.js` + `src/routes/*` (giữ `cashbackController.js` làm facade tương thích ngược), áp `adminApiLimiter` đồng nhất cho `/api/admin/*` và mở `POST /api/admin/settings/reveal-secrets` cho thao tác xem bí mật có kiểm toán.
+  * Tách Admin Analytics (`public/adminAnalytics.js`) và tải chậm `public/faq.js` để giữ shell khách gọn nhẹ; sinh mã QR giới thiệu 100% offline qua `encodeQrMatrix` (không gửi link giới thiệu ra bên thứ ba).

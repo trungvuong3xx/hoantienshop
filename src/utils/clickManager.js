@@ -55,9 +55,12 @@ function addClickRecord(clicks, clickData) {
     userId: clickData.userId || null,
     userCode: clickData.userCode || 'GUEST',
     platform: clickData.platform || 'shopee',
+    source: clickData.source || null,
+    dealGroup: clickData.dealGroup || null,
     originalUrl: clickData.originalUrl || '',
     cleanUrl: clickData.cleanUrl || '',
     productId: clickData.productId || null,
+    productName: clickData.productName ? String(clickData.productName).trim().slice(0, 180) : '',
     affiliateUrl: clickData.affiliateUrl || '',
     createdAt: clickData.createdAt || new Date().toISOString()
   };

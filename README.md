@@ -1,60 +1,69 @@
-# AffConvert — Chuyển Đổi Link Affiliate Shopee & TikTok Shop
+# LiLa Cashback — Nền Tảng Hoàn Tiền Mua Sắm Shopee & TikTok Shop
 
-Web App chuyển đổi link tiếp thị liên kết (Affiliate) **Shopee** và **TikTok Shop** hàng loạt (Bulk Convert).
+Web App / PWA hoàn tiền mua sắm (**Cashback**) cho **Shopee** và **TikTok Shop** tại Việt Nam (production: `https://hoantiensan.online`), xây dựng bằng Express + Vanilla JS/CSS + PostgreSQL + Upstash Redis.
 
 ## Tính năng chính
-- **Tự động giải mã (Unshorten)**: Truy vết các link rút gọn (`s.shopee.vn`, `vn.shp.ee`, `shp.ee`, `vt.tiktok.com`, `vm.tiktok.com`, `is.gd`, `tinyurl.com`) về link sản phẩm gốc.
-- **Xoá sạch mã Affiliate cũ**: Loại bỏ toàn bộ tham số tracking của người khác (`utm_source`, `affiliate_id`, `sp_atk`, `checksum`, `sec_uid`,...).
-- **Chuyển đổi hàng loạt (Bulk Convert)**: Dán cả bài viết quảng cáo có nhiều link Shopee & TikTok $\rightarrow$ Thay thế toàn bộ link trong bài sang link Affiliate của bạn và giữ nguyên văn bản.
-- **Hỗ trợ Shopee Affiliate**:
-  - Ghép trực tiếp bằng `Affiliate ID` (`an_redir` - không cần API, không hết hạn).
-  - Gọi trực tiếp **Shopee Affiliate Open API** (GraphQL `generateShortLink`).
-- **Hỗ trợ TikTok Shop Affiliate**:
-  - Bóc tách `Product ID` sạch + Nút mở nhanh sản phẩm trong **TikTok Affiliate Center** (`affiliate.tiktok.com`).
-  - **TikTok Shop Open API** (`partner.tiktokshop.com`).
-  - **TikTok Web Cookie** & **DeepLink (Accesstrade / Custom)**.
-- **Tích hợp rút gọn link miễn phí**: Tự động rút gọn link dài qua `is.gd` hoặc `TinyURL`.
+- **Tạo link hoàn tiền 1 chạm (Shopee & TikTok Shop):** Giải mã link rút gọn (`safeResolve` chống SSRF), bóc tách sản phẩm sạch, gắn mã theo dõi `clickId` riêng cho từng thành viên (Shopee `an_redir` / Open API GraphQL; TikTok Shop AccessTrade API v2 nghiêm ngặt, chặn link Video/Livestream).
+- **So sánh giá 2 chiều Shopee ↔ TikTok Shop (`src/services/compare/*`):** Tự động chuẩn hóa tiêu đề, khớp thương hiệu (`brandDictionary`), đơn vị/combo (`productMatcher`), đối chiếu giá & ước tính mức hoàn tối đa.
+- **Kệ Săn Deal Hoàn Tiền Cao (`/api/deals/home`):** Gợi ý sản phẩm chọn lọc theo nhóm/danh mục kèm tracking đầy đủ.
+- **Ví hoàn tiền, Sổ cái bất biến (`ledger`) & Rút tiền VietQR:** Công thức 2 tầng (`Thuế 10%` → `Hoàn 70%` mặc định), VIP 4 hạng tự động (`70% / 73% / 76% / 80%`), đối soát tự động qua AccessTrade Postback 24/7 + Shopee/AccessTrade API + Vercel Cron + Nhập CSV Shopee (hỗ trợ đơn nhiều item).
+- **Bảng Xếp Hạng & Loyalty V2 (`src/services/loyalty/rewardEngine.js`):** 2 bảng độc lập (*Đại Gia LiLa* & *Vua Hoàn Tiền*), chốt mùa giải giao dịch nguyên tử, thưởng `cashback_boost` có trần cứng, huy hiệu/khung avatar, chia sẻ thẻ thành tích & mã QR giới thiệu tạo **100% offline**.
+- **Bảo mật & Phiên đa tab:** HttpOnly Cookie JWT + Rotating Refresh Token (phát hiện reuse tổ tiên N-2+ qua `user_session_token_history`), đồng bộ phiên đa tab (`public/sessionManager.js`), mã hóa cài đặt `enc:v2:` AES-256-GCM gắn AAD theo tên trường (`secretCrypto.js`), mật khẩu `scrypt` / `scrypt-sha256$`, CSRF guard, Upstash Redis fail-closed rate limiting, Cloudflare Turnstile, email OTP qua Resend.
+- **PWA & Quản trị di động:** Service Worker (`public/sw.js`), tải chậm module Admin & FAQ (`adminAnalytics.js`, `adminMobile.*`, `adminSettingsHub.js`, `faq.js`), LiLa Analytics 90 ngày, Trung tâm trợ giúp 29 FAQ.
 
-## Cách chạy trên máy tính
+## Kiến trúc mã nguồn
+- `server.js` & `api/index.js`: Khởi tạo Express, Helmet/CSP, CORS, CSRF guard, `X-Request-Id`, entrypoint Vercel (`sin1`).
+- `src/middleware/auth.js`: Xác thực cookie/Bearer, `requireAdmin`, `guardExpectedSession`, `adminApiLimiter`, `adminRevealLimiter`.
+- `src/routes/`: Các nhóm route mô-đun (`authRoutes.js`, `analyticsRoutes.js`, `webhookCronRoutes.js`, `adminSettingsRoutes.js`, `loyaltyRoutes.js`) được điều phối từ `src/services/cashbackController.js`.
+- `src/services/`: Lõi tài chính & DB (`dbService.js`), Affiliate (`converterService.js`, `shopeeService.js`, `tiktokService.js`), So sánh giá (`compare/*`), Loyalty (`loyalty/rewardEngine.js`), Analytics (`analytics/analyticsService.js`), Thông báo/Mail/Avatar/Webhook.
+- `src/repositories/`: Truy vấn SQL phân trang (`postgresRepository.js`) và giao dịch rút tiền nguyên tử (`withdrawalRepository.js`).
+- `src/utils/`: Env loader dùng chung (`loadEnv.js`), logger chống lộ secret/CRLF (`logger.js`), mã hóa cấu hình `enc:v2:` (`secretCrypto.js`), bảo mật (`securityMiddleware.js`), URL/Zalo validators.
+- `public/`: Giao diện SPA, Service Worker (`sw.js`), màn hình offline (`offline.html`).
+- `docs/project-memory/`: Hệ thống tài liệu Project Memory trung tâm (kiến trúc, nghiệp vụ, cấu hình, lịch sử sửa lỗi & quyết định).
 
-1. Cài đặt thư viện:
-   ```bash
-   npm install
-   ```
-2. Khởi chạy server:
-   ```bash
-   npm start
-   ```
-   *(Trên Windows có thể nhấp đúp vào file `start.bat`)*
-3. Mở trình duyệt tại: `http://localhost:3456`
+## Cài đặt & Chạy Local
+Yêu cầu **Node.js 24** (hoặc `^20.19.0 || ^22.13.0 || >=24`).
 
-## Kiểm thử và vận hành Cashback
-
-Dùng Node.js 24 cho môi trường phát triển/CI; các phiên bản tối thiểu được khai báo trong `package.json`. Cài đúng dependency bằng `npm ci`.
-
-```powershell
-npm run lint
-npm test
-npm run test:browser
+```bash
+npm ci
+cp .env.example .env   # Điền các biến môi trường cần thiết
+npm start              # Mặc định tại http://localhost:3456 (Windows có thể chạy start.bat)
 ```
 
-Browser test dùng Edge trên Windows, Chromium của Playwright trên Linux (`npx playwright install --with-deps chromium`). Có thể chỉ định executable qua `AUDIT_BROWSER`.
+## Kiểm thử & Vận hành
 
-Kiểm thử PostgreSQL yêu cầu **database localhost dùng riêng cho kiểm thử**, với role có quyền tạo/xóa database fixture. Các harness tự tạo và xóa database riêng; không trỏ vào production.
+```powershell
+npm run lint                   # ESLint toàn repo (0 lỗi, gồm no-unused-vars & no-redeclare)
+npm test                       # Chạy toàn bộ bộ test đơn vị & tích hợp (51 suites)
+npm run test:compare-accuracy  # Benchmark độ chính xác so sánh giá 2 chiều (76 cặp test)
+npm run test:browser           # Playwright E2E luồng rút tiền & UI
+npm run test:csv:browser       # Playwright E2E nhập báo cáo CSV Shopee
+```
+
+### Kiểm thử PostgreSQL & Migration
+Chạy migration độc lập (idempotent qua bảng `schema_migrations`):
+
+```powershell
+npm run db:migrate
+```
+
+Kiểm thử PostgreSQL yêu cầu **database localhost dùng riêng cho kiểm thử** (tuyệt đối không trỏ vào production):
 
 ```powershell
 $env:PG_TEST_URL='postgresql://TEST_USER:TEST_PASSWORD@127.0.0.1:5432/postgres'
 npm run test:postgres
+npm run test:analytics:postgres
+npm run test:csv:postgres
+npm run test:rotation
 npm run test:regression
-npm run test:capacity
 ```
 
-Để chạy thêm diễn tập backup/restore, đặt `PG_BIN` tới thư mục chứa `pg_dump` và `pg_restore` cùng phiên bản tương thích với server, rồi chạy `npm run test:regression`. Không đặt biến này thì bước restore được bỏ qua; không suy ra đã kiểm chứng phục hồi.
+Kiểm tra nhanh môi trường Production (chế độ chỉ đọc):
 
-CI tại `.github/workflows/verify.yml` chạy lint, unit/integration và browser tests. Repository là Express + JavaScript thuần, không có bước bundler build hoặc kiểm tra kiểu TypeScript; không đánh đồng lint với hai bước này.
+```powershell
+npm run check:production -- https://hoantiensan.online
+```
 
-Thay đổi schema ngày 2026-11-16 chuyển khóa đơn thành `(platform, order_sn)` và thêm `webhook_receipts`. Cần dừng/drain toàn bộ worker cũ, backup và kiểm tra phục hồi trước khi phát hành bản mới; **không rolling deploy lẫn code cũ và mới** vì code cũ vẫn dùng `ON CONFLICT(order_sn)`. Không tự hạ schema sau khi đã có hai nền tảng trùng mã đơn.
-
-Webhook đổi trạng thái terminal cần `eventTime`, `event_time`, `update_time` hoặc `timestamp` trong payload. Retry giữ nguyên event ID/payload. Không tạo timestamp mới cho sự kiện cũ để vượt kiểm tra thứ tự. Xung đột HTTP 409 cần tải lại dữ liệu và thực hiện lại ý định ban đầu; lệnh rút tiền phải giữ nguyên idempotency key khi retry.
-
-Đối chiếu các mục đã xử lý, bằng chứng và giới hạn phát hành tại [báo cáo khắc phục cuối](docs/final-remediation-2026-11-16.md).
+## CI/CD & Sao lưu
+- `.github/workflows/verify.yml`: Chạy tự động `lint`, `npm test`, `test:compare-accuracy`, Postgres integration/analytics/CSV/rotation/regression (PostgreSQL 18), và toàn bộ bộ Playwright E2E.
+- `.github/workflows/backup-postgres.yml`: Sao lưu mã hóa PostgreSQL hàng ngày (yêu cầu GitHub Actions Secrets `DATABASE_URL` và `BACKUP_ENCRYPTION_KEY`).

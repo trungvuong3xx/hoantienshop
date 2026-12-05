@@ -476,6 +476,7 @@ function extractUrlsFromText(text) {
       candidates.push(u);
     }
 
+    SCHEMELESS_SHORT_REGEX.lastIndex = 0;
     let sm;
     while ((sm = SCHEMELESS_SHORT_REGEX.exec(boundedText)) !== null) {
       if (sm[1]) {
@@ -605,12 +606,14 @@ function extractDestinationFromHtml(html, baseUrl) {
     return `https://www.tiktok.com/view/product/${tiktokMatch[1]}`;
   }
 
-  // 6. Embedded product_id in script/JSON
-  const pidMatch =
-    html.match(/"product_id"\s*:\s*"(\d{15,22})"/i) ||
-    html.match(/"itemId"\s*:\s*"(\d{15,22})"/i);
-  if (pidMatch && pidMatch[1]) {
-    return `https://www.tiktok.com/view/product/${pidMatch[1]}`;
+  // 6. Embedded product_id in script/JSON (only map to TikTok when baseUrl is TikTok — MED-17)
+  if (detectPlatform(baseUrl) === 'tiktok') {
+    const pidMatch =
+      html.match(/"product_id"\s*:\s*"(\d{15,22})"/i) ||
+      html.match(/"itemId"\s*:\s*"(\d{15,22})"/i);
+    if (pidMatch && pidMatch[1]) {
+      return `https://www.tiktok.com/view/product/${pidMatch[1]}`;
+    }
   }
 
   return null;
@@ -780,11 +783,17 @@ async function safeResolve(inputUrl, options = {}) {
     let originLinkFollowed = false;
 
     for (let hop = 0; hop < maxHops; hop++) {
-      if (url.protocol !== 'https:' || !isAllowedHost(url.hostname)) {
+      if (
+        url.protocol !== 'https:' ||
+        !isAllowedHost(url.hostname) ||
+        url.username ||
+        url.password ||
+        (url.port && url.port !== '443')
+      ) {
         throw new UrlResolveError(
           'HOST_NOT_ALLOWED',
-          'Tên miền không nằm trong danh sách hỗ trợ (Chỉ hỗ trợ Shopee & TikTok Shop).',
-          { hostname: url.hostname }
+          'Tên miền hoặc cổng kết nối không nằm trong danh sách hỗ trợ (Chỉ hỗ trợ Shopee & TikTok Shop qua HTTPS cổng 443).',
+          { hostname: url.hostname, port: url.port || '443' }
         );
       }
 

@@ -20,6 +20,8 @@ const DEFAULT_ZALO_GROUP_URL = 'https://zalo.me/g/cl2cmiseoqienusnrbyr';
  */
 function isValidZaloGroupUrl(urlStr) {
   if (typeof urlStr !== 'string') return false;
+  // Reject ASCII control chars (CR, LF, TAB, NUL, DEL) before URL parsing strips them
+  if (/[\x00-\x1f\x7f]/.test(urlStr)) return false;
   const trimmed = urlStr.trim();
   if (!trimmed || trimmed.length > 255) return false;
 

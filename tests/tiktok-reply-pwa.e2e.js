@@ -1,4 +1,4 @@
-/* global navigator, document */
+/* global document */
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const fs = require('node:fs');

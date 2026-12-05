@@ -763,8 +763,9 @@
       if (typeof window.initPublicConfig === 'function') {
         await window.initPublicConfig();
       }
-      if (typeof window.applyZaloWidget === 'function' && window.publicConfig) {
-        window.applyZaloWidget(window.publicConfig);
+      const activePublicConfig = window.lilaPublicConfig || window.publicConfig;
+      if (typeof window.applyZaloWidget === 'function' && activePublicConfig) {
+        window.applyZaloWidget(activePublicConfig);
       }
       if (typeof window.loadAdminDashboard === 'function') {
         await window.loadAdminDashboard();

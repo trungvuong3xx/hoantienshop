@@ -265,14 +265,33 @@
     }
   }
 
-  // 4. ShibaVisibilityController — pauses on hidden tab, admin, modal, keyboard, user hide
+  // 4. ShibaVisibilityController — pauses on hidden tab, admin, modal, sheet, mobile leaderboard, keyboard, user hide
+  const SUPPRESS_OVERLAY_SELECTOR = [
+    '.modal-backdrop:not(.hidden)',
+    'dialog.app-choice-dialog[open]',
+    '.notif-dropdown:not(.hidden)',
+    '.order-detail-overlay.is-open',
+    '.ref-sheet-overlay.is-open',
+    '.app-sheet-overlay.is-open',
+    '#lbVipSheetOverlay.is-open',
+    '#pwaInstallBanner:not(.hidden)',
+    '#pwaUpdateBanner:not(.hidden)',
+    '#iosA2hsSheet:not(.hidden)'
+  ].join(', ');
+
   const ShibaVisibilityController = {
     isSuppressed() {
       if (ShibaSettings.getMode() === 'hidden') return true;
       if (document.hidden) return true;
       if (document.documentElement.classList.contains('kb-open')) return true;
       if (document.getElementById('view-admin')?.classList.contains('active')) return true;
-      if (document.querySelector('.modal-backdrop:not(.hidden), dialog.app-choice-dialog[open], .notif-dropdown:not(.hidden), .order-detail-overlay.is-open, .referral-sheet-overlay.is-open, .withdraw-sheet-overlay.is-open')) {
+      if (
+        (window.innerWidth || 0) <= 960 &&
+        document.getElementById('view-leaderboard')?.classList.contains('active')
+      ) {
+        return true;
+      }
+      if (document.querySelector(SUPPRESS_OVERLAY_SELECTOR)) {
         return true;
       }
       return false;
@@ -333,6 +352,7 @@
       actor.classList.add('is-braking');
       spawnStopDust(actor.classList.contains('facing-left'));
       this.timer = setTimeout(() => {
+        this.timer = null;
         actor.classList.remove('is-braking');
         if (ShibaVisibilityController.isSuppressed() || ShibaSettings.getMode() !== 'active') return;
         this.setState(nextState);
@@ -350,6 +370,7 @@
       const dist = Math.abs(this.x - peekX);
       const slideMs = Math.max(450, Math.min(2200, Math.round(dist * 12)));
       const enterPeek = () => {
+        this.timer = null;
         if (ShibaVisibilityController.isSuppressed() || ShibaSettings.getMode() !== 'active') return;
         actor.classList.toggle('facing-left', faceLeftWhenPeeking);
         this.setState('peek');
@@ -398,6 +419,7 @@
       }
     },
     stepCycle() {
+      this.timer = null;
       if (ShibaVisibilityController.isSuppressed() || ShibaSettings.getMode() !== 'active') return;
       if (REDUCED_MOTION()) {
         this.setState('idle');
@@ -490,9 +512,10 @@
       if (particles && particles.length) spawnParticles(particles, { force: forceParticles });
       if (message) ShibaSpeechBubble.show(message, { durationMs, showActions });
       this.timer = setTimeout(() => {
+        this.timer = null;
         if (ShibaSettings.getMode() === 'sleep') {
           this.setState('sleep');
-        } else {
+        } else if (!ShibaVisibilityController.isSuppressed()) {
           this.setState('idle');
           this.scheduleNext(2100 + Math.random() * 1600);
         }
@@ -687,15 +710,26 @@
     });
   });
 
-  // Lifecycle & resize observers
+  // Lifecycle & resize observers (attribute-only observer on views/modals/sheets/banners to auto-pause & auto-resume cleanly)
   document.addEventListener('visibilitychange', () => ShibaVisibilityController.sync());
   window.addEventListener('resize', () => {
     ShibaAnimationController.setPosition(ShibaAnimationController.x, 0);
+    ShibaVisibilityController.sync();
   }, { passive: true });
+  if (typeof MutationObserver === 'function') {
+    const syncObserver = new MutationObserver(() => ShibaVisibilityController.sync());
+    syncObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    document.querySelectorAll(
+      '.view-section, .modal-backdrop, dialog.app-choice-dialog, .notif-dropdown, .order-detail-overlay, .ref-sheet-overlay, .app-sheet-overlay, #lbVipSheetOverlay, #pwaInstallBanner, #pwaUpdateBanner, #iosA2hsSheet'
+    ).forEach((el) => {
+      syncObserver.observe(el, { attributes: true, attributeFilter: ['class', 'open'] });
+    });
+  }
 
   // Public API for Account settings toggle & quick preview
   window.LilaShiba = {
     getMode: () => ShibaSettings.getMode(),
+    sync: () => ShibaVisibilityController.sync(),
     setState(state) {
       if (state === 'peek') {
         ShibaAnimationController.stopTimer();

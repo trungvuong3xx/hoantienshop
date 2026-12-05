@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { foldText } = require('./productNormalizer');
+const { getRedisConfig } = require('../../utils/runtimeConfig');
 
 const RAW_CACHE_TTL_MS = 15 * 60 * 1000;      // 15 minutes for non-empty raw candidate results
 const NEGATIVE_CACHE_TTL_MS = 3 * 60 * 1000;  // 3 minutes for empty results
@@ -14,12 +15,18 @@ const verifiedTikTokProducts = new Map();
 const verifiedShopeeProducts = new Map();
 
 function getVerifySecret() {
-  return String(
+  const secret = String(
     process.env.COMPARE_VERIFY_SECRET ||
     process.env.JWT_SECRET ||
     process.env.AUTH_SECRET ||
-    'lila_compare_verify_v2_secret'
-  );
+    ''
+  ).trim();
+  if (secret) return secret;
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+  if (isProd) {
+    throw new Error('COMPARE_VERIFY_SECRET or JWT_SECRET is required in production.');
+  }
+  return 'lila_compare_verify_dev_only_secret';
 }
 
 function buildRawCandidateCacheKey(targetPlatform, query) {
@@ -29,8 +36,9 @@ function buildRawCandidateCacheKey(targetPlatform, query) {
 }
 
 function getUpstashConfig() {
-  const url = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
-  const token = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
+  const cfg = getRedisConfig();
+  const url = String(cfg.url || '').trim().replace(/\/+$/, '');
+  const token = String(cfg.token || '').trim();
   if (!url || !token) return null;
   return { url, token };
 }
@@ -114,8 +122,8 @@ async function setCachedRawCandidates(targetPlatform, query, payload) {
   const isNonEmpty = Array.isArray(payload?.candidates) && payload.candidates.length > 0;
   const ttlMs = isNonEmpty ? RAW_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
   setL1Cache(key, payload, ttlMs);
-  // Fire-and-forget L2 write
-  writeL2Cache(key, payload, ttlMs);
+  // Bounded 450ms L2 write awaited so Vercel Lambda doesn't freeze before Redis persists (MED-12)
+  await writeL2Cache(key, payload, ttlMs);
 }
 
 /**
@@ -159,7 +167,9 @@ function isAllowedCanonicalUrl(platform, urlStr) {
   if (!urlStr) return false;
   try {
     const parsed = new URL(urlStr);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== '443') return false;
     const host = parsed.hostname.toLowerCase();
     if (platform === 'tiktok') {
       return host === 'shop.tiktok.com' || host.endsWith('.tiktok.com') || host === 'tiktok.com';

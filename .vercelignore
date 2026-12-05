@@ -9,3 +9,4 @@ docs/
 tools/
 eslint.config.cjs
 .superpowers/
+public/videos/

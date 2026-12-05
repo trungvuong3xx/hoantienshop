@@ -312,6 +312,26 @@ async function run() {
     assert.equal(secondRevert.status, 400);
     assert.equal((await secondRevert.json()).code, 'NO_ASSIGNMENT_SNAPSHOT');
 
+    // 8b. Revert blocked if netCommission changed after assignment -> 409 ORDER_COMMISSION_CHANGED
+    const reassignRes = await postJson('/api/admin/orders/ord2:guest_pending_1/assign-user', {
+      userQuery: 'REF-GOLD76',
+      expectedCurrentStatus: 'pending',
+      expectedUserId: null,
+      recalculateVipRate: true
+    });
+    assert.equal(reassignRes.status, 200);
+    const ordForCommGuard = db.orders.find((o) => o.id === 'ord2:guest_pending_1');
+    const origNetComm = ordForCommGuard.netCommission;
+    ordForCommGuard.netCommission = 120000;
+    const commChangedRevert = await postJson('/api/admin/orders/ord2:guest_pending_1/revert-assignment', {});
+    assert.equal(commChangedRevert.status, 409);
+    assert.equal((await commChangedRevert.json()).code, 'ORDER_COMMISSION_CHANGED');
+    assert.equal(ordForCommGuard.userId, 'usr_gold_1', 'Blocked revert must not alter order userId');
+    // Restore netCommission and revert cleanly so final ledger check stays consistent
+    ordForCommGuard.netCommission = origNetComm;
+    const cleanRevertAfterGuard = await postJson('/api/admin/orders/ord2:guest_pending_1/revert-assignment', {});
+    assert.equal(cleanRevertAfterGuard.status, 200);
+
     // 9. Ledger integrity remains completely consistent (0 mismatches)
     const integrity = auditLedgerIntegrity({ autoRepair: false });
     assert.equal(integrity.mismatchCount, 0, 'Wallet ledger integrity must remain 0 mismatches');

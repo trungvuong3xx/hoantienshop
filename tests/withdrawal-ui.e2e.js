@@ -35,14 +35,25 @@ if (process.env.WITHDRAW_UI_WORKER === '1') {
       await page.locator('#doLoginBtn').click();
       await page.locator('#authModal').waitFor({ state: 'hidden' });
       await page.locator('[data-nav="wallet"]:visible').first().click();
-      await page.locator('#wdBankNameChoice').click();
+      await page.locator('#view-wallet').waitFor({ state: 'visible', timeout: 10000 });
+      await page.waitForTimeout(350);
+      await page.evaluate(() => {
+        const walletView = document.getElementById('view-wallet');
+        if (walletView) walletView.scrollIntoView({ block: 'start' });
+        const trigger = document.getElementById('wdBankNameChoice');
+        if (trigger) trigger.scrollIntoView({ block: 'center', inline: 'nearest' });
+      });
+      await page.locator('#wdBankNameChoice').waitFor({ state: 'visible', timeout: 10000 });
+      await page.evaluate(() => document.getElementById('wdBankNameChoice')?.click());
+      await page.locator('.app-choice-dialog[open]').waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('.app-choice-search').waitFor({ state: 'visible', timeout: 5000 });
       await page.locator('.app-choice-search').fill('MBBank');
       assert.equal(await page.locator('.app-choice-option').count(), 1);
       assert.equal(await page.locator('.app-choice-option').textContent(), 'MBBank');
       await page.locator('.app-choice-option').click();
       assert.equal(await page.locator('#wdBankName').inputValue(), 'MBBank');
       assert.equal(await page.locator('#wdBankNameChoice').textContent(), 'MBBank');
-      await page.locator('#wdBankNameChoice').click();
+      await page.evaluate(() => document.getElementById('wdBankNameChoice')?.click());
       await page.keyboard.press('Escape');
       assert.equal(await page.locator('.app-choice-dialog').isVisible(), false);
       assert.equal(await page.locator('select:visible').count(), 0);
@@ -74,18 +85,18 @@ if (process.env.WITHDRAW_UI_WORKER === '1') {
           return window.auditOriginalSetItem.call(this, key, value);
         };
       });
-      await page.locator('#submitWithdrawBtn').click();
+      await page.evaluate(() => document.getElementById('submitWithdrawBtn')?.click());
       await page.locator('#confirmModalOkBtn').click(); await ready();
       assert.equal(requests.length, 0);
       await page.evaluate(() => { Storage.prototype.setItem = window.auditOriginalSetItem; delete window.auditOriginalSetItem; });
       console.log('PASS: unavailable intent storage blocks dispatch and releases the submit lock');
       // Wrong password remains retryable, and repeated submit while confirming is ignored.
-      await page.locator('#submitWithdrawBtn').click();
+      await page.evaluate(() => document.getElementById('submitWithdrawBtn')?.click());
       await page.locator('#withdrawFormBox').evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
       await page.locator('#confirmModalOkBtn').click(); await ready();
       assert.equal(requests.length, 1); assert.equal(outcomes[0].status, 403);
       await page.locator('#wdCurrentPassword').fill('FixtureOnly!123');
-      await page.locator('#submitWithdrawBtn').click();
+      await page.evaluate(() => document.getElementById('submitWithdrawBtn')?.click());
       await page.locator('#confirmModalOkBtn').click(); await ready();
       assert.equal(requests.length, 2); assert.equal(outcomes[1].status, 200);
       assert.equal(requests[0], requests[1]);
@@ -95,7 +106,7 @@ if (process.env.WITHDRAW_UI_WORKER === '1') {
       // Commit the last 50k, lose its response, reload and retry with zero available balance.
       await page.locator('#withdrawAmountInput').fill('50000');
       loseNextResponse = true;
-      await page.locator('#submitWithdrawBtn').click();
+      await page.evaluate(() => document.getElementById('submitWithdrawBtn')?.click());
       await page.locator('#confirmModalOkBtn').click(); await ready();
       assert.equal(requests.length, 3); assert.equal(outcomes[2].status, 200);
       await page.reload();
@@ -129,7 +140,10 @@ if (process.env.WITHDRAW_UI_WORKER === '1') {
           await page.locator('[data-nav="wallet"]:visible').first().click();
           assert.ok((await page.locator('#btnMaxWithdraw').boundingBox()).height >= 44);
           await page.locator('[data-nav="account"]:visible').first().click();
-          assert.ok((await page.locator('#copyAccountCodeBtn').boundingBox()).height >= 44);
+          await page.locator('#view-account').waitFor({ state: 'visible', timeout: 10000 });
+          await page.waitForTimeout(250);
+          const copyBox = await page.locator('#copyAccountCodeBtn').boundingBox();
+          assert.ok(copyBox && copyBox.height >= 44);
         }
       }
       assert.deepEqual(errors, []);

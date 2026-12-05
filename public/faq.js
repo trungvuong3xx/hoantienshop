@@ -501,7 +501,7 @@
       pillsEl.innerHTML = FAQ_CATEGORIES.map((c) => {
         const cnt = c.id === 'all' ? totalMatched : (countByCat.get(c.id) || 0);
         const isActive = activeCat === c.id;
-        return `<button type="button" class="faq-cat-pill${isActive ? ' active' : ''}" data-faq-cat="${esc(c.id)}" aria-pressed="${isActive ? 'true' : 'false'}"><span>${esc(c.label)}</span><span class="faq-cat-cnt">${cnt}</span></button>`;
+        return `<button type="button" role="tab" class="faq-cat-pill${isActive ? ' active' : ''}" data-faq-cat="${esc(c.id)}" aria-selected="${isActive ? 'true' : 'false'}"><span>${esc(c.label)}</span><span class="faq-cat-cnt">${cnt}</span></button>`;
       }).join('');
     }
 

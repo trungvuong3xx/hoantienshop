@@ -19,26 +19,42 @@
   transform: translateY(18px);
 }
 
-/* Auto-hide when modals, sheets, dialogs, virtual keyboard, or Admin view are active */
+/* Auto-hide both Shiba layer & speech bubble when modals, sheets, dialogs, virtual keyboard, banners, or Admin view are active */
 html.kb-open .shiba-companion-layer,
+html.kb-open .shiba-bubble,
 body:has(#view-admin.active) .shiba-companion-layer,
+body:has(#view-admin.active) .shiba-bubble,
 body:has(.modal-backdrop:not(.hidden)) .shiba-companion-layer,
+body:has(.modal-backdrop:not(.hidden)) .shiba-bubble,
 body:has(dialog.app-choice-dialog[open]) .shiba-companion-layer,
+body:has(dialog.app-choice-dialog[open]) .shiba-bubble,
 body:has(.notif-dropdown:not(.hidden)) .shiba-companion-layer,
+body:has(.notif-dropdown:not(.hidden)) .shiba-bubble,
 body:has(.order-detail-overlay.is-open) .shiba-companion-layer,
-body:has(.referral-sheet-overlay.is-open) .shiba-companion-layer,
-body:has(.withdraw-sheet-overlay.is-open) .shiba-companion-layer,
+body:has(.order-detail-overlay.is-open) .shiba-bubble,
+body:has(.ref-sheet-overlay.is-open) .shiba-companion-layer,
+body:has(.ref-sheet-overlay.is-open) .shiba-bubble,
+body:has(.app-sheet-overlay.is-open) .shiba-companion-layer,
+body:has(.app-sheet-overlay.is-open) .shiba-bubble,
 body:has(#lbShareModal:not(.hidden)) .shiba-companion-layer,
+body:has(#lbShareModal:not(.hidden)) .shiba-bubble,
 body:has(#lbVipSheetOverlay.is-open) .shiba-companion-layer,
-body:has(#pwaInstallBanner:not(.hidden)) .shiba-companion-layer {
+body:has(#lbVipSheetOverlay.is-open) .shiba-bubble,
+body:has(#pwaInstallBanner:not(.hidden)) .shiba-companion-layer,
+body:has(#pwaInstallBanner:not(.hidden)) .shiba-bubble,
+body:has(#pwaUpdateBanner:not(.hidden)) .shiba-companion-layer,
+body:has(#pwaUpdateBanner:not(.hidden)) .shiba-bubble,
+body:has(#iosA2hsSheet:not(.hidden)) .shiba-companion-layer,
+body:has(#iosA2hsSheet:not(.hidden)) .shiba-bubble {
   opacity: 0 !important;
   pointer-events: none !important;
   transform: translateY(20px) !important;
 }
 
-/* On Mobile Leaderboard, hide Shiba so it never overlaps the Share button, Sticky Rank Bar or CTA */
+/* On Mobile Leaderboard, hide both Shiba layer AND speech bubble so it never overlaps Share button, Sticky Rank Bar or CTA */
 @media (max-width: 960px) {
-  body:has(#view-leaderboard.active) .shiba-companion-layer {
+  body:has(#view-leaderboard.active) .shiba-companion-layer,
+  body:has(#view-leaderboard.active) .shiba-bubble {
     opacity: 0 !important;
     pointer-events: none !important;
     transform: translateY(20px) !important;

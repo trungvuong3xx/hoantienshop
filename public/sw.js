@@ -1,9 +1,10 @@
 // Service Worker for LiLa PWA
-const CACHE_NAME = 'lila-pwa-v76';
+const CACHE_NAME = 'lila-pwa-v85';
 const OFFLINE_URL = '/offline.html';
-// Lean customer shell assets; admin assets are lazy-loaded and cached on demand.
-const SHELL_ASSETS = ["/","/styles.css?v=2.9.52","/selectPopup.css?v=5","/analytics.js?v=1.0.2","/faq.js?v=1.0.0","/loyaltyRewards.js?v=2.0.0","/sessionManager.js?v=1.0.0","/app.js?v=2.9.49","/selectPopup.js?v=4"];
-const LAZY_ADMIN_PATHS = ['/adminMobile.css', '/csvImport.js', '/tiktokReply.js', '/adminMobile.js', '/adminSettingsHub.js'];
+// Lean customer shell assets; admin & secondary assets are lazy-loaded and cached on demand.
+const SHELL_ASSETS = ["/","/styles.css?v=2.9.59","/selectPopup.css?v=6","/analytics.js?v=1.0.4","/loyaltyRewards.js?v=2.0.2","/sessionManager.js?v=1.0.3","/app.js?v=2.9.58","/selectPopup.js?v=5"];
+const OFFLINE_ASSETS = ['/offline.js', '/icon.svg'];
+const LAZY_ADMIN_PATHS = ['/adminMobile.css', '/csvImport.js', '/tiktokReply.js', '/adminMobile.js', '/adminSettingsHub.js', '/adminAnalytics.js', '/faq.js', '/leaderboardShare.js'];
 
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
@@ -49,6 +50,18 @@ async function navigationResponse(request) {
         if (response.status >= 500) {
           reason = 'server';
           throw new Error('Server unavailable');
+        }
+        // Opaque redirects (status 0) or null-body statuses (204/205/304) must be returned directly
+        // because constructing new Response(body, { status }) throws RangeError.
+        if (
+          response.type === 'opaqueredirect' ||
+          response.type === 'opaque' ||
+          response.status === 0 ||
+          response.status === 204 ||
+          response.status === 205 ||
+          response.status === 304
+        ) {
+          return response;
         }
         // Include body download in the deadline, not just response headers.
         const body = await response.arrayBuffer();
@@ -97,18 +110,25 @@ self.addEventListener('fetch', (event) => {
   // API, authentication and affiliate redirect routes always stay live (never cached).
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/go/')) return;
 
-  const shellKey =
-    url.pathname === '/' || url.pathname === '/index.html' ? '/' : url.pathname + url.search;
+  // Document navigations use Network-First with timeout + offline shell fallback.
+  // Never overwrite '/' in the active versioned cache via SWR so HTML and versioned JS/CSS stay coherent.
+  if (event.request.mode === 'navigate') {
+    event.respondWith(navigationResponse(event.request));
+    return;
+  }
 
-  // Stale-While-Revalidate for core shell & lazy-loaded admin assets
-  if (SHELL_ASSETS.includes(shellKey) || LAZY_ADMIN_PATHS.includes(url.pathname)) {
+  const assetKey = url.pathname + url.search;
+  const isVersionedShellAsset = assetKey !== '/' && SHELL_ASSETS.includes(assetKey);
+
+  // Stale-While-Revalidate for versioned core shell assets, offline helper assets & lazy-loaded admin assets
+  if (isVersionedShellAsset || OFFLINE_ASSETS.includes(url.pathname) || LAZY_ADMIN_PATHS.includes(url.pathname)) {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
-        const cached = await cache.match(shellKey);
+        const cached = await cache.match(assetKey);
         const networkUpdate = fetch(event.request)
           .then((res) => {
             if (res && res.status === 200) {
-              cache.put(shellKey, res.clone());
+              cache.put(assetKey, res.clone());
             }
             return res;
           })
@@ -120,16 +140,8 @@ self.addEventListener('fetch', (event) => {
         }
         const fresh = await networkUpdate;
         if (fresh) return fresh;
-        if (event.request.mode === 'navigate') return navigationResponse(event.request);
         return Response.error();
       })
     );
-    return;
-  }
-
-  if (event.request.mode === 'navigate') {
-    event.respondWith(navigationResponse(event.request));
-  } else if (['/offline.js', '/icon.svg'].includes(url.pathname)) {
-    event.respondWith(caches.match(event.request).then((cached) => cached || fetch(event.request)));
   }
 });

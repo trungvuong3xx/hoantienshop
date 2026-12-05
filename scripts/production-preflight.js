@@ -11,7 +11,11 @@ async function run() {
   const checks = inspectProductionConfig(env);
   if (args.includes('--live') && !checks.some(c => ['FAIL', 'NOT_TESTED'].includes(c.status))) {
     const { Pool } = require('pg');
-    const pool = new Pool({ connectionString: env.DATABASE_URL, connectionTimeoutMillis: 5000, query_timeout: 5000, max: 1 });
+    const connStr = (env.DATABASE_URL || env.POSTGRES_URL || '').trim();
+    const ssl = env.PG_SSL_CA
+      ? { ca: String(env.PG_SSL_CA).replace(/\\n/g, '\n'), rejectUnauthorized: true }
+      : undefined;
+    const pool = new Pool({ connectionString: connStr, ...(ssl ? { ssl } : {}), connectionTimeoutMillis: 5000, query_timeout: 5000, max: 1 });
     try { await pool.query('SELECT 1'); checks.push({ name: 'databaseConnectivity', status: 'PASS' }); }
     catch { checks.push({ name: 'databaseConnectivity', status: 'FAIL', message: 'Database connection failed; inspect provider logs without exposing credentials.' }); }
     finally { await pool.end(); }

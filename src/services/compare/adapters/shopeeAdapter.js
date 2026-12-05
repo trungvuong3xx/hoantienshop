@@ -51,6 +51,14 @@ function normalizeShopeeRawProduct(raw) {
     (shopId ? `https://shopee.vn/product/${shopId}/${itemId}` : `https://shopee.vn/item-i.0.${itemId}`);
 
   const rawRating = parseNumeric(raw.rating);
+  const stockRaw = raw.stock ?? raw.stockQuantity;
+  const hasStockNumber = stockRaw !== undefined && stockRaw !== null && stockRaw !== '';
+  const explicitOut =
+    raw.hasInventory === false || raw.inStock === false || raw.isSoldOut === true || raw.soldOut === true ||
+    (hasStockNumber && parseNumeric(stockRaw) <= 0);
+  const explicitIn = raw.hasInventory === true || raw.inStock === true || (hasStockNumber && parseNumeric(stockRaw) > 0);
+  // Shopee/AddLiveTag payloads usually carry no stock field: report that honestly instead of asserting availability.
+  const stockStatus = explicitOut ? 'out_of_stock' : explicitIn ? 'in_stock' : 'unknown';
   return {
     id: itemId,
     shopId,
@@ -64,9 +72,10 @@ function normalizeShopeeRawProduct(raw) {
     originalPrice: priceMax || price,
     grossCommission: Number.isFinite(grossCommission) && grossCommission > 0 ? grossCommission : 0,
     commissionRate: Number.isFinite(commissionRate) && commissionRate > 0 ? commissionRate : 0,
-    hasInventory: true,
-    sales: parseNumeric(raw.sales),
+    hasInventory: stockStatus !== 'out_of_stock',
+    stockStatus,
     rating: rawRating > 0 && rawRating <= 5 ? Number(rawRating.toFixed(1)) : 0,
+    sales: parseNumeric(raw.sales),
     sold7d: parseNumeric(raw.sold7d),
     sold30d: parseNumeric(raw.sold30d),
     growth: parseNumeric(raw.growth),
@@ -99,7 +108,7 @@ async function fetchShopeeCandidates(query, adapterOptions = {}) {
 
   const openApiCaller =
     searchFn ||
-    ((kw, lim) => searchShopeeProductOffersByKeyword(kw, appId, appSecret, lim));
+    ((kw, lim) => searchShopeeProductOffersByKeyword(kw, appId, appSecret, lim, { timeoutMs }));
   const addlivetagCaller =
     addlivetagSearchFn ||
     ((kw, lim) => searchAddlivetagShopeeMarket(kw, addlivetagApiKey, lim, { timeoutMs }));
@@ -107,9 +116,11 @@ async function fetchShopeeCandidates(query, adapterOptions = {}) {
   let rawProducts = [];
   let lastErr = null;
   let providerUsed = '';
+  let attemptedProvider = false;
 
   // 1. Try Shopee Open API first
   if (hasOpenApi && (!useBreaker || circuitBreaker.canExecute(OPENAPI_PROVIDER))) {
+    attemptedProvider = true;
     try {
       const res = await openApiCaller(query, limit);
       if (useBreaker) circuitBreaker.recordSuccess(OPENAPI_PROVIDER);
@@ -131,6 +142,7 @@ async function fetchShopeeCandidates(query, adapterOptions = {}) {
 
   // 2. Fallback to AddLiveTag Market Search
   if (rawProducts.length === 0 && hasAddlivetag && (!useBreaker || circuitBreaker.canExecute(ADDLIVETAG_PROVIDER))) {
+    attemptedProvider = true;
     try {
       const res = await addlivetagCaller(query, limit);
       if (useBreaker) circuitBreaker.recordSuccess(ADDLIVETAG_PROVIDER);
@@ -155,6 +167,12 @@ async function fetchShopeeCandidates(query, adapterOptions = {}) {
 
   if (rawProducts.length === 0 && lastErr) {
     throw lastErr;
+  }
+
+  if (rawProducts.length === 0 && (hasOpenApi || hasAddlivetag) && !attemptedProvider) {
+    const circuitErr = new Error('Hệ thống tìm kiếm Shopee đang tạm quá tải, vui lòng thử lại sau ít phút.');
+    circuitErr.code = 'CIRCUIT_OPEN';
+    throw circuitErr;
   }
 
   const candidates = [];

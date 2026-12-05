@@ -88,16 +88,34 @@ async function run() {
     assert.equal(newClicksA[0].userId, 'usr_e2e_session_1', 'Case A click must belong to logged-in user');
     assert.equal(newClicksA[0].userCode, 'REF-E2ESESS');
 
-    // CASE C (Concurrent refresh across Tab 1 & Tab 2): drop hts_auth again and trigger parallel converts/refreshes
+    // CASE C (Concurrent refresh across Tab 1 & Tab 2): drop hts_auth again and trigger parallel refreshes
+    // Must succeed for both tabs AND reuse the first tab's refresh (<= 1 network call to /api/auth/refresh)
     const cookiesAfterA = await context.cookies();
     await context.clearCookies();
     await context.addCookies(cookiesAfterA.filter((c) => c.name !== 'hts_auth'));
+
+    let caseCRefreshCalls = 0;
+    const countRefresh = (req) => {
+      if (req.url().includes('/api/auth/refresh') && req.method() === 'POST') {
+        caseCRefreshCalls += 1;
+      }
+    };
+    page1.on('request', countRefresh);
+    page2.on('request', countRefresh);
+
+    // Ensure lastRefreshOkAt is older than 2s before starting Case C so Tab 1 actually performs 1 network refresh
+    await page1.evaluate(() => {
+      window.localStorage.setItem('hts_last_refresh_ok_at', String(Date.now() - 10000));
+    });
 
     const [ok1, ok2] = await Promise.all([
       page1.evaluate(() => window.LilaSession.refresh({ reason: 'e2e_concurrent' })),
       page2.evaluate(() => window.LilaSession.refresh({ reason: 'e2e_concurrent' }))
     ]);
+    page1.off('request', countRefresh);
+    page2.off('request', countRefresh);
     assert.ok(ok1 && ok2, 'Case C concurrent multi-tab refresh must succeed for both tabs without false logout');
+    assert.equal(caseCRefreshCalls, 1, `Case C must reuse peer tab refresh (expected 1 network call, got ${caseCRefreshCalls})`);
 
     // CASE C2: Multi-tab logout sync — clicking logout on Tab 1 must log out Tab 1 AND sync Tab 2 to guest UI
     await page1.locator('#logoutBtn').click();

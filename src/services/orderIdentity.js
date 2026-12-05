@@ -4,6 +4,7 @@ const orderId = order => 'ord2:' + Buffer.from(orderKey(order)).toString('base64
 const sameOrder = (order, sn, platform) => orderKey(order) === orderKey({ orderSn: sn, platform });
 
 function legacyOrderSn(ref = '') {
+  if (typeof ref !== 'string' || !ref) return null;
   for (const prefix of ['order_credit_', 'order_revoke_', 'order_recredit_', 'order_cancellation_', 'clawback_']) {
     if (ref.startsWith(prefix)) return ref.slice(prefix.length);
   }

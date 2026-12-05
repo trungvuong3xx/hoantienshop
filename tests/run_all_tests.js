@@ -50,7 +50,17 @@ const TEST_SUITES = [
   'test_shiba_companion.js',
   'test_avatar_upload.js',
   'test_session_attribution_guard.js',
-  'test_admin_order_assign.js'
+  'test_admin_order_assign.js',
+  'test_analytics_p0.js',
+  'test_loyalty_reward_engine.js',
+  'test_tiktok_compare.js',
+  'compare/test_affiliate_attribution.js',
+  'compare/test_compare_p0_p2.js',
+  'compare/test_home_deals.js',
+  'test_audit_fixes_2026_11_30.js',
+  'test_p0_audit_remediation_2026_12_04.js',
+  'test_p1_audit_remediation_2026_12_05.js',
+  'test_p2_audit_remediation_2026_12_05.js'
 ];
 
 async function runAllTests() {

@@ -1,15 +1,28 @@
 /* global document, window */
+process.env.NODE_ENV = 'test';
+process.env.TEST_DATABASE_URL = '';
+
 const assert = require('assert');
 const { chromium } = require('playwright');
 
-const BASE_URL = process.env.TEST_BASE_URL || 'http://localhost:3456';
-
 async function run() {
-  const browser = await chromium.launch();
+  let server = null;
+  let BASE_URL = process.env.TEST_BASE_URL || '';
+  if (!BASE_URL) {
+    const app = require('../server');
+    server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve) => server.once('listening', resolve));
+    BASE_URL = `http://127.0.0.1:${server.address().port}`;
+  }
+
+  const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 360, height: 780 } });
   page.setDefaultTimeout(5000);
 
   try {
+    await page.route('**/*', (route) =>
+      new URL(route.request().url()).origin === BASE_URL ? route.continue() : route.abort()
+    );
     await page.goto(`${BASE_URL}/#guide`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => document.querySelectorAll('#faqAccordionList .faq-hc-item').length >= 20);
 
@@ -66,6 +79,9 @@ async function run() {
     console.log('PLAYWRIGHT FAQ HELP CENTER E2E (360px Mobile): ALL PASSED!');
   } finally {
     await browser.close();
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
   }
 }
 

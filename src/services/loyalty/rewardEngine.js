@@ -27,6 +27,22 @@ const VALID_FRAMES = ['gold', 'silver', 'bronze', 'top10'];
 const VALID_PERKS = ['fast_withdraw', 'lb_highlight'];
 const VALID_CAMPAIGNS = ['none', 'double_11', 'double_12', 'tet', 'custom'];
 
+function maskPublicWinnerName(rawName, isAnonymous = false) {
+  if (isAnonymous) return 'Người dùng ẩn danh';
+  const s = String(rawName || '').trim();
+  if (!s) return 'Thành viên LiLa';
+  const compact = s.replace(/[\s.-]/g, '');
+  if (/^\+?\d{9,12}$/.test(compact)) {
+    return `${compact.slice(0, 3)}****${compact.slice(-3)}`;
+  }
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) {
+    const [local, domain] = s.split('@');
+    const visible = local.slice(0, Math.min(2, local.length));
+    return `${visible}***@${domain}`;
+  }
+  return s;
+}
+
 // Memory fallbacks (unit tests / non-PG environments)
 const memSnapshots = new Map(); // key: `${seasonKey}:${boardType}`
 const memRewardLedger = new Map(); // key: rewardId
@@ -880,7 +896,7 @@ async function previewSeasonSettlement({ db, boardType, rankedList, seasonWindow
 
     const otherCash = otherBoardCash.get(entry.userId) || 0;
     const resolvedRewards = tier.rewards.map((rw) => {
-      if (rw.type === 'wallet_bonus' && cfgV2.limitOneCashPerSeason && otherCash >= rw.value) {
+      if (rw.type === 'wallet_bonus' && cfgV2.limitOneCashPerSeason && otherCash > 0) {
         return { ...rw, skippedCrossBoard: true, skipReason: `Đã nhận thưởng tiền ${otherCash.toLocaleString('vi-VN')}đ ở bảng kia` };
       }
       return { ...rw, skippedCrossBoard: false };
@@ -895,11 +911,17 @@ async function previewSeasonSettlement({ db, boardType, rankedList, seasonWindow
     }
 
     const risk = assessCandidateRisk(db, userObj, entry);
+    const isAnonymous = Boolean(userObj?.leaderboardAnonymous || entry.isAnonymous);
+    const hideAmount = Boolean(userObj?.leaderboardHideAmount || entry.hideAmount);
+    const safeDisplayName = maskPublicWinnerName(entry.displayName || userObj?.name, isAnonymous);
     candidates.push({
       rank,
       userId: entry.userId,
       code: userObj?.code || entry.code,
       name: userObj?.name || entry.displayName,
+      displayName: safeDisplayName,
+      isAnonymous,
+      hideAmount,
       totalSpend: entry.totalSpend || 0,
       totalCashback: entry.totalCashback || 0,
       approvedOrderCount: entry.approvedOrderCount || 0,
@@ -996,213 +1018,381 @@ async function settleSeasonRewards({
   const pool = getPgPool();
   if (pool) await ensureLoyaltySchema(pool);
 
-  const nowIso = new Date().toISOString();
-  const snapshotId = `snap_${crypto.randomBytes(6).toString('hex')}`;
-  const grantedRows = [];
+  // Serialize cross-board settlement for the same seasonKey in memory so concurrent spend+cashback
+  // settles cannot both observe otherCash = 0 (CRIT-07).
+  const seasonLockKey = String(preview.seasonKey || '');
+  const prevSeasonChain = settlingSeasonLocks.get(seasonLockKey) || Promise.resolve();
+  let releaseSeasonLock;
+  const currentSeasonLock = new Promise((resolve) => { releaseSeasonLock = resolve; });
+  settlingSeasonLocks.set(seasonLockKey, prevSeasonChain.then(() => currentSeasonLock));
+  await prevSeasonChain;
 
-  for (const w of winners) {
-    const userObj = (db.users || []).find((u) => u.id === w.userId && !u.isDeleted && !u.accountLocked);
-    if (!userObj) continue;
+  try {
+    // Recompute preview inside season lock so cross-board cash winners are strictly fresh
+    const lockedPreview = await previewSeasonSettlement({ db, boardType, rankedList, seasonWindow, seasonKeyOverride });
+    if (!lockedPreview.enabled) {
+      const err = new Error(`Bảng ${lockedPreview.boardLabel} chưa bật chế độ trao thưởng.`);
+      err.status = 400;
+      throw err;
+    }
+    if (lockedPreview.alreadySettled) {
+      const err = new Error(`Mùa giải ${lockedPreview.seasonKey} (${lockedPreview.boardLabel}) đã được chốt thưởng trước đó.`);
+      err.status = 409;
+      throw err;
+    }
+    const lockedWinners = lockedPreview.candidates.filter((c) => c.eligible && !excludedSet.has(String(c.userId)));
+    if (lockedWinners.length === 0) {
+      const err = new Error('Không có thành viên nào đủ điều kiện nhận thưởng sau khi lọc.');
+      err.status = 400;
+      throw err;
+    }
 
-    const curCosmetics = getActiveUserCosmetics(userObj);
-    const activeLabels = [];
+    let lockedTotalCash = 0;
+    let lockedTotalBoostCap = 0;
+    for (const w of lockedWinners) {
+      for (const rw of w.rewards) {
+        if (rw.skippedCrossBoard) continue;
+        if (rw.type === 'wallet_bonus') lockedTotalCash += rw.value;
+        if (rw.type === 'cashback_boost') lockedTotalBoostCap += rw.maxCapVnd;
+      }
+    }
+    const lockedTotalWorstCase = lockedTotalCash + lockedTotalBoostCap;
+    if ((lockedPreview.budgetLimit > 0 && lockedTotalWorstCase > lockedPreview.budgetLimit) || (lockedPreview.budgetLimit === 0 && lockedTotalWorstCase > 0)) {
+      const err = new Error(
+        `Tổng chi phí tối đa (${lockedTotalWorstCase.toLocaleString('vi-VN')}đ) vượt ngân sách trần (${lockedPreview.budgetLimit.toLocaleString('vi-VN')}đ).`
+      );
+      err.status = 400;
+      throw err;
+    }
 
-    for (let rIdx = 0; rIdx < w.rewards.length; rIdx++) {
-      const rw = w.rewards[rIdx];
-      if (rw.skippedCrossBoard) continue;
+    // Atomically claim (season, board) BEFORE any payout so concurrent settle calls cannot both pay.
+    const claim = await claimSeasonSettlement(pool, {
+      seasonKey: lockedPreview.seasonKey,
+      boardType: lockedPreview.boardType,
+      seasonName: lockedPreview.periodLabel,
+      periodMode: seasonWindow?.activePeriod || 'monthly',
+      settledBy: adminUser?.name || 'Admin'
+    });
 
-      const rewardId = `lbr_${crypto.randomBytes(6).toString('hex')}`;
-      const expiresAt = rw.days > 0 ? new Date(Date.now() + rw.days * 24 * 60 * 60 * 1000).toISOString() : null;
-      let walletLedgerRef = null;
+    const nowIso = new Date().toISOString();
+    const snapshotId = claim.id;
+    const grantedRows = [];
+    const cosmeticUpdates = new Map(); // userId -> { next, prev }
+    const pendingNotifications = [];
+    let snapshotObj = null;
+    const prevMemSnap = memSnapshots.get(`${lockedPreview.seasonKey}:${lockedPreview.boardType}`);
 
-      if (rw.type === 'wallet_bonus' && rw.value > 0) {
-        walletLedgerRef = `lb_reward:${preview.seasonKey}:${preview.boardType}:${userObj.id}:${rIdx}`;
-        await withUserLock(userObj.id, async () => {
-          appendLedgerEntry(
-            userObj.id,
-            'leaderboard_reward',
-            rw.value,
-            walletLedgerRef,
-            `Thưởng Top #${w.rank} ${preview.boardLabel} (${preview.seasonKey}): +${rw.value.toLocaleString('vi-VN')}đ`
-          );
-          recalculateUserWallet(userObj.id, { persist: false });
+    // Rollback checkpoints for in-memory state if saveDb() fails (CRIT-08)
+    const prevLedgerLen = Array.isArray(db.ledger) ? db.ledger.length : 0;
+    const prevAuditLen = Array.isArray(db.auditLogs) ? db.auditLogs.length : 0;
+    const userBackups = new Map();
+
+    try {
+    for (const w of lockedWinners) {
+      const userObj = (db.users || []).find((u) => u.id === w.userId && !u.isDeleted && !u.accountLocked);
+      if (!userObj) continue;
+      if (!userBackups.has(userObj.id)) {
+        userBackups.set(userObj.id, {
+          userObj,
+          snapshot: structuredClone(userObj)
         });
-      } else if (rw.type === 'cashback_boost') {
-        curCosmetics.activeBoost = {
-          rewardId,
-          seasonKey: preview.seasonKey,
-          boardType: preview.boardType,
-          percent: rw.value,
-          maxCapVnd: rw.maxCapVnd,
+      }
+
+      const prevCosmetics = userObj.activeCosmetics ? structuredClone(userObj.activeCosmetics) : null;
+      const curCosmetics = getActiveUserCosmetics(userObj);
+      const activeLabels = [];
+
+      for (let rIdx = 0; rIdx < w.rewards.length; rIdx++) {
+        const rw = w.rewards[rIdx];
+        if (rw.skippedCrossBoard) continue;
+
+        const rewardId = `lbr_${crypto.randomBytes(6).toString('hex')}`;
+        const expiresAt = rw.days > 0 ? new Date(Date.now() + rw.days * 24 * 60 * 60 * 1000).toISOString() : null;
+        let walletLedgerRef = null;
+
+        if (rw.type === 'wallet_bonus' && rw.value > 0) {
+          walletLedgerRef = `lb_reward:${lockedPreview.seasonKey}:${lockedPreview.boardType}:${userObj.id}:${rIdx}`;
+          await withUserLock(userObj.id, async () => {
+            appendLedgerEntry(
+              userObj.id,
+              'leaderboard_reward',
+              rw.value,
+              walletLedgerRef,
+              `Thưởng Top #${w.rank} ${lockedPreview.boardLabel} (${lockedPreview.seasonKey}): +${rw.value.toLocaleString('vi-VN')}đ`
+            );
+            recalculateUserWallet(userObj.id, { persist: false });
+          });
+        } else if (rw.type === 'cashback_boost') {
+          curCosmetics.activeBoost = {
+            rewardId,
+            seasonKey: lockedPreview.seasonKey,
+            boardType: lockedPreview.boardType,
+            percent: rw.value,
+            maxCapVnd: rw.maxCapVnd,
+            usedAmountVnd: 0,
+            expiresAt,
+            label: rw.label
+          };
+        } else if (rw.type === 'avatar_frame') {
+          curCosmetics.frame = { rewardId, code: rw.code, label: rw.label, expiresAt, seasonKey: lockedPreview.seasonKey };
+        } else if (rw.type === 'badge') {
+          curCosmetics.badge = { rewardId, code: rw.code, label: rw.label, expiresAt, seasonKey: lockedPreview.seasonKey };
+        } else if (rw.type === 'perk') {
+          curCosmetics.perks = (curCosmetics.perks || []).filter((p) => p.code !== rw.code);
+          curCosmetics.perks.push({ rewardId, code: rw.code, label: rw.label, expiresAt, seasonKey: lockedPreview.seasonKey });
+        }
+
+        activeLabels.push(rw.label);
+        const row = {
+          id: rewardId,
+          seasonKey: lockedPreview.seasonKey,
+          boardType: lockedPreview.boardType,
+          userId: userObj.id,
+          userCode: userObj.code,
+          userName: userObj.name,
+          rank: w.rank,
+          rewardType: rw.type,
+          rewardValue: rw.value || 0,
+          rewardCode: rw.code || '',
+          rewardLabel: rw.label,
+          maxCapVnd: rw.maxCapVnd || 0,
           usedAmountVnd: 0,
           expiresAt,
-          label: rw.label
+          status: 'granted',
+          walletLedgerRef,
+          revokeReason: null,
+          createdAt: nowIso,
+          updatedAt: nowIso
         };
-      } else if (rw.type === 'avatar_frame') {
-        curCosmetics.frame = { rewardId, code: rw.code, label: rw.label, expiresAt, seasonKey: preview.seasonKey };
-      } else if (rw.type === 'badge') {
-        curCosmetics.badge = { rewardId, code: rw.code, label: rw.label, expiresAt, seasonKey: preview.seasonKey };
-      } else if (rw.type === 'perk') {
-        curCosmetics.perks = (curCosmetics.perks || []).filter((p) => p.code !== rw.code);
-        curCosmetics.perks.push({ rewardId, code: rw.code, label: rw.label, expiresAt, seasonKey: preview.seasonKey });
+        grantedRows.push(row);
       }
 
-      activeLabels.push(rw.label);
-      const row = {
-        id: rewardId,
-        seasonKey: preview.seasonKey,
-        boardType: preview.boardType,
-        userId: userObj.id,
-        userCode: userObj.code,
-        userName: userObj.name,
-        rank: w.rank,
-        rewardType: rw.type,
-        rewardValue: rw.value || 0,
-        rewardCode: rw.code || '',
-        rewardLabel: rw.label,
-        maxCapVnd: rw.maxCapVnd || 0,
-        usedAmountVnd: 0,
-        expiresAt,
-        status: 'granted',
-        walletLedgerRef,
-        revokeReason: null,
-        createdAt: nowIso,
-        updatedAt: nowIso
-      };
-      grantedRows.push(row);
-
-      if (pool) {
-        await pool.query(
-          `INSERT INTO leaderboard_reward_ledger (
-            id, season_key, board_type, user_id, user_code, user_name, rank,
-            reward_type, reward_value, reward_code, reward_label,
-            max_cap_vnd, used_amount_vnd, expires_at, status, wallet_ledger_ref
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
-          [
-            row.id, row.seasonKey, row.boardType, row.userId, row.userCode, row.userName, row.rank,
-            row.rewardType, row.rewardValue, row.rewardCode, row.rewardLabel,
-            row.maxCapVnd, 0, row.expiresAt, row.status, row.walletLedgerRef
-          ]
-        );
-      } else {
-        memRewardLedger.set(row.id, row);
+      // Apply Stage 2 & 3 zero-cost special awards & streaks for this winner
+      const userSpecials = (lockedPreview.specialAwards || []).filter((sa) => String(sa.userId) === String(userObj.id));
+      for (const sa of userSpecials) {
+        const expires30d = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+        if (sa.type === 'season_streak') {
+          curCosmetics.streak = {
+            count: sa.streakCount,
+            boardType: lockedPreview.boardType,
+            label: sa.label,
+            seasonKey: lockedPreview.seasonKey,
+            expiresAt: expires30d
+          };
+        } else {
+          curCosmetics.specialBadges = (curCosmetics.specialBadges || []).filter((b) => b.code !== sa.badgeCode);
+          curCosmetics.specialBadges.push({
+            code: sa.badgeCode,
+            label: sa.label,
+            seasonKey: lockedPreview.seasonKey,
+            expiresAt: expires30d
+          });
+        }
+        activeLabels.push(sa.label);
       }
-    }
 
-    // Apply Stage 2 & 3 zero-cost special awards & streaks for this winner
-    const userSpecials = (preview.specialAwards || []).filter((sa) => String(sa.userId) === String(userObj.id));
-    for (const sa of userSpecials) {
-      const expires30d = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-      if (sa.type === 'season_streak') {
-        curCosmetics.streak = {
-          count: sa.streakCount,
-          boardType: preview.boardType,
-          label: sa.label,
-          seasonKey: preview.seasonKey,
-          expiresAt: expires30d
-        };
-      } else {
-        curCosmetics.specialBadges = (curCosmetics.specialBadges || []).filter((b) => b.code !== sa.badgeCode);
-        curCosmetics.specialBadges.push({
-          code: sa.badgeCode,
-          label: sa.label,
-          seasonKey: preview.seasonKey,
-          expiresAt: expires30d
+      userObj.activeCosmetics = curCosmetics;
+      cosmeticUpdates.set(userObj.id, { next: curCosmetics, prev: prevCosmetics });
+
+      if (activeLabels.length > 0 && typeof createNotification === 'function') {
+        pendingNotifications.push({
+          userId: userObj.id,
+          type: 'lb_reward_won',
+          title: `Chúc mừng Top #${w.rank} ${lockedPreview.boardLabel}!`,
+          message: `Kỳ ${lockedPreview.periodLabel}: Bạn nhận được ${activeLabels.join(' + ')}.`,
+          dedupeKey: `lb_reward_v2:${lockedPreview.seasonKey}:${lockedPreview.boardType}:${userObj.id}`,
+          metadata: { targetView: 'leaderboard', lbTab: lockedPreview.boardType, rank: w.rank, rewards: activeLabels }
         });
       }
-      activeLabels.push(sa.label);
     }
 
-    userObj.activeCosmetics = curCosmetics;
+    snapshotObj = {
+      id: snapshotId,
+      seasonKey: lockedPreview.seasonKey,
+      boardType: lockedPreview.boardType,
+      seasonName: lockedPreview.periodLabel,
+      periodMode: seasonWindow?.activePeriod || 'monthly',
+      status: 'settled',
+      totalCashVnd: lockedTotalCash,
+      totalBoostCapVnd: lockedTotalBoostCap,
+      winnersCount: lockedWinners.length,
+      configSnapshot: getNormalizedLeaderboardConfigV2(db.settings).boards[lockedPreview.boardType],
+      rankings: lockedWinners.map((w) => ({
+        rank: w.rank,
+        userId: w.userId,
+        code: w.code,
+        displayName: w.displayName || maskPublicWinnerName(w.name, w.isAnonymous),
+        isAnonymous: Boolean(w.isAnonymous),
+        hideAmount: Boolean(w.hideAmount),
+        totalSpend: w.totalSpend,
+        totalCashback: w.totalCashback
+      })),
+      settledBy: adminUser?.name || 'Admin',
+      settledAt: nowIso
+    };
+
+    recordAuditLog(db, {
+      adminId: adminUser?.id || 'admin',
+      adminName: adminUser?.name || 'Quản Trị Viên',
+      action: 'settle_leaderboard_season_v2',
+      targetId: `${lockedPreview.seasonKey}:${lockedPreview.boardType}`,
+      details: {
+        seasonKey: lockedPreview.seasonKey,
+        boardType: lockedPreview.boardType,
+        totalCashVnd: lockedTotalCash,
+        totalBoostCapVnd: lockedTotalBoostCap,
+        winnersCount: lockedWinners.length,
+        grantedCount: grantedRows.length
+      }
+    });
+
     if (pool) {
-      await pool.query('UPDATE users SET active_cosmetics = $1::jsonb WHERE id = $2', [
-        JSON.stringify(curCosmetics),
-        userObj.id
-      ]);
+      // Commit wallet ledger, users, auditLogs, hoantienshop_state.version, AND loyalty tables
+      // atomically inside ONE single PostgreSQL transaction (CRIT-08)!
+      await saveDb(db, {
+        onBeforeCommit: async (client) => {
+          await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`loy_settle:${snapshotObj.seasonKey}`]);
+          await commitSettlementOnClient(client, { claim, snapshotObj, grantedRows, cosmeticUpdates });
+        }
+      });
+    } else {
+      await saveDb(db);
+      for (const row of grantedRows) memRewardLedger.set(row.id, row);
+      memSnapshots.set(`${snapshotObj.seasonKey}:${snapshotObj.boardType}`, snapshotObj);
+    }
+    } catch (err) {
+      await releaseSeasonClaim(pool, claim);
+      // Roll back in-memory ledger, audit logs, users, and memory loyalty caches cleanly
+      if (Array.isArray(db.ledger) && db.ledger.length > prevLedgerLen) {
+        db.ledger.length = prevLedgerLen;
+      }
+      if (Array.isArray(db.auditLogs) && db.auditLogs.length > prevAuditLen) {
+        db.auditLogs.splice(0, db.auditLogs.length - prevAuditLen);
+      }
+      for (const { userObj, snapshot } of userBackups.values()) {
+        Object.assign(userObj, snapshot);
+      }
+      for (const row of grantedRows) memRewardLedger.delete(row.id);
+      if (prevMemSnap) memSnapshots.set(`${lockedPreview.seasonKey}:${lockedPreview.boardType}`, prevMemSnap);
+      else memSnapshots.delete(`${lockedPreview.seasonKey}:${lockedPreview.boardType}`);
+      throw err;
+    } finally {
+      settlingKeys.delete(claim.key);
     }
 
-    if (activeLabels.length > 0 && typeof createNotification === 'function') {
-      void createNotification({
-        userId: userObj.id,
-        type: 'lb_reward_won',
-        title: `Chúc mừng Top #${w.rank} ${preview.boardLabel}!`,
-        message: `Kỳ ${preview.periodLabel}: Bạn nhận được ${activeLabels.join(' + ')}.`,
-        dedupeKey: `lb_reward_v2:${preview.seasonKey}:${preview.boardType}:${userObj.id}`,
-        metadata: { targetView: 'leaderboard', lbTab: preview.boardType, rank: w.rank, rewards: activeLabels }
-      }).catch(() => {});
+    for (const note of pendingNotifications) {
+      void createNotification(note).catch(() => {});
+    }
+    return { snapshot: snapshotObj, grantedRows };
+  } finally {
+    releaseSeasonLock();
+    if (settlingSeasonLocks.get(seasonLockKey) === currentSeasonLock) {
+      settlingSeasonLocks.delete(seasonLockKey);
     }
   }
+}
 
-  const snapshotObj = {
-    id: snapshotId,
-    seasonKey: preview.seasonKey,
-    boardType: preview.boardType,
-    seasonName: preview.periodLabel,
-    periodMode: seasonWindow?.activePeriod || 'monthly',
-    status: 'settled',
-    totalCashVnd: totalCash,
-    totalBoostCapVnd: totalBoostCap,
-    winnersCount: winners.length,
-    configSnapshot: getNormalizedLeaderboardConfigV2(db.settings).boards[preview.boardType],
-    rankings: winners.map((w) => ({
-      rank: w.rank,
-      userId: w.userId,
-      code: w.code,
-      name: w.name,
-      totalSpend: w.totalSpend,
-      totalCashback: w.totalCashback
-    })),
-    settledBy: adminUser?.name || 'Admin',
-    settledAt: nowIso
+/**
+ * In-process guard for memory mode and a cheap fast-fail; the authoritative claim for PostgreSQL
+ * is the unique (season_key, board_type) row that is switched to status `settling`.
+ */
+const settlingKeys = new Set();
+const settlingSeasonLocks = new Map();
+
+async function claimSeasonSettlement(pool, { seasonKey, boardType, seasonName, periodMode, settledBy }) {
+  const key = `${seasonKey}:${boardType}`;
+  const conflict = () => {
+    const err = new Error(`Mùa giải ${seasonKey} (${boardType}) đang được chốt hoặc đã được chốt thưởng trước đó.`);
+    err.status = 409;
+    return err;
   };
+  if (settlingKeys.has(key)) throw conflict();
+  settlingKeys.add(key);
+  try {
+    if (!pool) {
+      const existing = memSnapshots.get(key);
+      if (existing && existing.status === 'settled') throw conflict();
+      return { id: `snap_${crypto.randomBytes(6).toString('hex')}`, key };
+    }
+    const id = `snap_${crypto.randomBytes(6).toString('hex')}`;
+    const inserted = await pool.query(
+      `INSERT INTO leaderboard_season_snapshots (id, season_key, board_type, season_name, period_mode, status, settled_by, settled_at)
+       VALUES ($1,$2,$3,$4,$5,'settling',$6,NOW())
+       ON CONFLICT (season_key, board_type) DO NOTHING
+       RETURNING id`,
+      [id, seasonKey, boardType, seasonName, periodMode, settledBy]
+    );
+    if (inserted.rows[0]) return { id, key, kind: 'new' };
+    const reclaimed = await pool.query(
+      `UPDATE leaderboard_season_snapshots
+       SET status = 'settling', settled_by = $3, settled_at = NOW()
+       WHERE season_key = $1 AND board_type = $2
+         AND (status = 'pending_review' OR (status = 'settling' AND settled_at < NOW() - INTERVAL '10 minutes'))
+       RETURNING id`,
+      [seasonKey, boardType, settledBy]
+    );
+    if (!reclaimed.rows[0]) throw conflict();
+    return { id: reclaimed.rows[0].id, key, kind: 'pending_review' };
+  } catch (err) {
+    settlingKeys.delete(key);
+    throw err;
+  }
+}
 
-  if (pool) {
-    await pool.query(
-      `INSERT INTO leaderboard_season_snapshots (
-        id, season_key, board_type, season_name, period_mode, status,
-        total_cash_vnd, total_boost_cap_vnd, winners_count,
-        config_snapshot_json, rankings_json, settled_by, settled_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,NOW())
-      ON CONFLICT (season_key, board_type) DO UPDATE SET
-        season_name = EXCLUDED.season_name,
-        period_mode = EXCLUDED.period_mode,
-        status = 'settled',
-        total_cash_vnd = EXCLUDED.total_cash_vnd,
-        total_boost_cap_vnd = EXCLUDED.total_boost_cap_vnd,
-        winners_count = EXCLUDED.winners_count,
-        config_snapshot_json = EXCLUDED.config_snapshot_json,
-        rankings_json = EXCLUDED.rankings_json,
-        settled_by = EXCLUDED.settled_by,
-        settled_at = NOW()`,
+async function releaseSeasonClaim(pool, claim) {
+  if (!pool || !claim) return;
+  try {
+    if (claim.kind === 'new') {
+      await pool.query("DELETE FROM leaderboard_season_snapshots WHERE id = $1 AND status = 'settling'", [claim.id]);
+    } else {
+      await pool.query("UPDATE leaderboard_season_snapshots SET status = 'pending_review' WHERE id = $1 AND status = 'settling'", [claim.id]);
+    }
+  } catch (err) {
+    logger.warning('releaseSeasonClaim', 'Failed to release season claim', { error: err.message });
+  }
+}
+
+/**
+ * Writes every PostgreSQL side-effect of a settlement (reward rows, cosmetics, final snapshot)
+ * on the caller's active transaction client so wallet ledger + loyalty tables commit atomically (CRIT-08).
+ */
+async function commitSettlementOnClient(client, { claim, snapshotObj, grantedRows, cosmeticUpdates }) {
+  for (const row of grantedRows) {
+    await client.query(
+      `INSERT INTO leaderboard_reward_ledger (
+        id, season_key, board_type, user_id, user_code, user_name, rank,
+        reward_type, reward_value, reward_code, reward_label,
+        max_cap_vnd, used_amount_vnd, expires_at, status, wallet_ledger_ref
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
       [
-        snapshotObj.id, snapshotObj.seasonKey, snapshotObj.boardType, snapshotObj.seasonName,
-        snapshotObj.periodMode, snapshotObj.status, snapshotObj.totalCashVnd,
-        snapshotObj.totalBoostCapVnd, snapshotObj.winnersCount,
-        JSON.stringify(snapshotObj.configSnapshot), JSON.stringify(snapshotObj.rankings),
-        snapshotObj.settledBy
+        row.id, row.seasonKey, row.boardType, row.userId, row.userCode, row.userName, row.rank,
+        row.rewardType, row.rewardValue, row.rewardCode, row.rewardLabel,
+        row.maxCapVnd, 0, row.expiresAt, row.status, row.walletLedgerRef
       ]
     );
-  } else {
-    memSnapshots.set(`${snapshotObj.seasonKey}:${snapshotObj.boardType}`, snapshotObj);
   }
-
-  recordAuditLog(db, {
-    adminId: adminUser?.id || 'admin',
-    adminName: adminUser?.name || 'Quản Trị Viên',
-    action: 'settle_leaderboard_season_v2',
-    targetId: `${preview.seasonKey}:${preview.boardType}`,
-    details: {
-      seasonKey: preview.seasonKey,
-      boardType: preview.boardType,
-      totalCashVnd: totalCash,
-      totalBoostCapVnd: totalBoostCap,
-      winnersCount: winners.length,
-      grantedCount: grantedRows.length
-    }
-  });
-
-  await saveDb(db);
-  return { snapshot: snapshotObj, grantedRows };
+  for (const [userId, { next }] of cosmeticUpdates) {
+    await client.query('UPDATE users SET active_cosmetics = $1::jsonb WHERE id = $2', [JSON.stringify(next), userId]);
+  }
+  const settled = await client.query(
+    `UPDATE leaderboard_season_snapshots SET
+       season_name = $2, period_mode = $3, status = 'settled',
+       total_cash_vnd = $4, total_boost_cap_vnd = $5, winners_count = $6,
+       config_snapshot_json = $7::jsonb, rankings_json = $8::jsonb,
+       settled_by = $9, settled_at = NOW()
+     WHERE id = $1 AND status = 'settling'`,
+    [
+      claim.id, snapshotObj.seasonName, snapshotObj.periodMode, snapshotObj.totalCashVnd,
+      snapshotObj.totalBoostCapVnd, snapshotObj.winnersCount,
+      JSON.stringify(snapshotObj.configSnapshot), JSON.stringify(snapshotObj.rankings),
+      snapshotObj.settledBy
+    ]
+  );
+  if (settled.rowCount !== 1) {
+    const err = new Error('Mùa giải đã được xử lý bởi một thao tác khác.');
+    err.status = 409;
+    throw err;
+  }
 }
 
 /**
@@ -1260,42 +1450,85 @@ async function revokeLeaderboardReward({
 
   const cleanReason = String(reason || 'Điều chỉnh sau đối soát').trim().slice(0, 160);
   const userObj = (db.users || []).find((u) => u.id === row.userId);
+  const prevLedgerLen = Array.isArray(db.ledger) ? db.ledger.length : 0;
+  const prevAuditLen = Array.isArray(db.auditLogs) ? db.auditLogs.length : 0;
+  const prevUserSnapshot = userObj ? structuredClone(userObj) : null;
 
-  if (row.rewardType === 'wallet_bonus' && row.rewardValue > 0 && userObj) {
-    await withUserLock(userObj.id, async () => {
-      appendLedgerEntry(
-        userObj.id,
-        'leaderboard_reward_clawback',
-        -Math.abs(row.rewardValue),
-        `lb_revoke:${row.id}`,
-        `Thu hồi thưởng BXH (${row.seasonKey}): -${row.rewardValue.toLocaleString('vi-VN')}đ (${cleanReason})`
-      );
-      recalculateUserWallet(userObj.id, { persist: false });
-    });
-  }
-
-  if (userObj && userObj.activeCosmetics && typeof userObj.activeCosmetics === 'object') {
-    const c = { ...userObj.activeCosmetics };
-    if (c.frame?.rewardId === row.id) c.frame = null;
-    if (c.badge?.rewardId === row.id) c.badge = null;
-    if (c.activeBoost?.rewardId === row.id) c.activeBoost = null;
-    if (Array.isArray(c.perks)) c.perks = c.perks.filter((p) => p?.rewardId !== row.id);
-    userObj.activeCosmetics = c;
-    if (pool) {
-      await pool.query('UPDATE users SET active_cosmetics = $1::jsonb WHERE id = $2', [JSON.stringify(c), userObj.id]);
+  const lockKey = userObj?.id || `lbr:${row.id}`;
+  await withUserLock(lockKey, async () => {
+    // Re-check status inside lock to guard against concurrent double-revoke in memory mode
+    if (!pool && memRewardLedger.get(rewardId)?.status === 'revoked') {
+      const err = new Error('Phần thưởng này đã được thu hồi trước đó.');
+      err.status = 409;
+      throw err;
     }
-  }
 
-  if (pool) {
-    await pool.query(
-      'UPDATE leaderboard_reward_ledger SET status = $1, revoke_reason = $2, updated_at = NOW() WHERE id = $3',
-      ['revoked', cleanReason, row.id]
-    );
-  } else {
-    row.status = 'revoked';
-    row.revokeReason = cleanReason;
-    row.updatedAt = new Date().toISOString();
-  }
+    try {
+      if (row.rewardType === 'wallet_bonus' && row.rewardValue > 0 && userObj) {
+        appendLedgerEntry(
+          userObj.id,
+          'leaderboard_reward_clawback',
+          -Math.abs(row.rewardValue),
+          `lb_revoke:${row.id}`,
+          `Thu hồi thưởng BXH (${row.seasonKey}): -${row.rewardValue.toLocaleString('vi-VN')}đ (${cleanReason})`
+        );
+        recalculateUserWallet(userObj.id, { persist: false });
+      }
+
+      if (userObj && userObj.activeCosmetics && typeof userObj.activeCosmetics === 'object') {
+        const c = { ...userObj.activeCosmetics };
+        if (c.frame?.rewardId === row.id) c.frame = null;
+        if (c.badge?.rewardId === row.id) c.badge = null;
+        if (c.activeBoost?.rewardId === row.id) c.activeBoost = null;
+        if (Array.isArray(c.perks)) c.perks = c.perks.filter((p) => p?.rewardId !== row.id);
+        userObj.activeCosmetics = c;
+      }
+
+      recordAuditLog(db, {
+        adminId: adminUser?.id || 'admin',
+        adminName: adminUser?.name || 'Quản Trị Viên',
+        action: 'revoke_leaderboard_reward',
+        targetId: row.id,
+        details: { userId: row.userId, rewardType: row.rewardType, rewardValue: row.rewardValue, reason: cleanReason }
+      });
+
+      if (pool) {
+        // Atomically transition reward status='granted' -> 'revoked' inside the SAME PG transaction as wallet clawback (CRIT-08)
+        await saveDb(db, {
+          onBeforeCommit: async (client) => {
+            const upd = await client.query(
+              `UPDATE leaderboard_reward_ledger
+               SET status = 'revoked', revoke_reason = $2, updated_at = NOW()
+               WHERE id = $1 AND status = 'granted'
+               RETURNING id`,
+              [row.id, cleanReason]
+            );
+            if (upd.rowCount !== 1) {
+              const err = new Error('Phần thưởng này đã được thu hồi trước đó.');
+              err.status = 409;
+              throw err;
+            }
+          }
+        });
+      } else {
+        await saveDb(db);
+        row.status = 'revoked';
+        row.revokeReason = cleanReason;
+        row.updatedAt = new Date().toISOString();
+      }
+    } catch (err) {
+      if (Array.isArray(db.ledger) && db.ledger.length > prevLedgerLen) {
+        db.ledger.length = prevLedgerLen;
+      }
+      if (Array.isArray(db.auditLogs) && db.auditLogs.length > prevAuditLen) {
+        db.auditLogs.splice(0, db.auditLogs.length - prevAuditLen);
+      }
+      if (userObj && prevUserSnapshot) {
+        Object.assign(userObj, prevUserSnapshot);
+      }
+      throw err;
+    }
+  });
 
   if (userObj && typeof createNotification === 'function') {
     void createNotification({
@@ -1308,57 +1541,64 @@ async function revokeLeaderboardReward({
     }).catch(() => {});
   }
 
-  recordAuditLog(db, {
-    adminId: adminUser?.id || 'admin',
-    adminName: adminUser?.name || 'Quản Trị Viên',
-    action: 'revoke_leaderboard_reward',
-    targetId: row.id,
-    details: { userId: row.userId, rewardType: row.rewardType, rewardValue: row.rewardValue, reason: cleanReason }
-  });
-
-  await saveDb(db);
   return { ok: true, rewardId: row.id, status: 'revoked' };
 }
 
 /**
- * Apply active `cashback_boost` (fixes P0 bug!) when an order is approved,
- * strictly enforcing `maxCapVnd - usedAmountVnd` cap.
+ * Apply active `cashback_boost` when an order is approved, strictly enforcing:
+ * 1) `maxCapVnd - usedAmountVnd` cap (atomically in PostgreSQL WHERE clause),
+ * 2) total user cashback <= 100% of `netCommission` (never net loss to LiLa - HIGH-11).
  */
-async function applyActiveBoostForUserOrder({ db, userObj, netCommission }) {
+async function applyActiveBoostForUserOrder({ userObj, netCommission, currentCashback = 0, client = null }) {
   if (!userObj || !Number.isFinite(netCommission) || netCommission <= 0) return { extraCashback: 0, boostPercent: 0 };
   const cosmetics = getActiveUserCosmetics(userObj);
   const boost = cosmetics.activeBoost;
   if (!boost || !boost.percent || boost.percent <= 0) return { extraCashback: 0, boostPercent: 0 };
 
   const remainingCap = Math.max(0, Number(boost.maxCapVnd || 0) - Number(boost.usedAmountVnd || 0));
-  if (remainingCap <= 0) return { extraCashback: 0, boostPercent: 0 };
+  const maxAllowedByNet = Math.max(0, Math.round(netCommission) - Math.max(0, Math.round(Number(currentCashback || 0))));
+  if (remainingCap <= 0 || maxAllowedByNet <= 0) return { extraCashback: 0, boostPercent: 0 };
 
   const rawExtra = Math.round((netCommission * Number(boost.percent)) / 100);
-  const extraCashback = Math.min(rawExtra, remainingCap);
+  const extraCashback = Math.min(rawExtra, remainingCap, maxAllowedByNet);
   if (extraCashback <= 0) return { extraCashback: 0, boostPercent: 0 };
 
+  const pool = client ? null : getPgPool();
+  const executor = client || pool;
+  if (executor) {
+    if (pool) await ensureLoyaltySchema(pool);
+    const upd = await executor.query(
+      `UPDATE leaderboard_reward_ledger
+       SET used_amount_vnd = used_amount_vnd + $1, updated_at = NOW()
+       WHERE id = $2
+         AND status = 'granted'
+         AND (expires_at IS NULL OR expires_at > NOW())
+         AND used_amount_vnd + $1 <= max_cap_vnd
+       RETURNING used_amount_vnd, max_cap_vnd`,
+      [extraCashback, boost.rewardId]
+    );
+    if (upd.rowCount !== 1) {
+      return { extraCashback: 0, boostPercent: Number(boost.percent), remainingCapAfter: 0 };
+    }
+    const nextUsed = Number(upd.rows[0].used_amount_vnd || 0);
+    const maxCap = Number(upd.rows[0].max_cap_vnd || boost.maxCapVnd || 0);
+    boost.usedAmountVnd = nextUsed;
+    userObj.activeCosmetics = { ...cosmetics, activeBoost: boost };
+    await executor.query('UPDATE users SET active_cosmetics = $1::jsonb WHERE id = $2', [
+      JSON.stringify(userObj.activeCosmetics),
+      userObj.id
+    ]);
+    return { extraCashback, boostPercent: Number(boost.percent), remainingCapAfter: Math.max(0, maxCap - nextUsed) };
+  }
+
+  // Memory / JSON mode
   boost.usedAmountVnd = Number(boost.usedAmountVnd || 0) + extraCashback;
   userObj.activeCosmetics = { ...cosmetics, activeBoost: boost };
-
-  const pool = getPgPool();
-  if (pool) {
-    try {
-      await ensureLoyaltySchema(pool);
-      await pool.query(
-        'UPDATE leaderboard_reward_ledger SET used_amount_vnd = $1, updated_at = NOW() WHERE id = $2',
-        [boost.usedAmountVnd, boost.rewardId]
-      );
-      await pool.query('UPDATE users SET active_cosmetics = $1::jsonb WHERE id = $2', [
-        JSON.stringify(userObj.activeCosmetics),
-        userObj.id
-      ]);
-    } catch { /* non-fatal */ }
-  } else if (memRewardLedger.has(boost.rewardId)) {
+  if (memRewardLedger.has(boost.rewardId)) {
     const rec = memRewardLedger.get(boost.rewardId);
     rec.usedAmountVnd = boost.usedAmountVnd;
   }
-
-  return { extraCashback, boostPercent: Number(boost.percent), remainingCapAfter: remainingCap - extraCashback };
+  return { extraCashback, boostPercent: Number(boost.percent), remainingCapAfter: Math.max(0, remainingCap - extraCashback) };
 }
 
 async function listSeasonHistory({ limit = 25 } = {}) {
@@ -1492,7 +1732,9 @@ async function autoSnapshotEndedSeasons({ db, computeRankedListForWindow, nowMs 
         rank: w.rank,
         userId: w.userId,
         code: w.code,
-        name: w.name,
+        displayName: w.displayName || maskPublicWinnerName(w.name, w.isAnonymous),
+        isAnonymous: Boolean(w.isAnonymous),
+        hideAmount: Boolean(w.hideAmount),
         totalSpend: w.totalSpend,
         totalCashback: w.totalCashback
       })),
@@ -1557,12 +1799,18 @@ async function getPublicSeasonHallOfFame({ limit = 10 } = {}) {
       seasonName: r.season_name || r.season_key,
       periodMode: r.period_mode,
       winnersCount: r.winners_count || 0,
-      top3: (Array.isArray(r.rankings_json) ? r.rankings_json : []).slice(0, 3).map((x) => ({
-        rank: x.rank,
-        name: x.name || 'Thành viên LiLa',
-        totalSpend: Number(x.totalSpend || 0),
-        totalCashback: Number(x.totalCashback || 0)
-      })),
+      top3: (Array.isArray(r.rankings_json) ? r.rankings_json : []).slice(0, 3).map((x) => {
+        const isAnon = Boolean(x.isAnonymous);
+        const hideAmt = Boolean(x.hideAmount);
+        return {
+          rank: x.rank,
+          name: maskPublicWinnerName(x.displayName || x.name, isAnon),
+          isAnonymous: isAnon,
+          hideAmount: hideAmt,
+          totalSpend: hideAmt ? null : Number(x.totalSpend || 0),
+          totalCashback: hideAmt ? null : Number(x.totalCashback || 0)
+        };
+      }),
       settledAt: r.settled_at ? new Date(r.settled_at).toISOString() : null
     }));
   } else {
@@ -1578,12 +1826,18 @@ async function getPublicSeasonHallOfFame({ limit = 10 } = {}) {
         seasonName: s.seasonName || s.seasonKey,
         periodMode: s.periodMode,
         winnersCount: s.winnersCount || 0,
-        top3: (s.rankings || []).slice(0, 3).map((x) => ({
-          rank: x.rank,
-          name: x.name || 'Thành viên LiLa',
-          totalSpend: Number(x.totalSpend || 0),
-          totalCashback: Number(x.totalCashback || 0)
-        })),
+        top3: (s.rankings || []).slice(0, 3).map((x) => {
+          const isAnon = Boolean(x.isAnonymous);
+          const hideAmt = Boolean(x.hideAmount);
+          return {
+            rank: x.rank,
+            name: maskPublicWinnerName(x.displayName || x.name, isAnon),
+            isAnonymous: isAnon,
+            hideAmount: hideAmt,
+            totalSpend: hideAmt ? null : Number(x.totalSpend || 0),
+            totalCashback: hideAmt ? null : Number(x.totalCashback || 0)
+          };
+        }),
         settledAt: s.settledAt
       }));
   }
@@ -1746,9 +2000,11 @@ async function getSeasonRoiReport({ db, limit = 12 } = {}) {
     const activeBuyers = new Set();
     for (const o of seasonOrders) {
       gmvVnd += Math.max(0, Number(o.orderAmount || 0));
-      const comm = Math.max(0, Number(o.commission || 0));
-      const cb = Math.max(0, Number(o.cashback || 0));
-      netLiLaRevenueVnd += Math.max(0, Math.round(comm * 0.9 - cb));
+      const orderNetShare =
+        o.adminShareAmount !== undefined && o.adminShareAmount !== null
+          ? Number(o.adminShareAmount)
+          : Math.max(0, Number(o.netCommission || o.totalCommission || 0) - Number(o.userCashbackAmount || 0));
+      netLiLaRevenueVnd += Math.max(0, Math.round(Number.isFinite(orderNetShare) ? orderNetShare : 0));
       if (o.userId) activeBuyers.add(o.userId);
     }
 

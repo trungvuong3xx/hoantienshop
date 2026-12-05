@@ -149,11 +149,11 @@
     if (modal) return modal;
     modal = document.createElement('div');
     modal.id = 'loyUserSheetModal';
-    modal.className = 'modal-overlay hidden';
+    modal.className = 'modal-backdrop hidden';
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.innerHTML = `
-      <div class="modal-card loy-user-sheet-card">
+      <div class="modal-box loy-user-sheet-card">
         <div class="loy-sheet-head">
           <h3 id="loyUserSheetTitle">Giải thưởng mùa giải</h3>
           <button type="button" class="loy-sheet-close" id="loyUserSheetClose" aria-label="Đóng">✕</button>
@@ -505,16 +505,16 @@
           .join(' • ');
         return `
           <tr>
-            <td><input type="checkbox" class="loy-preview-chk" data-uid="${esc(c.userId)}" ${c.eligible && c.risk.level !== 'high' ? 'checked' : ''} ${c.eligible ? '' : 'disabled'} /></td>
-            <td><strong>#${c.rank}</strong></td>
-            <td>
+            <td data-label="Chọn"><input type="checkbox" class="loy-preview-chk" data-uid="${esc(c.userId)}" ${c.eligible && c.risk.level !== 'high' ? 'checked' : ''} ${c.eligible ? '' : 'disabled'} /></td>
+            <td data-label="Hạng"><strong>#${c.rank}</strong></td>
+            <td data-label="Thành viên">
               <strong>${esc(c.name)}</strong> <span class="adm-an-cell-sub">(${esc(c.code)})</span>
               ${c.ineligibleReasons.length ? `<div class="loy-warn-txt">${esc(c.ineligibleReasons.join(' • '))}</div>` : ''}
               ${c.risk.flags.length ? `<div class="loy-warn-txt">${esc(c.risk.flags.join(' • '))}</div>` : ''}
             </td>
-            <td>${fmtVnd(p.boardType === 'cashback' ? c.totalCashback : c.totalSpend)} <span class="adm-an-cell-sub">(${c.approvedOrderCount} đơn)</span></td>
-            <td>${riskBadge}</td>
-            <td>${rwList}</td>
+            <td data-label="Thành tích">${fmtVnd(p.boardType === 'cashback' ? c.totalCashback : c.totalSpend)} <span class="adm-an-cell-sub">(${c.approvedOrderCount} đơn)</span></td>
+            <td data-label="Rủi ro">${riskBadge}</td>
+            <td data-label="Phần thưởng">${rwList}</td>
           </tr>
         `;
       })
@@ -564,12 +564,12 @@
       .map(
         (s) => `
         <tr>
-          <td><strong>${esc(s.seasonKey)}</strong></td>
-          <td>${s.boardType === 'cashback' ? 'Vua Hoàn Tiền' : 'Đại Gia LiLa'}</td>
-          <td><span class="loy-st is-${s.status === 'pending_review' ? 'pending' : 'granted'}">${s.status === 'pending_review' ? 'Chờ duyệt' : 'Đã chốt'}</span></td>
-          <td>${s.winnersCount} người</td>
-          <td>${fmtVnd(s.totalCashVnd)} / Trần +%: ${fmtVnd(s.totalBoostCapVnd)}</td>
-          <td>${esc(s.settledBy)} • ${s.settledAt ? new Date(s.settledAt).toLocaleString('vi-VN') : ''}</td>
+          <td data-label="Mã kỳ"><strong>${esc(s.seasonKey)}</strong></td>
+          <td data-label="Bảng">${s.boardType === 'cashback' ? 'Vua Hoàn Tiền' : 'Đại Gia LiLa'}</td>
+          <td data-label="Trạng thái"><span class="loy-st is-${s.status === 'pending_review' ? 'pending' : 'granted'}">${s.status === 'pending_review' ? 'Chờ duyệt' : 'Đã chốt'}</span></td>
+          <td data-label="Số giải">${s.winnersCount} người</td>
+          <td data-label="Chi phí">${fmtVnd(s.totalCashVnd)} / Trần +%: ${fmtVnd(s.totalBoostCapVnd)}</td>
+          <td data-label="Người chốt">${esc(s.settledBy)} • ${s.settledAt ? new Date(s.settledAt).toLocaleString('vi-VN') : ''}</td>
         </tr>
       `
       )
@@ -578,11 +578,11 @@
       .map(
         (r) => `
         <tr>
-          <td><strong>${esc(r.seasonKey)}</strong> (#${r.rank})</td>
-          <td>${esc(r.userName)} <span class="adm-an-cell-sub">(${esc(r.userCode)})</span></td>
-          <td>${esc(r.rewardLabel)}${r.rewardType === 'cashback_boost' ? ` <span class="adm-an-cell-sub">(đã dùng ${fmtVnd(r.usedAmountVnd)}/${fmtVnd(r.maxCapVnd)})</span>` : ''}</td>
-          <td><span class="loy-st is-${esc(r.status)}">${r.status === 'revoked' ? 'Đã thu hồi' : 'Đã trao'}</span></td>
-          <td>
+          <td data-label="Kỳ / Hạng"><strong>${esc(r.seasonKey)}</strong> (#${r.rank})</td>
+          <td data-label="Thành viên">${esc(r.userName)} <span class="adm-an-cell-sub">(${esc(r.userCode)})</span></td>
+          <td data-label="Phần thưởng">${esc(r.rewardLabel)}${r.rewardType === 'cashback_boost' ? ` <span class="adm-an-cell-sub">(đã dùng ${fmtVnd(r.usedAmountVnd)}/${fmtVnd(r.maxCapVnd)})</span>` : ''}</td>
+          <td data-label="Trạng thái"><span class="loy-st is-${esc(r.status)}">${r.status === 'revoked' ? 'Đã thu hồi' : 'Đã trao'}</span></td>
+          <td data-label="Thao tác">
             ${
               r.status === 'granted'
                 ? `<button type="button" class="btn btn-danger-soft btn-xs loy-revoke-btn" data-rid="${esc(r.id)}">Thu hồi</button>`
@@ -626,12 +626,12 @@
       .map(
         (x) => `
         <tr>
-          <td><strong>${esc(x.seasonKey)}</strong><div class="adm-an-cell-sub">${esc(x.boardLabel)}</div></td>
-          <td>${fmtVnd(x.gmvVnd)}<div class="adm-an-cell-sub">${x.approvedOrdersCount} đơn • ${x.activeBuyersCount} user</div></td>
-          <td><strong>${fmtVnd(x.netLiLaRevenueVnd)}</strong></td>
-          <td>${fmtVnd(x.totalRewardCostVnd)}<div class="adm-an-cell-sub">Ví: ${fmtVnd(x.cashPaidVnd)} • Boost: ${fmtVnd(x.boostUsedVnd)}</div></td>
-          <td><span class="loy-st is-${x.roiStatus === 'high' ? 'revoked' : x.roiStatus === 'watch' ? 'pending' : 'granted'}">${x.costToRevenuePct}%</span></td>
-          <td>${x.retentionPct !== null ? `${x.retentionPct}%` : '—'}</td>
+          <td data-label="Mùa / Bảng"><strong>${esc(x.seasonKey)}</strong><div class="adm-an-cell-sub">${esc(x.boardLabel)}</div></td>
+          <td data-label="GMV & Đơn">${fmtVnd(x.gmvVnd)}<div class="adm-an-cell-sub">${x.approvedOrdersCount} đơn • ${x.activeBuyersCount} user</div></td>
+          <td data-label="Hoa hồng ròng"><strong>${fmtVnd(x.netLiLaRevenueVnd)}</strong></td>
+          <td data-label="Thực chi thưởng">${fmtVnd(x.totalRewardCostVnd)}<div class="adm-an-cell-sub">Ví: ${fmtVnd(x.cashPaidVnd)} • Boost: ${fmtVnd(x.boostUsedVnd)}</div></td>
+          <td data-label="CP / Ròng"><span class="loy-st is-${x.roiStatus === 'high' ? 'revoked' : x.roiStatus === 'watch' ? 'pending' : 'granted'}">${x.costToRevenuePct}%</span></td>
+          <td data-label="Quay lại">${x.retentionPct !== null ? `${x.retentionPct}%` : '—'}</td>
         </tr>
       `
       )
@@ -803,6 +803,9 @@
         ${renderPreviewPanel()}
       </div>
     `;
+    if (typeof window !== 'undefined' && typeof window.enhanceAppSelects === 'function') {
+      window.enhanceAppSelects(adminMount);
+    }
   }
 
   adminMount.addEventListener('click', async (e) => {
@@ -941,13 +944,12 @@
         if (!chk.checked && !chk.disabled) excludedUserIds.push(chk.getAttribute('data-uid'));
       });
       const confirmed = typeof askUserConfirm === 'function'
-        ? await askUserConfirm({
-            title: `Xác nhận chốt thưởng ${state.preview.boardLabel} (${state.preview.seasonKey})`,
-            message: 'Hệ thống sẽ đóng băng Snapshot mùa giải và trao thưởng cho các thành viên đã chọn. Thao tác tài chính này được ghi vào Sổ cái thưởng.',
-            confirmText: 'Xác nhận trao thưởng',
-            danger: false
-          })
-        : true;
+        ? await askUserConfirm(
+            'Hệ thống sẽ đóng băng Snapshot mùa giải và trao thưởng cho các thành viên đã chọn. Thao tác tài chính này được ghi vào Sổ cái thưởng.',
+            `Xác nhận chốt thưởng ${state.preview.boardLabel} (${state.preview.seasonKey})`,
+            { okText: 'Xác nhận trao thưởng', variant: 'success' }
+          )
+        : false;
       if (!confirmed) return;
 
       try {
@@ -970,13 +972,12 @@
     if (revokeBtn) {
       const rid = revokeBtn.getAttribute('data-rid');
       const confirmed = typeof askUserConfirm === 'function'
-        ? await askUserConfirm({
-            title: 'Thu hồi phần thưởng BXH?',
-            message: 'Nếu là thưởng tiền ví, hệ thống sẽ ghi bút toán bù trừ âm vào sổ cái (không xóa lịch sử) và gỡ khung/huy hiệu còn hạn.',
-            confirmText: 'Xác nhận thu hồi',
-            danger: true
-          })
-        : true;
+        ? await askUserConfirm(
+            'Nếu là thưởng tiền ví, hệ thống sẽ ghi bút toán bù trừ âm vào sổ cái (không xóa lịch sử) và gỡ khung/huy hiệu còn hạn.',
+            'Thu hồi phần thưởng BXH?',
+            { okText: 'Xác nhận thu hồi', variant: 'danger' }
+          )
+        : false;
       if (!confirmed) return;
       try {
         await apiFetch(`/api/admin/leaderboard/rewards/${encodeURIComponent(rid)}/revoke`, {

@@ -20,6 +20,7 @@
   let refreshInFlight = null;
   let proactiveTimer = null;
   let channel = null;
+  const seenNonces = new Set();
 
   const hooks = {
     onSessionRefreshed: null,
@@ -79,9 +80,24 @@
     }
   }
 
+  function sanitizeSyncUser(user) {
+    if (!user || typeof user !== 'object') return null;
+    return {
+      id: user.id || null,
+      code: user.code || '',
+      name: user.name || '',
+      role: user.role || 'user',
+      avatarUrl: user.avatarUrl || ''
+    };
+  }
+
   function broadcastEvent(payload) {
+    const safePayload = payload && typeof payload === 'object' ? { ...payload } : {};
+    if (safePayload.user) {
+      safePayload.user = sanitizeSyncUser(safePayload.user);
+    }
     const msg = {
-      ...payload,
+      ...safePayload,
       ts: Date.now(),
       nonce: Math.random().toString(36).slice(2, 8)
     };
@@ -119,7 +135,7 @@
     if (emitType && currentUser) {
       broadcastEvent({
         type: emitType,
-        user: currentUser,
+        user: sanitizeSyncUser(currentUser),
         userId: currentUser.id || null,
         userCode: currentUser.code || null,
         accessExpiresAt
@@ -137,34 +153,112 @@
     safeStorageSet(STORAGE_KEYS.expiresAt, null);
     safeStorageSet(STORAGE_KEYS.lastRefreshOkAt, null);
     safeStorageSet(STORAGE_KEYS.activeUserCode, null);
+    safeStorageSet(STORAGE_KEYS.syncEvent, null);
     if (broadcast) {
       broadcastEvent({ type: 'AUTH_LOGGED_OUT' });
     }
   }
+
+  const LOCK_STORAGE_KEY = 'hts_auth_refresh_lock';
+  const LOCK_LEASE_MS = 8000;
 
   async function withCrossTabLock(fn) {
     const locks = globalScope.navigator && globalScope.navigator.locks;
     if (locks && typeof locks.request === 'function') {
       return locks.request('lila_auth_refresh', { mode: 'exclusive' }, fn);
     }
-    return fn();
+    // Fallback localStorage lease mutex for older WebViews (e.g. Zalo/iOS without navigator.locks)
+    const ownerId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const waitDeadline = Date.now() + LOCK_LEASE_MS;
+    let acquired = false;
+    while (Date.now() < waitDeadline) {
+      let existing = null;
+      try {
+        existing = JSON.parse(safeStorageGet(LOCK_STORAGE_KEY) || 'null');
+      } catch {
+        existing = null;
+      }
+      if (!existing || !existing.exp || existing.exp <= Date.now()) {
+        safeStorageSet(LOCK_STORAGE_KEY, JSON.stringify({ id: ownerId, exp: Date.now() + LOCK_LEASE_MS }));
+        try {
+          const check = JSON.parse(safeStorageGet(LOCK_STORAGE_KEY) || 'null');
+          if (check && check.id === ownerId) {
+            acquired = true;
+            break;
+          }
+        } catch {
+          // retry
+        }
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    try {
+      return await fn();
+    } finally {
+      if (acquired) {
+        try {
+          const cur = JSON.parse(safeStorageGet(LOCK_STORAGE_KEY) || 'null');
+          if (cur && cur.id === ownerId) {
+            safeStorageSet(LOCK_STORAGE_KEY, null);
+          }
+        } catch {
+          safeStorageSet(LOCK_STORAGE_KEY, null);
+        }
+      }
+    }
+  }
+
+  function readCachedUserFallback() {
+    if (currentUser) return currentUser;
+    try {
+      const raw = safeStorageGet('hts_user');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && (parsed.code || parsed.name)) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore malformed cached user
+    }
+    const code = safeStorageGet(STORAGE_KEYS.activeUserCode);
+    return code ? { code } : null;
   }
 
   async function performRefreshNetworkCall(reason) {
+    const callStartedAt = Date.now();
+    const hadTokenBeforeLock = Boolean(safeStorageGet(STORAGE_KEYS.token));
     return withCrossTabLock(async () => {
-      // If another tab already proactively refreshed recently, skip redundant proactive network roundtrip
+      // If another tab logged out while this tab waited for the lock, do not send a doomed refresh
+      if (hadTokenBeforeLock && !safeStorageGet(STORAGE_KEYS.token)) {
+        return null;
+      }
+
+      // If another tab already refreshed recently (while this tab waited or shortly before), reuse it
       const storedExp = readStoredNumber(STORAGE_KEYS.expiresAt);
       const recentRefreshAt = readStoredNumber(STORAGE_KEYS.lastRefreshOkAt) || 0;
+      const refreshedByPeerTab =
+        recentRefreshAt >= callStartedAt ||
+        (reason === 'proactive' && Date.now() - recentRefreshAt < 60000);
       if (
-        reason === 'proactive' &&
+        refreshedByPeerTab &&
         storedExp &&
         storedExp - Date.now() > PROACTIVE_BUFFER_MS + 30000 &&
-        Date.now() - recentRefreshAt < 60000
+        safeStorageGet(STORAGE_KEYS.token)
       ) {
         accessExpiresAt = storedExp;
         lastAuthVerifiedAt = recentRefreshAt;
+        status = 'authenticated';
         scheduleProactiveRefresh();
-        return currentUser || { ok: true, reusedCrossTab: true };
+        const resolvedUser = readCachedUserFallback();
+        if (resolvedUser) {
+          currentUser = resolvedUser;
+          if (typeof hooks.onSessionRefreshed === 'function') {
+            hooks.onSessionRefreshed(resolvedUser, { source: 'cross_tab', reason, reusedCrossTab: true });
+          }
+          return resolvedUser;
+        }
+        return { ok: true, reusedCrossTab: true };
       }
 
       const res = await globalScope.fetch('/api/auth/refresh', {
@@ -217,10 +311,18 @@
 
   function handleSyncMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
+    if (msg.nonce) {
+      if (seenNonces.has(msg.nonce)) return;
+      seenNonces.add(msg.nonce);
+      if (seenNonces.size > 50) {
+        const oldest = seenNonces.values().next().value;
+        if (oldest !== undefined) seenNonces.delete(oldest);
+      }
+    }
     if (msg.type === 'AUTH_LOGGED_OUT') {
-      const hadToken = Boolean(safeStorageGet(STORAGE_KEYS.token) || currentUser);
       markLoggedOut({ broadcast: false });
-      if (hadToken && typeof hooks.onLogoutSync === 'function') {
+      // Always notify host app so Tab B clears its in-memory authToken even if Tab A already removed localStorage[hts_token]
+      if (typeof hooks.onLogoutSync === 'function') {
         void hooks.onLogoutSync();
       }
       return;
@@ -268,18 +370,33 @@
       });
     }
 
+    function handleTabWakeup() {
+      if (!safeStorageGet(STORAGE_KEYS.token)) return;
+      const nearExpiry = Boolean(accessExpiresAt && Date.now() >= accessExpiresAt - PROACTIVE_BUFFER_MS);
+      const staleVerification = Date.now() - lastAuthVerifiedAt > VISIBILITY_STALE_MS;
+      if (nearExpiry || staleVerification) {
+        void refresh({ reason: 'visibility' }).finally(() => {
+          if (typeof hooks.onVisibilityReturn === 'function') {
+            hooks.onVisibilityReturn();
+          }
+        });
+      } else if (typeof hooks.onVisibilityReturn === 'function') {
+        hooks.onVisibilityReturn();
+      }
+    }
+
     const doc = globalScope.document;
     if (doc && typeof doc.addEventListener === 'function') {
       doc.addEventListener('visibilitychange', () => {
         if (doc.visibilityState !== 'visible') return;
-        if (!safeStorageGet(STORAGE_KEYS.token)) return;
-        const nearExpiry = Boolean(accessExpiresAt && Date.now() >= accessExpiresAt - PROACTIVE_BUFFER_MS);
-        const staleVerification = Date.now() - lastAuthVerifiedAt > VISIBILITY_STALE_MS;
-        if (nearExpiry || staleVerification) {
-          void refresh({ reason: 'visibility' });
-        }
-        if (typeof hooks.onVisibilityReturn === 'function') {
-          hooks.onVisibilityReturn();
+        handleTabWakeup();
+      });
+    }
+
+    if (typeof globalScope.addEventListener === 'function') {
+      globalScope.addEventListener('pageshow', (evt) => {
+        if (evt && evt.persisted) {
+          handleTabWakeup();
         }
       });
     }

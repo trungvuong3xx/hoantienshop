@@ -99,7 +99,8 @@ async function uploadToVercelBlob(avatarId, buffer, mimeType) {
       'x-content-type': mimeType,
       'x-add-random-suffix': '0'
     },
-    body: buffer
+    body: buffer,
+    signal: AbortSignal.timeout(8000)
   });
   if (!res.ok) {
     const errTxt = await res.text().catch(() => '');
@@ -119,7 +120,8 @@ async function deleteFromVercelBlob(oldUrl) {
         Authorization: `Bearer ${process.env.BLOB_READ_WRITE_TOKEN}`,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ urls: [oldUrl] })
+      body: JSON.stringify({ urls: [oldUrl] }),
+      signal: AbortSignal.timeout(8000)
     });
   } catch (err) {
     logger.warning('deleteFromVercelBlob', 'Failed to delete old Vercel Blob avatar', { error: err.message });
@@ -139,7 +141,8 @@ async function uploadToSupabaseStorage(avatarId, buffer, mimeType) {
       'Content-Type': mimeType,
       'x-upsert': 'true'
     },
-    body: buffer
+    body: buffer,
+    signal: AbortSignal.timeout(8000)
   });
   if (!res.ok) {
     const errTxt = await res.text().catch(() => '');
@@ -166,7 +169,8 @@ async function deleteFromSupabaseStorage(oldUrl) {
         apikey: process.env.SUPABASE_SERVICE_ROLE_KEY,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ prefixes: [objectPath] })
+      body: JSON.stringify({ prefixes: [objectPath] }),
+      signal: AbortSignal.timeout(8000)
     });
   } catch (err) {
     logger.warning('deleteFromSupabaseStorage', 'Failed to delete old Supabase avatar', { error: err.message });

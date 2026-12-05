@@ -7,7 +7,7 @@ const {
   cleanShopeeUrl,
   cleanTikTokUrl
 } = require('./urlResolver');
-const { convertShopeeLink, fetchAddlivetagProductData, DEFAULT_ADDLIVETAG_API_KEY } = require('./shopeeService');
+const { convertShopeeLink } = require('./shopeeService');
 const { convertTikTokLink } = require('./tiktokService');
 
 function generateClickId() {
@@ -131,7 +131,36 @@ async function convertTextLinks(inputText, config = {}) {
     };
   }
 
-  const items = await Promise.all(urls.map((u) => processSingleUrl(u, config)));
+  // Bounded concurrency (max 3 simultaneous resolves) + 15s total budget to protect Vercel 30s limit (HIGH-25)
+  const MAX_BULK_CONCURRENCY = Math.max(1, Math.min(5, Number(config.maxConcurrency) || 3));
+  const BULK_DEADLINE_MS = Math.max(3000, Math.min(25000, Number(config.deadlineMs) || 15000));
+  const deadlineAt = Date.now() + BULK_DEADLINE_MS;
+  const items = new Array(urls.length);
+  let nextIdx = 0;
+
+  async function runWorker() {
+    while (nextIdx < urls.length) {
+      const idx = nextIdx++;
+      const url = urls[idx];
+      if (Date.now() >= deadlineAt) {
+        items[idx] = {
+          originalUrl: url,
+          resolvedUrl: url,
+          cleanUrl: url,
+          platform: 'unknown',
+          affiliateUrl: url,
+          usedMethod: 'Quá thời gian xử lý hàng loạt',
+          error: 'Quá thời gian xử lý hàng loạt. Vui lòng tách bớt số lượng link mỗi lần dán.',
+          status: 'error'
+        };
+        continue;
+      }
+      items[idx] = await processSingleUrl(url, config);
+    }
+  }
+
+  const workerCount = Math.min(MAX_BULK_CONCURRENCY, urls.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
   let convertedText = inputText;
   const sortedItems = [...items].sort((a, b) => b.originalUrl.length - a.originalUrl.length);

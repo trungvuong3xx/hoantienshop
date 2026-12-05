@@ -257,13 +257,6 @@
     font-size: 13.5px;
   }
   #view-admin #admTabOrders .admin-filter-bar {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  #view-admin #admTabOrders .admin-filter-bar input {
-    grid-column: 1 / 2;
-    grid-row: 1;
-  }
-  #view-admin #admTabOrders .admin-filter-bar {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px;
   }
   #view-admin #admTabOrders .admin-filter-bar input {
@@ -739,6 +732,34 @@
     min-width: 0;
     height: 40px;
     font-size: 14px;
+  }
+
+  /* ===== 8C. LOYALTY V2 TABLES ON MOBILE (labeled rows, fixes MED-21) ===== */
+  #view-admin #admLoyaltyV2Mount .admin-data-table tr {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border-radius: 14px;
+  }
+  #view-admin #admLoyaltyV2Mount .admin-data-table td[data-label] {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    text-align: right;
+    font-size: 13px;
+  }
+  #view-admin #admLoyaltyV2Mount .admin-data-table td[data-label]::before {
+    display: block;
+    content: attr(data-label);
+    flex: 0 0 auto;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-muted, #64748b);
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
   }
 
   /* ===== 9. ACTION GROUPS & ICON-ONLY ELLIPSIS MENU ===== */
@@ -1518,8 +1539,8 @@
     align-items: center;
     gap: 10px;
     position: sticky;
-    top: 56px;
-    z-index: 24;
+    top: calc(var(--admin-header-height, 64px) + 54px);
+    z-index: 19;
     background: #ffffff;
     border: 1px solid #e2e8f0;
     border-radius: 13px;
@@ -1591,5 +1612,221 @@
   .adm-set-save-actions .btn {
     min-height: 44px;
     justify-content: center;
+  }
+}
+
+
+/* ==========================================================================
+   LILA ANALYTICS 2.0 (SUB-TABS, 3 FUNNELS, DELTA KPIS, DEVICES & WEBVIEW)
+   ========================================================================== */
+.adm-an-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  margin: 12px 0 16px;
+  background: #f1f5f9;
+  border-radius: 12px;
+}
+
+.adm-an-subtab {
+  border: none;
+  background: transparent;
+  padding: 8px 13px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #475569;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.adm-an-subtab:hover {
+  color: #0f172a;
+}
+
+.adm-an-subtab.active {
+  background: #ffffff;
+  color: #ee4d2d;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+.adm-an-subpane {
+  display: none;
+}
+
+.adm-an-subpane.active {
+  display: block;
+}
+
+.adm-an-kpi-sub {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  line-height: 1.3;
+}
+
+.adm-an-kpi-sub.is-up { color: #15803d; }
+.adm-an-kpi-sub.is-down { color: #b91c1c; }
+.adm-an-kpi-sub.is-flat { color: #64748b; }
+
+button.adm-an-source-chip {
+  cursor: pointer;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+button.adm-an-source-chip:hover,
+button.adm-an-source-chip.is-active {
+  border-color: #ee4d2d;
+  background: #fff5f2;
+  color: #c2410c;
+}
+
+.adm-an-funnels-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.adm-an-funnel-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.adm-an-fn-card-head h4 {
+  margin: 0 0 3px;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.adm-an-fn-card-head p {
+  margin: 0;
+  font-size: 11.5px;
+  color: #64748b;
+  line-height: 1.35;
+}
+
+.adm-an-fn-rates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.adm-an-fn-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.adm-an-fn-pill.is-cr {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.adm-an-fn-pill.is-drop {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.adm-an-devices-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.adm-an-dev-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.adm-an-dev-card h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.adm-an-dev-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.adm-an-dev-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.adm-an-wv-tag {
+  font-style: normal;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #b45309;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.adm-an-funnel-fill.is-warn {
+  background: linear-gradient(90deg, #f59e0b 0%, #d97706 100%);
+}
+
+.adm-an-two-col-rt {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.adm-an-rt-card,
+.adm-an-members-card {
+  min-width: 0;
+}
+
+@media (max-width: 1024px) {
+  .adm-an-funnels-grid,
+  .adm-an-devices-grid,
+  .adm-an-two-col-rt {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .adm-an-subtabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .adm-an-subtab {
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-size: 12.5px;
+    padding: 7px 11px;
   }
 }

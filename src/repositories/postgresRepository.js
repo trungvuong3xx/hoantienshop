@@ -1,19 +1,28 @@
 const { mapOrderRow } = require('../services/orderMapper');
+const { mapUserRow } = require('../services/userMapper');
 const logger = require('../utils/logger');
 const { sanitizeUser, getPgPool } = require('../services/dbService');
 const { buildVietQrImageUrl } = require('../utils/securityMiddleware');
 
 /**
+ * Escape LIKE wildcards (%, _, \) so user search input is treated literally with ESCAPE '\\'.
+ */
+function escapeLikePattern(value) {
+  return String(value || '').replace(/[\\%_]/g, '\\$&');
+}
+
+/**
  * Normalize pagination parameters (page, limit, offset) safely.
+ * Floors fractional inputs and clamps both page & limit to >= 1 to avoid 0/NaN/negative offset.
  */
 function normalizePagination({ page = 1, limit = 50, maxLimit = 200, defaultLimit = 50 } = {}) {
   const rawLimit = Number(limit);
   const safeLimit =
     Number.isFinite(rawLimit) && rawLimit > 0
-      ? Math.min(maxLimit, Math.round(rawLimit))
+      ? Math.min(maxLimit, Math.max(1, Math.floor(rawLimit)))
       : defaultLimit;
   const rawPage = Number(page);
-  const safePage = Number.isFinite(rawPage) && rawPage > 0 ? Math.round(rawPage) : 1;
+  const safePage = Number.isFinite(rawPage) && rawPage > 0 ? Math.max(1, Math.floor(rawPage)) : 1;
   const offset = (safePage - 1) * safeLimit;
   return { page: safePage, limit: safeLimit, offset };
 }
@@ -62,9 +71,17 @@ async function queryOrdersPaginated(db, opts = {}) {
     try {
       const conditions = [];
       const params = [];
-      if (userId) {
+      if (userId && userCode) {
+        params.push(userId, userCode);
+        conditions.push(
+          `(user_id = $${params.length - 1} OR (user_id IS NULL AND UPPER(COALESCE(user_code, '')) = UPPER($${params.length})))`
+        );
+      } else if (userId) {
         params.push(userId);
         conditions.push(`user_id = $${params.length}`);
+      } else if (userCode) {
+        params.push(userCode);
+        conditions.push(`(user_id IS NULL AND UPPER(COALESCE(user_code, '')) = UPPER($${params.length}))`);
       }
       if (status === 'pending') {
         conditions.push(`LOWER(COALESCE(status, 'pending')) NOT IN ('approved', 'cancelled')`);
@@ -87,10 +104,10 @@ async function queryOrdersPaginated(db, opts = {}) {
         conditions.push(`created_at <= $${params.length}`);
       }
       if (q) {
-        params.push(`%${q}%`);
+        params.push(`%${escapeLikePattern(q)}%`);
         const pIdx = params.length;
         conditions.push(
-          `(LOWER(order_sn) LIKE $${pIdx} OR LOWER(COALESCE(product_name, '')) LIKE $${pIdx} OR LOWER(COALESCE(user_code, '')) LIKE $${pIdx} OR LOWER(COALESCE(click_id, '')) LIKE $${pIdx})`
+          `(LOWER(order_sn) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(product_name, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(user_code, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(click_id, '')) LIKE $${pIdx} ESCAPE '\\')`
         );
       }
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -320,19 +337,34 @@ async function countUserOrderStatuses(db, opts = {}) {
   logger.logEnter('countUserOrderStatuses', { hasQuery: Boolean(q), platform });
 
   const pool = opts.preferSql ? getPgPool() : null;
-  if (pool && userId) {
+  if (pool && (userId || userCode)) {
     try {
-      const params = [userId];
-      let whereClause = 'WHERE user_id = $1';
+      const conditions = [];
+      const params = [];
+      if (userId && userCode) {
+        params.push(userId, userCode);
+        conditions.push(
+          `(user_id = $${params.length - 1} OR (user_id IS NULL AND UPPER(COALESCE(user_code, '')) = UPPER($${params.length})))`
+        );
+      } else if (userId) {
+        params.push(userId);
+        conditions.push(`user_id = $${params.length}`);
+      } else {
+        params.push(userCode);
+        conditions.push(`(user_id IS NULL AND UPPER(COALESCE(user_code, '')) = UPPER($${params.length}))`);
+      }
       if (platform && ['shopee', 'tiktok'].includes(platform)) {
         params.push(platform);
-        whereClause += ` AND platform = $${params.length}`;
+        conditions.push(`platform = $${params.length}`);
       }
       if (q) {
-        params.push(`%${q}%`);
+        params.push(`%${escapeLikePattern(q)}%`);
         const pIdx = params.length;
-        whereClause += ` AND (LOWER(order_sn) LIKE $${pIdx} OR LOWER(COALESCE(product_name, '')) LIKE $${pIdx} OR LOWER(COALESCE(user_code, '')) LIKE $${pIdx} OR LOWER(COALESCE(click_id, '')) LIKE $${pIdx})`;
+        conditions.push(
+          `(LOWER(order_sn) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(product_name, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(user_code, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(click_id, '')) LIKE $${pIdx} ESCAPE '\\')`
+        );
       }
+      const whereClause = `WHERE ${conditions.join(' AND ')}`;
       const res = await pool.query(
         `SELECT LOWER(COALESCE(status, 'pending')) AS norm_status, COUNT(*)::int AS cnt FROM orders ${whereClause} GROUP BY 1`,
         params
@@ -383,11 +415,123 @@ async function countUserOrderStatuses(db, opts = {}) {
   return counts;
 }
 
+/**
+ * Async SQL-first paginated user query with safe LIKE escaping and automatic memory fallback.
+ */
+async function queryUsersPaginatedSql(db, opts = {}) {
+  const { page, limit } = normalizePagination(opts);
+  const q = String(opts.q || '').trim().toLowerCase();
+  const includeDeleted = Boolean(opts.includeDeleted);
+  const pool = opts.preferSql ? getPgPool() : null;
+  if (pool) {
+    try {
+      const conditions = [];
+      const params = [];
+      if (!includeDeleted) conditions.push('COALESCE(is_deleted, FALSE) = FALSE');
+      if (q) {
+        params.push(`%${escapeLikePattern(q)}%`);
+        const pIdx = params.length;
+        conditions.push(
+          `(LOWER(COALESCE(code, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(name, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(phone, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(email, '')) LIKE $${pIdx} ESCAPE '\\')`
+        );
+      }
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      const countRes = await pool.query(`SELECT COUNT(*)::int AS total FROM users ${whereClause}`, params);
+      const total = Number(countRes.rows[0]?.total || 0);
+      const pagination = buildPaginationMeta(total, page, limit);
+      const offset = (pagination.page - 1) * pagination.limit;
+      const listRes = await pool.query(
+        `SELECT * FROM users ${whereClause} ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, pagination.limit, offset]
+      );
+      return { items: listRes.rows.map((r) => sanitizeUser(mapUserRow(r))), pagination };
+    } catch (err) {
+      logger.warning('queryUsersPaginatedSql', 'SQL fallback to in-memory state', { error: err.message });
+    }
+  }
+  return queryUsersPaginated(db, opts);
+}
+
+function mapWithdrawalRow(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    userCode: row.user_code || '',
+    userName: row.user_name || '',
+    userPhone: row.user_phone || '',
+    amount: Math.round(Number(row.amount || 0)),
+    method: row.method || 'bank',
+    bankName: row.bank_name || '',
+    bankAccount: row.bank_account || '',
+    bankOwner: row.bank_owner || '',
+    status: row.status || 'pending',
+    idempotencyKey: row.idempotency_key || null,
+    archivedAt: row.archived_at ? new Date(row.archived_at).toISOString() : null,
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
+    processedAt: row.processed_at ? new Date(row.processed_at).toISOString() : null
+  };
+}
+
+/**
+ * Async SQL-first paginated withdrawal query with VietQR enrichment, safe LIKE escaping, and memory fallback.
+ */
+async function queryWithdrawalsPaginatedSql(db, opts = {}) {
+  const { page, limit } = normalizePagination(opts);
+  const q = String(opts.q || '').trim().toLowerCase();
+  const status = String(opts.status || '').trim().toLowerCase();
+  const userId = opts.userId ? String(opts.userId) : '';
+  const pool = opts.preferSql ? getPgPool() : null;
+  if (pool) {
+    try {
+      const conditions = ['archived_at IS NULL'];
+      const params = [];
+      if (userId) {
+        params.push(userId);
+        conditions.push(`user_id = $${params.length}`);
+      }
+      if (status && ['pending', 'paid', 'rejected'].includes(status)) {
+        params.push(status);
+        conditions.push(`LOWER(COALESCE(status, '')) = $${params.length}`);
+      }
+      if (q) {
+        params.push(`%${escapeLikePattern(q)}%`);
+        const pIdx = params.length;
+        conditions.push(
+          `(LOWER(id) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(user_code, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(user_name, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(user_phone, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(bank_name, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(bank_account, '')) LIKE $${pIdx} ESCAPE '\\')`
+        );
+      }
+      const whereClause = `WHERE ${conditions.join(' AND ')}`;
+      const countRes = await pool.query(`SELECT COUNT(*)::int AS total FROM withdrawals ${whereClause}`, params);
+      const total = Number(countRes.rows[0]?.total || 0);
+      const pagination = buildPaginationMeta(total, page, limit);
+      const offset = (pagination.page - 1) * pagination.limit;
+      const listRes = await pool.query(
+        `SELECT * FROM withdrawals ${whereClause} ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, pagination.limit, offset]
+      );
+      const items = listRes.rows.map((row) => {
+        const w = mapWithdrawalRow(row);
+        return {
+          ...w,
+          vietQrUrl: buildVietQrImageUrl(w.bankName, w.bankAccount, w.amount, w.bankOwner, `Hoan tien ${w.userCode}`)
+        };
+      });
+      return { items, pagination };
+    } catch (err) {
+      logger.warning('queryWithdrawalsPaginatedSql', 'SQL fallback to in-memory state', { error: err.message });
+    }
+  }
+  return queryWithdrawalsPaginated(db, opts);
+}
+
 module.exports = {
+  escapeLikePattern,
   normalizePagination,
   queryOrdersPaginated,
   computeOrderStatusCounts,
   countUserOrderStatuses,
   queryUsersPaginated,
-  queryWithdrawalsPaginated
+  queryUsersPaginatedSql,
+  queryWithdrawalsPaginated,
+  queryWithdrawalsPaginatedSql
 };

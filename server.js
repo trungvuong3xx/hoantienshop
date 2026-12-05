@@ -1,41 +1,8 @@
-const fs = require('fs');
 const path = require('path');
+const { loadEnvConfig } = require('./src/utils/loadEnv');
 
-// ================= ENVIRONMENT LOADER (.env with quotes, export, and comments support) =================
-function loadEnvConfig() {
-  if (process.env.NODE_ENV === 'test') return;
-  const envPath = path.join(__dirname, '.env');
-  if (!fs.existsSync(envPath)) return;
-  try {
-    const envContent = fs.readFileSync(envPath, 'utf8');
-    for (const rawLine of envContent.split(/\r?\n/)) {
-      let line = rawLine.trim();
-      if (!line || line.startsWith('#')) continue;
-      if (line.startsWith('export ')) {
-        line = line.slice(7).trim();
-      }
-      const eqIdx = line.indexOf('=');
-      if (eqIdx === -1) continue;
-      const k = line.slice(0, eqIdx).trim();
-      let v = line.slice(eqIdx + 1).trim();
-
-      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-        v = v.slice(1, -1);
-      } else {
-        const commentIdx = v.indexOf(' #');
-        if (commentIdx !== -1) {
-          v = v.slice(0, commentIdx).trim();
-        }
-      }
-      if (!process.env[k]) {
-        process.env[k] = v;
-      }
-    }
-  } catch (err) {
-    // Non-blocking for cloud environments where env is injected by host
-  }
-}
-loadEnvConfig();
+// ================= ENVIRONMENT LOADER (shared src/utils/loadEnv.js) =================
+loadEnvConfig({ envPath: path.join(__dirname, '.env') });
 
 const express = require('express');
 const crypto = require('crypto');
@@ -49,19 +16,27 @@ const { ensureDbLoaded, getDatabaseStatus, initPostgresIfConfigured } = require(
 const app = express();
 const PORT = process.env.PORT || 3456;
 
-// Distributed request tracing middleware attaching requestId to response and AsyncLocalStorage
+// Distributed request tracing middleware attaching validated requestId to response and AsyncLocalStorage
 app.use((req, res, next) => {
-  const requestId = req.headers['x-request-id'] || crypto.randomUUID();
+  const rawReqId = typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'].trim() : '';
+  const requestId = /^[A-Za-z0-9._-]{1,64}$/.test(rawReqId) ? rawReqId : crypto.randomUUID();
   req.requestId = requestId;
   res.setHeader('X-Request-Id', requestId);
   logger.runWithRequestContext({ requestId }, () => next());
 });
 
-// Configurable trust proxy based on deployment environment (1 on Vercel, loopback locally)
-const trustProxyConfig = process.env.TRUST_PROXY
-  ? (process.env.TRUST_PROXY === 'true' ? true : (isNaN(process.env.TRUST_PROXY) ? process.env.TRUST_PROXY : parseInt(process.env.TRUST_PROXY, 10)))
-  : (process.env.VERCEL ? 1 : false);
-app.set('trust proxy', trustProxyConfig);
+// Configurable trust proxy based on deployment environment (1 on Vercel, loopback/false locally)
+function parseTrustProxyConfig(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return process.env.VERCEL ? 1 : false;
+  }
+  const normalized = String(raw).trim().toLowerCase();
+  if (normalized === 'false' || normalized === '0') return false;
+  if (normalized === 'true') return true;
+  if (/^\d+$/.test(normalized)) return parseInt(normalized, 10);
+  return String(raw).trim();
+}
+app.set('trust proxy', parseTrustProxyConfig(process.env.TRUST_PROXY));
 
 // Security headers via Helmet + strict no-referrer to hide cashback site origin from Shopee/TikTok
 app.use(
@@ -98,21 +73,32 @@ app.use(
   })
 );
 
-// CORS origin whitelist: restrict strictly to authorized origins and official hoantienshop preview deployments
-const defaultOrigins = [
-  'https://hoantiensan.online',
-  'https://www.hoantiensan.online',
-  'https://hoantienshop.vercel.app',
-  'http://localhost:3456',
-  'http://127.0.0.1:3456'
-];
+// CORS origin whitelist: restrict strictly to authorized origins (no prod wildcard or localhost)
+const IS_PROD_SERVER = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
+const defaultOrigins = IS_PROD_SERVER
+  ? [
+      'https://hoantiensan.online',
+      'https://www.hoantiensan.online',
+      'https://hoantienshop.vercel.app'
+    ]
+  : [
+      'https://hoantiensan.online',
+      'https://www.hoantiensan.online',
+      'https://hoantienshop.vercel.app',
+      'http://localhost:3456',
+      'http://127.0.0.1:3456'
+    ];
 const allowedOrigins = (process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',') : defaultOrigins)
   .map((o) => o.trim())
   .filter(Boolean);
+const activePreviewOrigin =
+  process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_URL
+    ? `https://${String(process.env.VERCEL_URL).trim().replace(/^https?:\/\//i, '')}`
+    : '';
 
 app.use((req, res, next) => {
-  const fullPath = req.originalUrl || req.path || '';
-  if (fullPath.startsWith('/api/webhooks/')) {
+  const fullPathLower = String(req.originalUrl || req.path || '').toLowerCase();
+  if (fullPathLower.startsWith('/api/webhooks/')) {
     return next();
   }
   return cors({
@@ -131,7 +117,7 @@ app.use((req, res, next) => {
       if (!origin) {
         return callback(null, true);
       }
-      if (allowedOrigins.includes(origin)) {
+      if (allowedOrigins.includes(origin) || (activePreviewOrigin && origin === activePreviewOrigin)) {
         return callback(null, true);
       }
       try {
@@ -139,16 +125,12 @@ app.use((req, res, next) => {
         const reqHost = String(typeof req.get === 'function' ? req.get('host') : req.headers?.host || '')
           .split(',')[0]
           .trim();
-        if (reqHost && parsedOrigin.host === reqHost) {
+        const expectedProtocol = `${req.protocol || (req.secure ? 'https' : 'http')}:`;
+        if (reqHost && parsedOrigin.host === reqHost && parsedOrigin.protocol === expectedProtocol) {
           return callback(null, true);
         }
       } catch {
         // Ignore malformed Origin header
-      }
-      // Allow only preview deployments belonging to this specific project (hoantienshop-*.vercel.app)
-      const isProjectVercelPreview = /^https:\/\/hoantienshop(-[a-z0-9-]+)?\.vercel\.app$/i.test(origin);
-      if (isProjectVercelPreview) {
-        return callback(null, true);
       }
       const corsErr = new Error('Origin not allowed by CORS');
       corsErr.status = 403;
@@ -167,7 +149,8 @@ app.use(
   })
 );
 
-// CSRF protection middleware for cookie-authenticated API mutations
+// CSRF protection middleware for cookie-authenticated API mutations (mounted once per app)
+app.locals._csrfGuardMounted = true;
 app.use(createCsrfGuard({ allowedOrigins }));
 
 // Serve frontend static assets with strict revalidation for mutable shell files
@@ -185,11 +168,13 @@ app.use(express.static(path.join(__dirname, 'public'), {
   }
 }));
 
-// Ensure Postgres is ready before serving API or health checks
+// Ensure Postgres is ready before serving API or health checks (case-insensitive path check)
 app.use(async (req, res, next) => {
-  if (req.path.startsWith('/api') || req.path.startsWith('/go')) {
+  const lowerPath = String(req.path || '').toLowerCase();
+  if (lowerPath.startsWith('/api') || lowerPath.startsWith('/go')) {
     try {
       await initPostgresIfConfigured();
+      req._pgInitChecked = true;
     } catch (err) {
       logger.error('server', 'Postgres startup error', { error: err.message });
       if (process.env.DATABASE_URL || process.env.POSTGRES_URL) {
@@ -202,20 +187,24 @@ app.use(async (req, res, next) => {
   next();
 });
 
-// Readiness and liveness health check
+// Readiness and liveness health check (MED-02: never run O(U*L) ledger audit or leak PII on public health)
 app.get('/api/health', (req, res) => {
   logger.logEnter('GET /api/health');
   try {
-    const db = ensureDbLoaded();
-    const dbStatus = typeof getDatabaseStatus === 'function' ? getDatabaseStatus() : { status: 'ok' };
+    ensureDbLoaded();
+    const dbStatus = typeof getDatabaseStatus === 'function' ? getDatabaseStatus({ includeAudit: false }) : { mode: 'ok', isPersistentOnCloud: false };
+    const expectsPostgres = Boolean(process.env.DATABASE_URL || process.env.POSTGRES_URL);
 
-    // If DATABASE_URL is configured, ensure Postgres is active
-    if (process.env.DATABASE_URL && dbStatus.mode !== 'postgres') {
-      logger.warning('GET /api/health', 'Database Postgres chưa sẵn sàng', dbStatus);
+    // If DATABASE_URL/POSTGRES_URL is configured, ensure Postgres is active and initialized
+    if (expectsPostgres && !dbStatus.isPersistentOnCloud) {
+      logger.warning('GET /api/health', 'Database Postgres chưa sẵn sàng', { mode: dbStatus.mode });
       return res.status(503).json({
         status: 'degraded',
         message: 'Cơ sở dữ liệu đang khởi tạo hoặc chưa sẵn sàng',
-        database: dbStatus,
+        database: {
+          mode: dbStatus.mode,
+          isPersistent: false
+        },
         time: new Date().toISOString()
       });
     }
@@ -256,7 +245,7 @@ app.get('*', (req, res) => {
 });
 
 // Global error handling middleware (differentiate status codes and avoid leaking internals)
-app.use((err, req, res, next) => {
+app.use((err, req, res, _next) => {
   logger.error('server', 'Unhandled error', {
     name: err.name,
     message: err.message,
@@ -295,9 +284,18 @@ if (require.main === module) {
   });
 
   process.on('uncaughtException', (err) => {
-    logger.error('process', 'Uncaught Exception', {
+    logger.error('process', 'Uncaught Exception — shutting down server cleanly', {
       error: err ? err.stack || err.message : 'Unknown error'
     });
+    if (!process.env.VERCEL && process.env.NODE_ENV !== 'test') {
+      const forceTimer = setTimeout(() => process.exit(1), 3000);
+      if (typeof forceTimer.unref === 'function') forceTimer.unref();
+      try {
+        server.close(() => process.exit(1));
+      } catch {
+        process.exit(1);
+      }
+    }
   });
 
   initPostgresIfConfigured().catch((err) => {

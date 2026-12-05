@@ -300,8 +300,20 @@ async function run() {
     const fnJson = await fnRes.json();
     assert.strictEqual(fnJson.steps.length, 6);
     assert.strictEqual(fnJson.approvedCashback, 25000);
+    assert(Array.isArray(fnJson.funnels) && fnJson.funnels.length === 3, 'Analytics 2.0 must return 3 coherent funnels');
+    assert.strictEqual(fnJson.funnels[0].id, 'traffic_to_action');
+    assert.strictEqual(fnJson.funnels[1].id, 'affiliate');
+    assert.strictEqual(fnJson.funnels[2].id, 'cashback');
 
-    const trRes = await fetch(`${base}/api/admin/analytics/trend?range=7`, {
+    const devRes = await fetch(`${base}/api/admin/analytics/devices?range=30`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.strictEqual(devRes.status, 200);
+    const devJson = await devRes.json();
+    assert.strictEqual(devJson.ok, true);
+    assert(Array.isArray(devJson.browsers) && devJson.browsers.some((b) => b.key === 'Zalo WebView'), 'Devices API must detect Zalo WebView');
+
+    const trRes = await fetch(`${base}/api/admin/analytics/trend?range=7&source=zalo`, {
       headers: { Authorization: `Bearer ${adminToken}` }
     });
     assert.strictEqual(trRes.status, 200);
@@ -314,7 +326,9 @@ async function run() {
     assert.strictEqual(csvRes.status, 200);
     const csvBuf = Buffer.from(await csvRes.arrayBuffer());
     assert(csvBuf[0] === 0xef && csvBuf[1] === 0xbb && csvBuf[2] === 0xbf, 'CSV wire bytes must start with UTF-8 BOM');
-    assert(csvBuf.toString('utf8').includes('UAN001'), 'CSV must include member code');
+    const csvStr = csvBuf.toString('utf8');
+    assert(csvStr.includes('UAN001'), 'CSV must include member code');
+    assert(!csvStr.includes('0901112233'), 'CSV must mask raw phone PII by default');
 
     // Stage 3: Extended filters (yesterday, 90d, source, device) + Pagination total/hasMore
     const ovFiltered = await fetch(`${base}/api/admin/analytics/overview?range=90&source=zalo&device=mobile`, {

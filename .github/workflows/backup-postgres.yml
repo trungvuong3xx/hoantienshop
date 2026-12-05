@@ -1,5 +1,8 @@
 name: Daily Encrypted PostgreSQL Backup
 
+permissions:
+  contents: read
+
 on:
   schedule:
     # Run daily at 02:30 UTC (09:30 Asia/Ho_Chi_Minh)
@@ -9,6 +12,7 @@ on:
 jobs:
   backup:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check backup secrets
         id: check_secrets
@@ -17,11 +21,10 @@ jobs:
           BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
         run: |
           if [ -z "$DATABASE_URL" ] || [ -z "$BACKUP_ENCRYPTION_KEY" ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping backup: DATABASE_URL or BACKUP_ENCRYPTION_KEY secret is not configured."
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "::error::Backup failed: DATABASE_URL or BACKUP_ENCRYPTION_KEY secret is not configured in GitHub Actions Secrets."
+            exit 1
           fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Install PostgreSQL 18 client
         if: steps.check_secrets.outputs.ready == 'true'
@@ -41,17 +44,32 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
         run: |
+          set -euo pipefail
           STAMP=$(date -u +%Y%m%d_%H%M%S)
           DUMP_FILE="hoantiensan_${STAMP}.sql.gz"
           ENC_FILE="${DUMP_FILE}.enc"
-          pg_dump "$DATABASE_URL" --no-owner --no-acl --format=plain | gzip -9 > "$DUMP_FILE"
+          pg_dump "$DATABASE_URL" --no-owner --no-acl --lock-wait-timeout=30000 --format=plain | gzip -9 > "$DUMP_FILE"
+          # Integrity gate: a failed/empty dump must never be uploaded as a "successful" backup.
+          DUMP_BYTES=$(stat -c%s "$DUMP_FILE")
+          if [ "$DUMP_BYTES" -lt 2048 ]; then
+            echo "Backup dump is suspiciously small (${DUMP_BYTES} bytes)." >&2
+            exit 1
+          fi
+          gzip -t "$DUMP_FILE"
+          SQL_FILE="${DUMP_FILE%.gz}"
+          gzip -dc "$DUMP_FILE" > "$SQL_FILE"
+          grep -q "PostgreSQL database dump" "$SQL_FILE"
+          grep -q "CREATE TABLE public.ledger" "$SQL_FILE"
+          rm -f "$SQL_FILE"
           openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -in "$DUMP_FILE" -out "$ENC_FILE" -pass env:BACKUP_ENCRYPTION_KEY
+          # Verify the encrypted artifact can be decrypted back to the same gzip stream.
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in "$ENC_FILE" -pass env:BACKUP_ENCRYPTION_KEY | cmp - "$DUMP_FILE"
           rm -f "$DUMP_FILE"
           echo "ENC_FILE=$ENC_FILE" >> "$GITHUB_ENV"
 
       - name: Upload encrypted backup artifact (30-day retention)
         if: steps.check_secrets.outputs.ready == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pg-backup-${{ github.run_id }}
           path: ${{ env.ENC_FILE }}

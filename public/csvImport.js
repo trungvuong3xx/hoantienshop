@@ -120,6 +120,9 @@
       attribution: index(['Sub_id1', 'sub id 1', 'sub_id', 'sub1', 'utm_source']),
       platform: index(['merchant', 'chiến dịch', 'platform']),
       product: index(['Tên Item', 'productName', 'product_name']),
+      itemId: index(['Item id', 'item_id']),
+      modelId: index(['ID Model', 'model_id']),
+      itemCommission: index(['Tổng hoa hồng sản phẩm(₫)', 'total item commission']),
       itemStatus: index(['Trạng thái sản phẩm liên kết']),
       mcnFee: index(['Phí quản lý MCN(₫)'])
     };
@@ -127,7 +130,7 @@
     const groups = new Map(); let duplicateRows = 0;
     const eventTime = reportTime(filename);
     const isShopeeSchema = eventTime !== null || (columns.itemStatus !== undefined && columns.mcnFee !== undefined);
-    const moneyOpts = { dotIsDecimal: inferDotDecimalMode(records, [columns.commission, columns.amount, columns.mcnFee], isShopeeSchema) };
+    const moneyOpts = { dotIsDecimal: inferDotDecimalMode(records, [columns.commission, columns.amount, columns.itemCommission, columns.mcnFee], isShopeeSchema) };
     for (let i = 1; i < records.length; i++) {
       const cells = records[i];
       if (cells.length !== headers.length) throw new Error(`Dòng ${i + 1}: số cột không khớp tiêu đề.`);
@@ -139,22 +142,145 @@
         if (columns.itemStatus !== undefined && statusOf(val('itemStatus')) !== status) throw new Error('Trạng thái đơn và sản phẩm khác nhau; cần đối soát riêng.');
         if (columns.mcnFee !== undefined && money(val('mcnFee'), 'Phí quản lý MCN', moneyOpts) !== 0) throw new Error('Đơn có phí MCN; cần xác nhận cơ sở chia hoa hồng trước khi nhập.');
         const merchant = val('platform').toLowerCase();
-        const row = {
-          orderSn, status, platform: merchant.includes('tiktok') ? 'tiktok' : 'shopee',
+        const rawOrderCommission = money(val('commission'), 'Tổng hoa hồng đơn hàng', moneyOpts);
+        const rawOrderAmount = money(val('amount'), 'Giá trị đơn hàng', moneyOpts);
+        const rawItemCommission = columns.itemCommission !== undefined && val('itemCommission') !== ''
+          ? money(val('itemCommission'), 'Tổng hoa hồng sản phẩm', moneyOpts)
+          : null;
+        const itemIdentity = `${val('itemId')}|${val('modelId')}`;
+        const productName = val('product').slice(0, 150);
+        const entry = {
+          lineNo: i + 1,
+          orderSn,
+          status,
+          platform: merchant.includes('tiktok') ? 'tiktok' : 'shopee',
           userCode: val('attribution') || 'GUEST',
-          totalCommission: Math.round(money(val('commission'), 'Tổng hoa hồng đơn hàng', moneyOpts)),
-          orderAmount: Math.round(money(val('amount'), 'Giá trị đơn hàng', moneyOpts)),
-          productName: val('product').slice(0, 150), eventTime
+          rawOrderCommission,
+          rawOrderAmount,
+          rawItemCommission,
+          totalCommission: Math.round(rawOrderCommission),
+          orderAmount: Math.round(rawOrderAmount),
+          productName,
+          itemIdentity,
+          signature: `${itemIdentity}|${rawOrderAmount}|${rawOrderCommission}|${rawItemCommission ?? ''}|${productName}`,
+          eventTime
         };
-        const groupKey = JSON.stringify([row.platform, orderSn]);
-        const old = groups.get(groupKey);
-        if (old) {
-          if (['status', 'userCode', 'totalCommission', 'orderAmount'].some(k => old[k] !== row[k])) throw new Error('Các dòng cùng mã đơn có trạng thái, chủ đơn hoặc tổng tiền khác nhau; không thể tự gộp.');
-          duplicateRows++;
-        } else groups.set(groupKey, row);
+        const groupKey = JSON.stringify([entry.platform, orderSn]);
+        if (!groups.has(groupKey)) groups.set(groupKey, []);
+        groups.get(groupKey).push(entry);
       } catch (error) { throw new Error(`Dòng ${i + 1}: ${error.message}`); }
     }
-    const rows = [...groups.values()];
+
+    const rows = [];
+    for (const entries of groups.values()) {
+      const first = entries[0];
+      if (entries.length === 1) {
+        rows.push({
+          orderSn: first.orderSn,
+          status: first.status,
+          platform: first.platform,
+          userCode: first.userCode,
+          totalCommission: first.totalCommission,
+          orderAmount: first.orderAmount,
+          productName: first.productName,
+          eventTime: first.eventTime
+        });
+        continue;
+      }
+
+      const conflictMsg = 'Các dòng cùng mã đơn có trạng thái, chủ đơn hoặc tổng tiền khác nhau; không thể tự gộp.';
+      const uniqueEntries = [];
+      const seenSignatures = new Set();
+      for (const e of entries) {
+        if (e.status !== first.status || e.userCode !== first.userCode) {
+          throw new Error(`Dòng ${e.lineNo}: ${conflictMsg}`);
+        }
+        if (seenSignatures.has(e.signature)) {
+          duplicateRows++;
+          continue;
+        }
+        seenSignatures.add(e.signature);
+        uniqueEntries.push(e);
+      }
+
+      if (uniqueEntries.length === 1) {
+        const only = uniqueEntries[0];
+        rows.push({
+          orderSn: only.orderSn,
+          status: only.status,
+          platform: only.platform,
+          userCode: only.userCode,
+          totalCommission: only.totalCommission,
+          orderAmount: only.orderAmount,
+          productName: only.productName,
+          eventTime: only.eventTime
+        });
+        continue;
+      }
+
+      const nonZeroOrdComms = uniqueEntries.filter(e => e.rawOrderCommission > 0);
+      const allSameComm = uniqueEntries.every(e => e.totalCommission === first.totalCommission);
+      const allSameAmt = uniqueEntries.every(e => e.orderAmount === first.orderAmount);
+      const itemKeys = uniqueEntries.map(e => e.itemIdentity).filter(k => k !== '|');
+      const hasDistinctItems = itemKeys.length === uniqueEntries.length && new Set(itemKeys).size === uniqueEntries.length;
+
+      // Case 1: Repeated order-level totals across rows (same commission and amount on every row)
+      if (allSameComm && allSameAmt && (nonZeroOrdComms.length === uniqueEntries.length || !isShopeeSchema || !hasDistinctItems)) {
+        duplicateRows += uniqueEntries.length - 1;
+        rows.push({
+          orderSn: first.orderSn,
+          status: first.status,
+          platform: first.platform,
+          userCode: first.userCode,
+          totalCommission: first.totalCommission,
+          orderAmount: first.orderAmount,
+          productName: first.productName,
+          eventTime: first.eventTime
+        });
+        continue;
+      }
+
+      // Case 2: Shopee multi-item order (order-level commission on 1 row, 0 on remaining item rows; per-item purchase value summed)
+      if (!isShopeeSchema) {
+        throw new Error(`Dòng ${uniqueEntries[1].lineNo}: ${conflictMsg}`);
+      }
+      if (nonZeroOrdComms.length > 1) {
+        throw new Error(`Dòng ${nonZeroOrdComms[1].lineNo}: ${conflictMsg}`);
+      }
+      if (columns.itemId !== undefined && !hasDistinctItems) {
+        const dupItem = uniqueEntries.find((e, idx) => idx > 0 && uniqueEntries.slice(0, idx).some(p => p.itemIdentity === e.itemIdentity && p.productName === e.productName));
+        if (dupItem) {
+          throw new Error(`Dòng ${dupItem.lineNo}: ${conflictMsg}`);
+        }
+      }
+
+      const orderCommRaw = nonZeroOrdComms.length === 1 ? nonZeroOrdComms[0].rawOrderCommission : 0;
+      if (orderCommRaw > 0 && columns.itemCommission !== undefined) {
+        const sumItemComm = uniqueEntries.reduce((sum, e) => sum + (e.rawItemCommission || 0), 0);
+        if (sumItemComm <= 0 || orderCommRaw > sumItemComm + 1) {
+          throw new Error(`Dòng ${uniqueEntries[1].lineNo}: ${conflictMsg}`);
+        }
+      }
+
+      const totalOrderAmount = Math.round(uniqueEntries.reduce((sum, e) => sum + e.rawOrderAmount, 0));
+      const bestProductEntry = uniqueEntries.reduce((best, e) => {
+        if (!e.productName) return best;
+        if (!best || !best.productName) return e;
+        return e.rawOrderAmount > best.rawOrderAmount ? e : best;
+      }, first);
+
+      duplicateRows += uniqueEntries.length - 1;
+      rows.push({
+        orderSn: first.orderSn,
+        status: first.status,
+        platform: first.platform,
+        userCode: first.userCode,
+        totalCommission: Math.round(orderCommRaw),
+        orderAmount: totalOrderAmount,
+        productName: bestProductEntry.productName,
+        eventTime: first.eventTime
+      });
+    }
     return { rows, sourceRows: records.length - 1, duplicateRows, totalEstComm: rows.reduce((sum, r) => sum + r.totalCommission, 0) };
   }
   return { parse, readRecords, money, reportTime };

@@ -84,6 +84,7 @@ function normalizeTikTokRawProduct(raw) {
     grossCommission,
     commissionRate,
     hasInventory: raw.has_inventory !== false,
+    stockStatus: raw.has_inventory === false ? 'out_of_stock' : raw.has_inventory === true ? 'in_stock' : 'unknown',
     sales: parseNumeric(raw.units_sold),
     rating: rawRating > 0 && rawRating <= 5 ? Number(rawRating.toFixed(1)) : 0,
     sold7d: 0,

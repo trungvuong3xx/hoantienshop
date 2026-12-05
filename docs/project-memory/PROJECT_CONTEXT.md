@@ -1,6 +1,6 @@
 # PROJECT CONTEXT — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-11-29  
+> **Cập nhật lần cuối:** 2026-12-05
 > **Nguồn xác minh:** Source code thực tế tại nhánh `main` (`server.js`, `package.json`, `vercel.json`, `src/`, `public/`, `.github/workflows/`).  
 > **Nguyên tắc:** Tài liệu này giúp nắm nhanh ngữ cảnh; **source code hiện tại luôn là chân lý tối thượng (source of truth)**.
 
@@ -14,7 +14,7 @@
 ## 2. Công nghệ & Thư viện cốt lõi
 * **Runtime:** Node.js (`^20.19.0 || ^22.13.0 || >=24`).
 * **Backend:** Express `^4.21.2`, `helmet ^8.3.0`, `cors ^2.8.5`, `pg ^8.23.1` (zero ORM, SQL thuần + in-memory cache đồng bộ phiên bản).
-* **Frontend:** Vanilla HTML/CSS/JS thuần (`public/index.html`, `public/app.js`, `public/styles.css`), không dùng bundler/framework nặng; lazy-load bundle Admin (`adminMobile.css`, `adminMobile.js`, `csvImport.js`, `tiktokReply.js`) và widget (`shibaCompanion.*`, `selectPopup.*`, `leaderboardShare.js`).
+* **Frontend:** Vanilla HTML/CSS/JS thuần (`public/index.html`, `public/app.js`, `public/styles.css`), không dùng bundler/framework nặng; lazy-load bundle Admin (`adminMobile.css`, `adminMobile.js`, `adminAnalytics.js`, `adminSettingsHub.js`, `csvImport.js`, `tiktokReply.js`), Trung tâm trợ giúp (`faq.js`) và widget (`shibaCompanion.*`, `selectPopup.*`, `leaderboardShare.js` sinh QR offline).
 * **Database:** PostgreSQL (Production chạy Neon Postgres) + fallback JSON file (`data/db.json`) hoặc memory cho local/unit test.
 * **Rate Limiting / Distributed Guard:** Upstash Redis REST API (fallback in-memory khi local/test).
 * **Storage (Avatar):** Vercel Blob / Supabase Storage / PostgreSQL fallback.
@@ -29,7 +29,8 @@
         ▼
 [Vercel Serverless (region: sin1, maxDuration: 30s) -> api/index.js -> server.js]
         │
-        ├── Route Layer: src/services/cashbackController.js (Auth, Convert, Compare, Wallet, Withdraw, Leaderboard, Admin, Webhooks, Cron)
+        ├── Auth Middleware: src/middleware/auth.js (Cookie/Bearer, requireAdmin, guardExpectedSession, adminApiLimiter, adminRevealLimiter)
+        ├── Route Layer: src/services/cashbackController.js + src/routes/{authRoutes,analyticsRoutes,webhookCronRoutes,adminSettingsRoutes,loyaltyRoutes}.js
         ├── Domain Services:
         │     ├── converterService.js / shopeeService.js / tiktokService.js / urlResolver.js
         │     ├── compare/* (Facade: tiktokCompareService.js -> compareEngine, productNormalizer, productMatcher, brandDictionary, compareCache, circuitBreaker, adapters/*)
@@ -60,8 +61,8 @@
   * `npm test` (toàn bộ bộ test trong `tests/run_all_tests.js`).
   * Kiểm thử chuyên biệt khi sửa module liên quan: `npm run test:browser`, `npm run test:csv:browser`, `npm run test:compare-accuracy`, `npm run test:postgres`.
 * **Deploy:** Push lên nhánh `main` $\rightarrow$ GitHub Actions chạy `verify.yml` & Vercel tự động deploy lên `https://hoantiensan.online` (region `sin1`).
-* **PWA Cache:** Khi sửa file trong `public/`, phải bump query version trong `public/index.html` và `CACHE_NAME` + `SHELL_ASSETS` trong `public/sw.js` (hiện tại: `lila-pwa-v69`, `styles.css?v=2.9.46`, `app.js?v=2.9.44`, `adminMobile.css?v=5`, `adminMobile.js?v=4`).
+* **PWA Cache:** Khi sửa file trong `public/`, phải bump query version trong `public/index.html` (hoặc loader trong `public/app.js`) và tăng `CACHE_NAME` + đồng bộ `SHELL_ASSETS`/`LAZY_ADMIN_PATHS` trong `public/sw.js` (hiện tại: `lila-pwa-v85`, shell: `styles.css?v=2.9.59`, `selectPopup.css?v=6`, `analytics.js?v=1.0.4`, `loyaltyRewards.js?v=2.0.2`, `sessionManager.js?v=1.0.3`, `app.js?v=2.9.58`, `selectPopup.js?v=5`; lazy-load: `adminMobile.css?v=9`, `adminMobile.js?v=6`, `adminAnalytics.js?v=1`, `adminSettingsHub.js?v=3`, `faq.js?v=1.0.1`, `leaderboardShare.js?v=2`, `csvImport.js?v=2.3.4`, `tiktokReply.js?v=2`, `shibaCompanion.css?v=8`, `shibaCompanion.js?v=7`).
 
-## 6. Trạng thái hiện tại (2026-11-29)
+## 6. Trạng thái hiện tại (2026-12-05)
 * **Production:** Hoạt động ổn định trên Vercel (`sin1`) + Neon PostgreSQL + Upstash Redis.
 * **Các tính năng đã chạy thực tế:** Dán link 1 chạm Shopee/TikTok, So sánh giá 2 chiều (động cơ `src/services/compare/*`), AccessTrade Postback 24/7 + API Sync + Vercel Cron (`0 3 * * *` UTC), Ví & Sổ cái Ledger, Rút tiền VietQR, VIP 4 hạng, Bảng xếp hạng (Đại Gia LiLa / Vua Hoàn Tiền), Giới thiệu bạn bè, Upload Avatar có crop, Thông báo chuông + Broadcast, Shiba Companion, iOS A2HS Bottom Sheet, Modal Quản lý thành viên (Desktop 2 cột / Mobile Bottom Sheet).

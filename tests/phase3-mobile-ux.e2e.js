@@ -119,9 +119,11 @@ const app = require('../server');
       () => document.querySelectorAll('#userOrdersTableBody tr').length === 3
     );
 
-    // 4. [HIGH-04] Wallet tab: 1-tap MoMo <-> Bank sync via custom mobile choice dialog
+    // 4. [HIGH-04] Wallet tab: 1-tap MoMo <-> Bank sync via mobile Withdraw Bottom Sheet + custom choice dialog
     await page.locator('#mobileBottomNav [data-nav="wallet"]').click();
     await page.locator('#walletAuthenticatedContent:not(.hidden)').waitFor();
+    await page.locator('#walletQuickWithdrawBtn').click();
+    await page.locator('#withdrawSheetOverlay.is-open').waitFor();
     assert.equal(await page.locator('#wdBankNameGroup').isVisible(), true);
 
     await page.locator('#wdMethodChoice').click();
@@ -135,6 +137,7 @@ const app = require('../server');
     await page.locator('.app-choice-option', { hasText: 'Chuyển khoản Ngân hàng' }).click();
     assert.equal(await page.locator('#wdBankNameGroup').isVisible(), true);
     assert.equal(await page.locator('#wdBankName').inputValue(), '');
+    await page.locator('#closeWithdrawSheetBtn').click();
 
     // 5. [MED-01] Account tab: Self-service Profile + MoMo save & Password change
     await page.locator('#mobileBottomNav [data-nav="account"]').click();

@@ -72,10 +72,11 @@ function buildShopeeRedirectLink(cleanUrl, affiliateId, subIdStr = '') {
 /**
  * Generic helper to call Shopee Affiliate Open API GraphQL without logging secrets/signatures.
  */
-async function callShopeeGraphql(query, appId, appSecret) {
+async function callShopeeGraphql(query, appId, appSecret, options = {}) {
   if (!appId || !appSecret) {
     throw new Error('Thiếu App ID hoặc Secret Key của Shopee Open API.');
   }
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 6000;
   const payload = JSON.stringify({ query });
   const timestamp = Math.floor(Date.now() / 1000).toString();
   const factor = `${appId.trim()}${timestamp}${payload}${appSecret.trim()}`;
@@ -89,9 +90,12 @@ async function callShopeeGraphql(query, appId, appSecret) {
       Authorization: authHeader
     },
     body: payload,
-    signal: AbortSignal.timeout(6000)
+    signal: AbortSignal.timeout(timeoutMs)
   });
 
+  if (!response.ok) {
+    throw new Error(`Shopee Open API trả về HTTP ${response.status}.`);
+  }
   const data = await response.json();
   logger.log('callShopeeGraphql', 'Shopee GraphQL response received', {
     httpStatus: response.status,
@@ -156,16 +160,23 @@ async function fetchShopeeProductOffer(itemId, appId, appSecret, shopId = null) 
     return cached;
   }
 
+  // Validate numeric digit strings directly instead of Number() (avoids >53-bit truncation / NaN injection — MED-17)
+  const cleanItemId = String(itemId || '').trim();
+  const cleanShopId = shopId !== null && shopId !== undefined ? String(shopId).trim() : '';
+  if (!/^\d{1,22}$/.test(cleanItemId)) {
+    return null;
+  }
+
   // Safe minimal fields query to prevent schema validation errors on optional fields
   const safeFields = 'itemId productName imageUrl price priceMin priceMax commissionRate';
   const tryQueries = [];
-  if (shopId && Number(shopId) > 0) {
+  if (/^\d{1,22}$/.test(cleanShopId) && cleanShopId !== '0') {
     tryQueries.push(
-      `{ productOfferV2(itemId: ${Number(itemId)}, shopId: ${Number(shopId)}, limit: 1) { nodes { ${safeFields} } } }`
+      `{ productOfferV2(itemId: ${cleanItemId}, shopId: ${cleanShopId}, limit: 1) { nodes { ${safeFields} } } }`
     );
   }
   tryQueries.push(
-    `{ productOfferV2(itemId: ${Number(itemId)}, limit: 1) { nodes { ${safeFields} } } }`
+    `{ productOfferV2(itemId: ${cleanItemId}, limit: 1) { nodes { ${safeFields} } } }`
   );
 
   for (const query of tryQueries) {
@@ -348,11 +359,12 @@ async function fetchAddlivetagProductData({ platform, itemId, url, apiKey }) {
 /**
  * Fetch conversion report from Shopee Open API for Cron auto-sync.
  */
-async function fetchShopeeConversionReport(appId, appSecret, limit = 50) {
+async function fetchShopeeConversionReport(appId, appSecret, limit = 50, options = {}) {
   const pageSize = Math.max(1, Math.min(500, Math.floor(Number(limit) || 50)));
   const nodes = [], cursors = new Set();
   let cursor = null;
-  const deadline = Date.now() + 22000;
+  const deadlineMs = Number(options.deadlineMs) > 0 ? Number(options.deadlineMs) : 22000;
+  const deadline = Date.now() + deadlineMs;
   for (let page = 0; page < 100 && Date.now() < deadline; page++) {
     const query = `{ conversionReport(limit: ${pageSize}${cursor ? ', scrollId: ' + JSON.stringify(cursor) : ''}) { nodes { conversionId purchaseTime totalCommission netCommission utmContent orders { orderId orderStatus items { itemId itemName itemPrice itemCommission } } } pageInfo { hasNextPage scrollId } } }`;
     const data = await callShopeeGraphql(query, appId, appSecret);
@@ -462,7 +474,7 @@ async function convertShopeeLink(cleanInfo, config = {}) {
 /**
  * Search Shopee products by keyword via official Shopee Open API productOfferV2.
  */
-async function searchShopeeProductOffersByKeyword(keyword, appId, appSecret, limit = 15) {
+async function searchShopeeProductOffersByKeyword(keyword, appId, appSecret, limit = 15, options = {}) {
   logger.logEnter('searchShopeeProductOffersByKeyword', {
     keywordLength: String(keyword || '').length,
     limit
@@ -495,7 +507,9 @@ async function searchShopeeProductOffersByKeyword(keyword, appId, appSecret, lim
   let lastErr = null;
   for (let i = 0; i < queries.length; i++) {
     try {
-      const data = await callShopeeGraphql(queries[i], cleanAppId, cleanSecret);
+      const data = await callShopeeGraphql(queries[i], cleanAppId, cleanSecret, {
+        timeoutMs: options.timeoutMs
+      });
       const rawNodes = Array.isArray(data?.productOfferV2?.nodes) ? data.productOfferV2.nodes : [];
       const normalized = rawNodes.map((node) => {
         const rawPrice = Number(node.priceMin || node.price || node.priceMax || 0);

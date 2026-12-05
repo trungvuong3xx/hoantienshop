@@ -64,14 +64,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link id="webFont" media="print" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=2.9.52" />
-  <link rel="stylesheet" href="/selectPopup.css?v=5" />
-  <script src="/analytics.js?v=1.0.2" defer></script>
-  <script src="/faq.js?v=1.0.0" defer></script>
-  <script src="/loyaltyRewards.js?v=2.0.0" defer></script>
-  <script src="/sessionManager.js?v=1.0.0" defer></script>
-  <script src="/app.js?v=2.9.49" defer></script>
-  <script src="/selectPopup.js?v=4" defer></script>
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" /></noscript>
+  <link rel="stylesheet" href="/styles.css?v=2.9.59" />
+  <link rel="stylesheet" href="/selectPopup.css?v=6" />
+  <script src="/analytics.js?v=1.0.4" defer></script>
+  <script src="/loyaltyRewards.js?v=2.0.2" defer></script>
+  <script src="/sessionManager.js?v=1.0.3" defer></script>
+  <script src="/app.js?v=2.9.58" defer></script>
+  <script src="/selectPopup.js?v=5" defer></script>
 </head>
 <body>
   <a href="#mainContent" class="skip-link">Chuyển đến nội dung chính</a>
@@ -478,6 +478,17 @@
             </div>
           </div>
         </div>
+
+        <!-- Recent affiliate clicks with attribution stage (lazy-loaded) -->
+        <details class="panel recent-clicks-panel" id="recentClicksPanel">
+          <summary class="recent-clicks-summary">
+            <span>Lượt bấm mua gần đây</span>
+            <span class="recent-clicks-hint">Kiểm tra link đã được ghi nhận chưa</span>
+          </summary>
+          <div class="recent-clicks-body" id="recentClicksBody" aria-live="polite">
+            <p class="recent-clicks-empty">Mở mục này để xem các lượt bấm mua của bạn trong 30 ngày gần đây.</p>
+          </div>
+        </details>
       </div>
 
       <!-- Order Detail Bottom Sheet (Mobile) / Centered Modal (Desktop) -->
@@ -1446,7 +1457,7 @@
           <div class="faq-item">
             <h4>2. Chính sách Bảo vệ Dữ liệu Cá nhân (Tuân thủ Nghị định 13/2023/NĐ-CP)</h4>
             <p>Chúng tôi chỉ thu thập các thông tin tối thiểu cần thiết để định danh ví hoàn tiền và thực hiện chuyển khoản chi trả cho bạn, bao gồm: Họ tên, Số điện thoại và Thông tin tài khoản nhận tiền hoàn (Ngân hàng/MoMo) do chính bạn cung cấp khi tạo yêu cầu rút tiền. Chúng tôi tuyệt đối không yêu cầu mật khẩu Shopee/TikTok hay mã OTP ngân hàng.</p>
-            <p style="margin-top:6px;font-size:13px;color:#475569;">Nhằm vận hành các dịch vụ kỹ thuật an toàn và minh bạch, hệ thống sử dụng các bên xử lý dữ liệu và đối tác dịch vụ bên thứ ba thiết yếu gồm: <strong>Google Fonts</strong> (tải phông chữ hiển thị giao diện), <strong>VietQR</strong> (tạo mã QR chuyển khoản chính xác), <strong>api.qrserver.com</strong> (tạo ảnh mã QR giới thiệu bạn bè), <strong>Cloudflare Turnstile</strong> (xác thực chống bot tự động và bảo vệ biểu mẫu), <strong>AddLiveTag</strong> (hỗ trợ chuyển đổi liên kết tiếp thị), cùng CDN chính thức của Shopee/TikTok (hiển thị hình ảnh sản phẩm). Người dùng có toàn quyền yêu cầu tra cứu, điều chỉnh hoặc rút lại sự đồng ý / xóa dữ liệu cá nhân bất kỳ lúc nào theo quy định của Nghị định 13/2023/NĐ-CP qua kênh hỗ trợ của chúng tôi.</p>
+            <p style="margin-top:6px;font-size:13px;color:#475569;">Nhằm vận hành các dịch vụ kỹ thuật an toàn và minh bạch, hệ thống sử dụng các bên xử lý dữ liệu và đối tác dịch vụ bên thứ ba thiết yếu gồm: <strong>Google Fonts</strong> (tải phông chữ hiển thị giao diện), <strong>VietQR</strong> (tạo mã QR chuyển khoản chính xác), <strong>Cloudflare Turnstile</strong> (xác thực chống bot tự động và bảo vệ biểu mẫu), <strong>AddLiveTag</strong> (hỗ trợ chuyển đổi liên kết tiếp thị), cùng CDN chính thức của Shopee/TikTok (hiển thị hình ảnh sản phẩm). Mã QR giới thiệu bạn bè được tạo trực tiếp trên trình duyệt (offline, không còn gửi liên kết sang api.qrserver.com). Người dùng có toàn quyền yêu cầu tra cứu, điều chỉnh hoặc rút lại sự đồng ý / xóa dữ liệu cá nhân bất kỳ lúc nào theo quy định của Nghị định 13/2023/NĐ-CP qua kênh hỗ trợ của chúng tôi.</p>
           </div>
           <div class="faq-item">
             <h4>3. Quy định Chống Gian lận & Rút tiền</h4>
@@ -1484,6 +1495,8 @@
           </button>
         </div>
       </div>
+
+      <div id="admHealthAlerts" class="admin-health-alerts hidden" role="status" aria-live="polite"></div>
 
       <!-- KPI Overview Cards -->
       <div class="stats-grid-4">
@@ -1653,7 +1666,7 @@
                 <label class="btn btn-outline btn-sm" style="cursor:pointer;">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                   <span>Nhập CSV Báo Cáo (Shopee / AccessTrade)</span>
-                  <input type="file" id="admCsvInput" accept=".csv" style="display:none;" />
+                  <input type="file" id="admCsvInput" accept=".csv" aria-label="Chọn tệp CSV đơn hàng để đối soát" style="display:none;" />
                 </label>
               </div>
             </div>
@@ -1927,140 +1940,206 @@
             <button type="button" class="btn btn-sm btn-secondary" id="admAnRetryBtn">Thử lại</button>
           </div>
 
-          <div class="adm-an-kpi-grid" id="admAnKpiGrid">
-            <div class="adm-an-kpi"><span>Unique Visitors</span><strong id="anKpiVisitors">0</strong></div>
-            <div class="adm-an-kpi"><span>Page Views</span><strong id="anKpiPageViews">0</strong></div>
-            <div class="adm-an-kpi"><span>Phiên truy cập</span><strong id="anKpiSessions">0</strong></div>
-            <div class="adm-an-kpi is-accent"><span>Click hợp lệ</span><strong id="anKpiValidClicks">0</strong></div>
-            <div class="adm-an-kpi is-shopee"><span>Click Shopee</span><strong id="anKpiShopeeClicks">0</strong></div>
-            <div class="adm-an-kpi is-tiktok"><span>Click TikTok</span><strong id="anKpiTiktokClicks">0</strong></div>
-            <div class="adm-an-kpi is-emerald"><span>Thành viên hoạt động</span><strong id="anKpiActiveMembers">0</strong></div>
-            <div class="adm-an-kpi"><span>Khách ẩn danh</span><strong id="anKpiAnonVisitors">0</strong></div>
+          <div class="adm-an-subtabs" id="admAnSubtabs" role="tablist" aria-label="Phân khu LiLa Analytics">
+            <button type="button" class="adm-an-subtab active" data-an-subtab="overview" role="tab" aria-selected="true">Tổng quan &amp; Xu hướng</button>
+            <button type="button" class="adm-an-subtab" data-an-subtab="funnels" role="tab" aria-selected="false">Phễu chuyển đổi (3 phễu)</button>
+            <button type="button" class="adm-an-subtab" data-an-subtab="sources_devices" role="tab" aria-selected="false">Nguồn &amp; Thiết bị</button>
+            <button type="button" class="adm-an-subtab" data-an-subtab="products" role="tab" aria-selected="false">Sản phẩm</button>
+            <button type="button" class="adm-an-subtab" data-an-subtab="members_rt" role="tab" aria-selected="false">Thành viên &amp; Real-time</button>
           </div>
 
-          <div class="adm-an-sources-wrap">
-            <div class="adm-an-sec-label">Nguồn truy cập</div>
-            <div class="adm-an-sources-strip" id="admAnSourcesStrip">
-              <span class="adm-an-muted">Đang tải dữ liệu...</span>
-            </div>
-          </div>
-
-          <!-- P1: DAILY TREND SVG CHART -->
-          <div class="adm-an-chart-wrap">
-            <div class="adm-an-sec-label">Xu hướng Visitors &amp; Valid Clicks theo ngày</div>
-            <div id="admAnTrendChart" class="adm-an-trend-chart">
-              <span class="adm-an-muted">Đang tải biểu đồ...</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- P1: REAL-TIME ANALYTICS (5-MIN ACTIVE WINDOW) & 7-STEP CONVERSION FUNNEL -->
-        <div class="adm-an-two-col">
-          <div class="panel adm-an-panel">
-            <div class="adm-an-sec-head">
-              <div>
-                <h3><span class="adm-an-live-dot" aria-hidden="true"></span> Real-time (5 phút qua)</h3>
-                <p class="adm-an-sub" id="admAnRealtimeSummary">Đang online: 0 người</p>
+          <!-- SUB-TAB 1: OVERVIEW & TREND -->
+          <div class="adm-an-subpane active" data-an-subpane="overview">
+            <div class="adm-an-kpi-grid" id="admAnKpiGrid">
+              <div class="adm-an-kpi" title="Số visitor_id duy nhất (đã loại bot & Admin) trong kỳ lọc">
+                <span>Unique Visitors</span>
+                <strong id="anKpiVisitors">0</strong>
+                <small class="adm-an-kpi-sub" id="anDeltaVisitors"></small>
               </div>
-              <select id="admAnRealtimeFilter" class="adm-an-select" aria-label="Lọc người online">
-                <option value="all">Tất cả</option>
-                <option value="members">Thành viên</option>
-                <option value="anonymous">Khách ẩn danh</option>
-              </select>
+              <div class="adm-an-kpi" title="Tổng lượt xem trang hợp lệ (đã chống trùng 2 giây & loại trang Admin)">
+                <span>Page Views</span>
+                <strong id="anKpiPageViews">0</strong>
+                <small class="adm-an-kpi-sub" id="anDeltaPageViews"></small>
+              </div>
+              <div class="adm-an-kpi" title="Số phiên truy cập (timeout trượt 30 phút, dùng chung đa tab)">
+                <span>Phiên truy cập</span>
+                <strong id="anKpiSessions">0</strong>
+                <small class="adm-an-kpi-sub" id="anDeltaSessions"></small>
+              </div>
+              <div class="adm-an-kpi is-accent" title="Tổng lượt click/tạo link hợp lệ (đã lọc bot, Admin & chống spam 30s)">
+                <span>Click hợp lệ</span>
+                <strong id="anKpiValidClicks">0</strong>
+                <small class="adm-an-kpi-sub" id="anDeltaClicks"></small>
+              </div>
+              <div class="adm-an-kpi is-shopee"><span>Click Shopee</span><strong id="anKpiShopeeClicks">0</strong></div>
+              <div class="adm-an-kpi is-tiktok"><span>Click TikTok</span><strong id="anKpiTiktokClicks">0</strong></div>
+              <div class="adm-an-kpi is-emerald"><span>Thành viên hoạt động</span><strong id="anKpiActiveMembers">0</strong></div>
+              <div class="adm-an-kpi"><span>Khách ẩn danh</span><strong id="anKpiAnonVisitors">0</strong></div>
             </div>
-            <div id="admAnRealtimeSessions" class="adm-an-rt-list"></div>
-            <div class="adm-an-sec-label" style="margin-top:12px">Click sản phẩm mới nhất</div>
-            <div id="admAnRealtimeClicks" class="adm-an-rt-list"></div>
-          </div>
 
-          <div class="panel adm-an-panel">
-            <div class="adm-an-sec-head">
-              <div>
-                <h3>🎯 Phễu chuyển đổi (7 bước)</h3>
-                <p class="adm-an-sub">Đối chiếu từ lượt truy cập đến đơn hàng Cashback thực tế</p>
+            <div class="adm-an-sources-wrap">
+              <div class="adm-an-sec-label">Nguồn truy cập (bấm vào nguồn để lọc nhanh)</div>
+              <div class="adm-an-sources-strip" id="admAnSourcesStrip">
+                <span class="adm-an-muted">Đang tải dữ liệu...</span>
               </div>
             </div>
-            <div id="admAnFunnelBody" class="adm-an-funnel-list">
+
+            <div class="adm-an-chart-wrap">
+              <div class="adm-an-sec-label">Xu hướng Visitors &amp; Valid Clicks theo ngày (UTC+7 — theo đúng bộ lọc đang chọn)</div>
+              <div id="admAnTrendChart" class="adm-an-trend-chart">
+                <span class="adm-an-muted">Đang tải biểu đồ...</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUB-TAB 2: 3 INDEPENDENT COHERENT CONVERSION FUNNELS -->
+          <div class="adm-an-subpane" data-an-subpane="funnels">
+            <div class="adm-an-sec-head">
+              <div>
+                <h3>🎯 3 Phễu chuyển đổi chuẩn hóa</h3>
+                <p class="adm-an-sub">Tách rõ đơn vị đếm (Người / Lượt tạo link / Đơn hàng) để tránh hiểu nhầm tỷ lệ chuyển đổi</p>
+              </div>
+            </div>
+            <div id="admAnFunnelBody" class="adm-an-funnels-grid">
               <span class="adm-an-muted">Đang tải phễu...</span>
             </div>
             <p class="adm-an-funnel-note">
-              Lưu ý: Lượt click không đồng nghĩa với lượt mua. Số đơn hàng và Cashback chỉ tính từ dữ liệu đối soát thực tế của sàn.
+              Lưu ý: Phễu 1 &amp; Phễu 2 tuân thủ 100% bộ lọc Nguồn/Thiết bị và đã loại trừ lượt Admin test &amp; Bot. Phễu 3 phản ánh toàn bộ đơn đối soát thực tế từ sàn trong kỳ.
             </p>
           </div>
-        </div>
 
-        <!-- PRIORITY #1: PER-MEMBER CLICK ACTIVITY TABLE -->
-        <div class="panel adm-an-panel">
-          <div class="adm-an-sec-head">
-            <div>
-              <h3>👥 Thành viên &amp; Hành vi Click sản phẩm</h3>
-              <p class="adm-an-sub">Bấm vào từng thành viên để xem chi tiết sản phẩm đã click, thời điểm, vị trí và nguồn đến</p>
+          <!-- SUB-TAB 3: TRAFFIC SOURCES & DEVICE / WEBVIEW BREAKDOWN -->
+          <div class="adm-an-subpane" data-an-subpane="sources_devices">
+            <div class="adm-an-sec-head">
+              <div>
+                <h3>🌐 Hiệu quả theo Nguồn truy cập</h3>
+                <p class="adm-an-sub">Đối chiếu Visitors, Phiên, Click, Đơn khớp click_id và Cashback đã duyệt theo từng kênh</p>
+              </div>
             </div>
-            <div class="adm-an-filters">
-              <input type="search" id="admAnMemberSearch" class="adm-an-input" placeholder="Tìm tên, mã user, SĐT..." />
-              <select id="admAnMemberSort" class="adm-an-select" aria-label="Sắp xếp thành viên">
-                <option value="clicks">Click nhiều nhất</option>
-                <option value="sessions">Truy cập nhiều nhất</option>
-                <option value="recent">Hoạt động gần đây</option>
-              </select>
+            <div class="table-wrap" style="margin-bottom:16px;">
+              <table class="data-table adm-an-table">
+                <thead>
+                  <tr>
+                    <th>Nguồn</th>
+                    <th>Visitors</th>
+                    <th>Phiên</th>
+                    <th>Click hợp lệ</th>
+                    <th>Click / Phiên</th>
+                    <th>Đơn khớp</th>
+                    <th>Cashback duyệt</th>
+                  </tr>
+                </thead>
+                <tbody id="admAnSourcesTableBody">
+                  <tr><td colspan="7" class="text-center">Đang tải dữ liệu nguồn...</td></tr>
+                </tbody>
+              </table>
             </div>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table adm-an-table">
-              <thead>
-                <tr>
-                  <th>Thành viên</th>
-                  <th>Nguồn gần nhất</th>
-                  <th>Phiên</th>
-                  <th>Tổng Click</th>
-                  <th>Shopee / TikTok</th>
-                  <th>Hoạt động cuối</th>
-                  <th>Chi tiết</th>
-                </tr>
-              </thead>
-              <tbody id="admAnMembersBody">
-                <tr><td colspan="7" class="text-center">Chọn tab LiLa Analytics để tải dữ liệu.</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="adm-an-pager" id="admAnMembersPager">
-            <button type="button" class="btn btn-sm btn-secondary" id="admAnMembersPrev" disabled>← Trang trước</button>
-            <span id="admAnMembersPageInfo" class="adm-an-muted">Trang 1</span>
-            <button type="button" class="btn btn-sm btn-secondary" id="admAnMembersNext" disabled>Trang sau →</button>
-          </div>
-        </div>
 
-        <!-- TOP CLICKED PRODUCTS -->
-        <div class="panel adm-an-panel">
-          <div class="adm-an-sec-head">
-            <div>
-              <h3>🔥 Top Sản Phẩm Được Click Nhiều Nhất</h3>
-              <p class="adm-an-sub">Phân tách Click hợp lệ, Số người khác nhau click và vị trí phát sinh (Kệ Deal / So sánh)</p>
+            <div class="adm-an-sec-head">
+              <div>
+                <h3>📱 Thiết bị, Hệ điều hành &amp; Trình duyệt (WebView)</h3>
+                <p class="adm-an-sub">Phát hiện nhanh tỷ lệ tương tác trên Facebook WebView, Zalo WebView, TikTok WebView so với Safari/Chrome</p>
+              </div>
             </div>
-            <div class="adm-an-filters">
-              <select id="admAnProdPlatform" class="adm-an-select" aria-label="Lọc sàn sản phẩm">
-                <option value="">Tất cả sàn</option>
-                <option value="shopee">Shopee</option>
-                <option value="tiktok">TikTok Shop</option>
-              </select>
+            <div id="admAnDevicesGrid" class="adm-an-devices-grid">
+              <span class="adm-an-muted">Đang tải dữ liệu thiết bị...</span>
             </div>
           </div>
-          <div class="table-wrap">
-            <table class="data-table adm-an-table">
-              <thead>
-                <tr>
-                  <th>Sản phẩm</th>
-                  <th>Sàn</th>
-                  <th>Valid / Raw Clicks</th>
-                  <th>Người click</th>
-                  <th>Kệ Deal / So sánh</th>
-                  <th>Đơn khớp</th>
-                </tr>
-              </thead>
-              <tbody id="admAnProductsBody">
-                <tr><td colspan="6" class="text-center">Đang chờ dữ liệu...</td></tr>
-              </tbody>
-            </table>
+
+          <!-- SUB-TAB 4: TOP CLICKED PRODUCTS -->
+          <div class="adm-an-subpane" data-an-subpane="products">
+            <div class="adm-an-sec-head">
+              <div>
+                <h3>🔥 Top Sản Phẩm Được Click Nhiều Nhất</h3>
+                <p class="adm-an-sub">Phân tách Click hợp lệ, Số người khác nhau click và vị trí phát sinh (Kệ Deal / So sánh)</p>
+              </div>
+              <div class="adm-an-filters">
+                <select id="admAnProdPlatform" class="adm-an-select" aria-label="Lọc sàn sản phẩm">
+                  <option value="">Tất cả sàn</option>
+                  <option value="shopee">Shopee</option>
+                  <option value="tiktok">TikTok Shop</option>
+                </select>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table adm-an-table">
+                <thead>
+                  <tr>
+                    <th>Sản phẩm</th>
+                    <th>Sàn</th>
+                    <th>Valid / Raw Clicks</th>
+                    <th>Người click</th>
+                    <th>Kệ Deal / So sánh</th>
+                    <th>Đơn khớp</th>
+                  </tr>
+                </thead>
+                <tbody id="admAnProductsBody">
+                  <tr><td colspan="6" class="text-center">Đang chờ dữ liệu...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- SUB-TAB 5: MEMBERS & REALTIME -->
+          <div class="adm-an-subpane" data-an-subpane="members_rt">
+            <div class="adm-an-two-col-rt">
+              <div class="adm-an-rt-card">
+                <div class="adm-an-sec-head">
+                  <div>
+                    <h3><span class="adm-an-live-dot" aria-hidden="true"></span> Real-time (5 phút qua)</h3>
+                    <p class="adm-an-sub" id="admAnRealtimeSummary">Đang online: 0 người</p>
+                  </div>
+                  <select id="admAnRealtimeFilter" class="adm-an-select" aria-label="Lọc người online">
+                    <option value="all">Tất cả</option>
+                    <option value="members">Thành viên</option>
+                    <option value="anonymous">Khách ẩn danh</option>
+                  </select>
+                </div>
+                <div id="admAnRealtimeSessions" class="adm-an-rt-list"></div>
+                <div class="adm-an-sec-label" style="margin-top:12px">Click sản phẩm gần nhất (toàn lịch sử gần đây)</div>
+                <div id="admAnRealtimeClicks" class="adm-an-rt-list"></div>
+              </div>
+
+              <div class="adm-an-members-card">
+                <div class="adm-an-sec-head">
+                  <div>
+                    <h3>👥 Thành viên &amp; Hành vi Click sản phẩm</h3>
+                    <p class="adm-an-sub">Bấm vào từng thành viên để xem chi tiết timeline hoạt động &amp; đối chiếu đơn</p>
+                  </div>
+                  <div class="adm-an-filters">
+                    <input type="search" id="admAnMemberSearch" class="adm-an-input" placeholder="Tìm tên, mã user, SĐT..." aria-label="Tìm thành viên theo tên, mã hoặc số điện thoại" />
+                    <select id="admAnMemberSort" class="adm-an-select" aria-label="Sắp xếp thành viên">
+                      <option value="clicks">Click nhiều nhất</option>
+                      <option value="sessions">Truy cập nhiều nhất</option>
+                      <option value="recent">Hoạt động gần đây</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table adm-an-table">
+                    <thead>
+                      <tr>
+                        <th>Thành viên</th>
+                        <th>Nguồn gần nhất</th>
+                        <th>Phiên</th>
+                        <th>Tổng Click</th>
+                        <th>Shopee / TikTok</th>
+                        <th>Hoạt động cuối</th>
+                        <th>Chi tiết</th>
+                      </tr>
+                    </thead>
+                    <tbody id="admAnMembersBody">
+                      <tr><td colspan="7" class="text-center">Chọn tab LiLa Analytics để tải dữ liệu.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="adm-an-pager" id="admAnMembersPager">
+                  <button type="button" class="btn btn-sm btn-secondary" id="admAnMembersPrev" disabled>← Trang trước</button>
+                  <span id="admAnMembersPageInfo" class="adm-an-muted">Trang 1</span>
+                  <button type="button" class="btn btn-sm btn-secondary" id="admAnMembersNext" disabled>Trang sau →</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -2118,7 +2197,7 @@
               <span class="adm-set-search-ico" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               </span>
-              <input type="search" id="admSetSearchInput" class="adm-set-search-input" placeholder="Tìm cấu hình (VD: VIP, rút tiền, Shopee...)" autocomplete="off" />
+              <input type="search" id="admSetSearchInput" class="adm-set-search-input" placeholder="Tìm cấu hình (VD: VIP, rút tiền, Shopee...)" autocomplete="off" aria-label="Tìm kiếm mục cấu hình hệ thống" />
               <button type="button" id="admSetSearchClear" class="adm-set-search-clear hidden" aria-label="Xóa tìm kiếm">✕</button>
               <div id="admSetSearchResults" class="adm-set-search-results hidden" role="listbox" aria-label="Kết quả tìm kiếm cấu hình"></div>
             </div>
@@ -2392,21 +2471,21 @@
                         <tbody>
                           <tr>
                             <td><strong>Top 1</strong></td>
-                            <td data-label="Giá trị"><input type="number" id="admLbRewardVal1" inputmode="numeric" min="0" value="3" /></td>
-                            <td data-label="Huy hiệu"><input type="text" id="admLbRewardBadge1" maxlength="32" value="Quán Quân Kỳ" /></td>
-                            <td data-label="Nhãn Podium"><input type="text" id="admLbRewardTop1" maxlength="60" placeholder="Để trống tự tạo..." /></td>
+                            <td data-label="Giá trị"><input type="number" id="admLbRewardVal1" inputmode="numeric" min="0" value="3" aria-label="Giá trị thưởng Top 1" /></td>
+                            <td data-label="Huy hiệu"><input type="text" id="admLbRewardBadge1" maxlength="32" value="Quán Quân Kỳ" aria-label="Huy hiệu độc quyền Top 1" /></td>
+                            <td data-label="Nhãn Podium"><input type="text" id="admLbRewardTop1" maxlength="60" placeholder="Để trống tự tạo..." aria-label="Nhãn hiển thị Podium Top 1" /></td>
                           </tr>
                           <tr>
                             <td><strong>Top 2</strong></td>
-                            <td data-label="Giá trị"><input type="number" id="admLbRewardVal2" inputmode="numeric" min="0" value="2" /></td>
-                            <td data-label="Huy hiệu"><input type="text" id="admLbRewardBadge2" maxlength="32" value="Á Quân Kỳ" /></td>
-                            <td data-label="Nhãn Podium"><input type="text" id="admLbRewardTop2" maxlength="60" placeholder="Để trống tự tạo..." /></td>
+                            <td data-label="Giá trị"><input type="number" id="admLbRewardVal2" inputmode="numeric" min="0" value="2" aria-label="Giá trị thưởng Top 2" /></td>
+                            <td data-label="Huy hiệu"><input type="text" id="admLbRewardBadge2" maxlength="32" value="Á Quân Kỳ" aria-label="Huy hiệu độc quyền Top 2" /></td>
+                            <td data-label="Nhãn Podium"><input type="text" id="admLbRewardTop2" maxlength="60" placeholder="Để trống tự tạo..." aria-label="Nhãn hiển thị Podium Top 2" /></td>
                           </tr>
                           <tr>
                             <td><strong>Top 3</strong></td>
-                            <td data-label="Giá trị"><input type="number" id="admLbRewardVal3" inputmode="numeric" min="0" value="1" /></td>
-                            <td data-label="Huy hiệu"><input type="text" id="admLbRewardBadge3" maxlength="32" value="Top 3 Kỳ" /></td>
-                            <td data-label="Nhãn Podium"><input type="text" id="admLbRewardTop3" maxlength="60" placeholder="Để trống tự tạo..." /></td>
+                            <td data-label="Giá trị"><input type="number" id="admLbRewardVal3" inputmode="numeric" min="0" value="1" aria-label="Giá trị thưởng Top 3" /></td>
+                            <td data-label="Huy hiệu"><input type="text" id="admLbRewardBadge3" maxlength="32" value="Top 3 Kỳ" aria-label="Huy hiệu độc quyền Top 3" /></td>
+                            <td data-label="Nhãn Podium"><input type="text" id="admLbRewardTop3" maxlength="60" placeholder="Để trống tự tạo..." aria-label="Nhãn hiển thị Podium Top 3" /></td>
                           </tr>
                         </tbody>
                       </table>
@@ -3117,7 +3196,7 @@
         </button>
       </div>
       <div class="modal-body-form" style="align-items:center;">
-        <img id="vietQrModalImg" src="" alt="VietQR" style="max-width:260px;width:100%;border-radius:12px;border:1px solid #e2e8f0;" />
+        <img id="vietQrModalImg" alt="VietQR" style="max-width:260px;width:100%;border-radius:12px;border:1px solid #e2e8f0;" />
         <p id="vietQrModalInfo" style="margin:0;font-size:13.5px;font-weight:600;color:#0f172a;"></p>
       </div>
     </div>
@@ -3140,7 +3219,7 @@
       <div class="modal-body-form" style="align-items:center;">
         <p style="font-size:13px;color:#64748b;margin:0;">Quét mã này bằng Camera điện thoại hoặc Zalo để mở link đăng ký:</p>
         <div style="background:#ffffff;padding:12px;border-radius:12px;display:inline-block;border:1.5px solid #fed7aa;box-shadow:0 4px 12px rgba(0,0,0,0.06);">
-          <img id="refQrImg" src="" alt="Mã QR Giới Thiệu" style="width:220px;height:220px;display:block;" />
+          <img id="refQrImg" alt="Mã QR Giới Thiệu" style="width:220px;height:220px;display:block;" />
         </div>
         <p style="margin:0;font-weight:700;color:#ea580c;font-size:15px;">
           Mã của bạn: <span id="refQrCodeText">...</span>

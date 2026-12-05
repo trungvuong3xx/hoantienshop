@@ -1,21 +1,21 @@
 # BUSINESS RULES — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-11-28  
-> **Nguồn xác minh:** `src/services/dbService.js`, `src/services/cashbackController.js`, `src/services/tiktokService.js`, `src/services/shopeeService.js`, `src/services/compare/*`, `src/services/avatarStorageService.js`.  
+> **Cập nhật lần cuối:** 2026-12-05
+> **Nguồn xác minh:** `src/services/dbService.js`, `src/services/cashbackController.js`, `src/routes/*`, `src/services/tiktokService.js`, `src/services/shopeeService.js`, `src/services/compare/*`, `src/services/loyalty/rewardEngine.js`, `src/services/avatarStorageService.js`.
 > **Cảnh báo:** Không được tự ý thay đổi bất kỳ công thức tài chính, tỷ lệ mặc định hay quy tắc khóa/lưu trữ nào dưới đây nếu chưa được chủ dự án phê duyệt.
 
 ---
 
 ## 1. Công thức Cashback & Tỷ lệ hoàn tiền (BẤT BIẾN)
-* **Hàm nguồn:** `calculateCommissionSplit(grossCommission, cashbackPercent, taxDeductPercent)` trong `src/services/dbService.js`.
+* **Hàm nguồn:** `calculateCommissionSplit(grossCommission, cashbackPercent, taxDeductPercent)` trong `src/services/dbService.js` (dùng số nguyên basis points `rate * 100 / 10000` chống sai số làm tròn IEEE-754 và giới hạn trần đầu vào `<= 1e12` VNĐ).
 * **Công thức 2 tầng:**
-  1. `taxAmount = Math.round((gross * taxRate) / 100)` *(mặc định `taxDeductPercent = 10%`, giới hạn an toàn `0–50%`)*.
+  1. `taxAmount = Math.round((gross * Math.round(taxRate * 100)) / 10000)` *(mặc định `taxDeductPercent = 10%`, giới hạn an toàn `0–50%`)*.
   2. `netCommission = Math.max(0, gross - taxAmount)`.
-  3. `userCashbackAmount = Math.round((netCommission * cbRate) / 100)` *(mặc định `cashbackPercent = 70%`)*.
+  3. `userCashbackAmount = Math.round((netCommission * Math.round(cbRate * 100)) / 10000)` *(mặc định `cashbackPercent = 70%`)*.
   4. `adminShareAmount = Math.max(0, netCommission - userCashbackAmount)`.
 * **Thứ tự ưu tiên xác định `%` hoàn tiền của User (`resolveUserCashbackRate`):**
   1. **Tỷ lệ riêng của thành viên (`user.customCashbackPercent`):** Ghi đè hoàn toàn hệ thống (Admin cài thủ công, chỉ áp dụng cho đơn phát sinh mới, không hồi tố đơn cũ).
-  2. **Hạng VIP (`vipTiersEnabled !== false`):** Tự động nâng hạng theo tổng chi tiêu đơn `approved`:
+  2. **Hạng VIP (`vipTiersEnabled !== false`):** Tự động tính từ tổng chi tiêu đơn `approved` (`resolveVipTier(user.totalApprovedSpend, settings)` ưu tiên hơn `user.vipTier` lưu cache để tránh drift):
      * 🥉 `bronze` (Thành viên Đồng): `>= 0đ` $\rightarrow$ **70%**
      * 🥈 `silver` (Thành viên Bạc): `>= 2.000.000đ` $\rightarrow$ **73%**
      * 🥇 `gold` (Thành viên Vàng): `>= 6.000.000đ` $\rightarrow$ **76%**
@@ -61,7 +61,8 @@
 
 ## 5. Giới thiệu bạn bè (Referral)
 * Thưởng cố định đơn đầu mặc định: `referralBountyAmount = 10.000đ` (cấu hình trong Admin `0–1.000.000đ`).
-* Điều kiện: Người được mời đăng ký qua link/mã giới thiệu và có **đơn hàng đầu tiên đạt trạng thái `approved`** $\rightarrow$ hệ thống tự cộng thưởng vào ví người giới thiệu qua `ledger`.
+* Điều kiện: Người được mời đăng ký qua link/mã giới thiệu và có **đơn hàng đầu tiên đạt trạng thái `approved` (không có `clawbackAt`)** $\rightarrow$ hệ thống tự cộng thưởng vào ví người giới thiệu qua `ledger`; mức thưởng đã cấp được đóng băng theo lịch sử `ledger`, tự động thu hồi nếu đơn bạn bè bị hủy/clawback hoặc bỏ liên kết `referredBy`.
+* Mã QR giới thiệu bạn bè được sinh **100% offline** trên trình duyệt bằng `encodeQrMatrix` (không gửi referral link ra bên thứ ba).
 
 ## 6. Bảng xếp hạng (Đại Gia LiLa & Vua Hoàn Tiền)
 * **2 chế độ vinh danh:**

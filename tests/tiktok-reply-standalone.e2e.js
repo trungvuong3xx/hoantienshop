@@ -1,4 +1,4 @@
-/* global window, document, navigator */
+/* global window, document */
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');

@@ -29,9 +29,14 @@
   --touch-min: 44px;
   --z-sticky: 20;
   --z-nav: 85;
-  --z-sheet: 95;
+  --z-fab: 90;
+  --z-banner: 95;
+  --z-dropdown: 200;
+  --z-sheet: 900;
   --z-modal: 1000;
+  --z-confirm: 1100;
   --z-toast: 2000;
+  --z-confetti: 2100;
   --radius-xl: 20px;
   --radius-lg: 14px;
   --radius-md: 10px;
@@ -2489,7 +2494,7 @@ textarea:focus {
   align-items: center;
   justify-content: center;
   padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px));
-  z-index: 120;
+  z-index: var(--z-modal);
   overflow-y: auto;
   overscroll-behavior: contain;
   animation: modalBackdropFade 0.2s ease-out;
@@ -2720,7 +2725,7 @@ textarea:focus {
   align-items: center;
   gap: 10px;
   box-shadow: 0 16px 32px rgba(15, 23, 42, 0.24), 0 2px 8px rgba(15, 23, 42, 0.12);
-  z-index: 250;
+  z-index: var(--z-toast);
   animation: toastSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -2846,7 +2851,7 @@ textarea:focus {
   right: 24px;
   max-width: 400px;
   width: calc(100% - 48px);
-  z-index: 150;
+  z-index: var(--z-banner);
   animation: pwaSlideUp 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
@@ -4358,7 +4363,7 @@ body:has(#view-admin.active) .floating-zalo {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 32px;
+  min-height: 44px;
   padding: 4px 10px;
   border-radius: 999px;
   background: #ffffff;
@@ -5970,7 +5975,7 @@ body:has(#view-admin.active) .floating-zalo {
 }
 
 #confirmActionModal {
-  z-index: 140;
+  z-index: var(--z-confirm);
 }
 
 .btn-warning {
@@ -6361,7 +6366,7 @@ body:has(#view-admin.active) .floating-zalo {
 }
 #admTabOrders .ord-more-menu-list {
   position: fixed;
-  z-index: 1200;
+  z-index: calc(var(--z-dropdown) + 20);
   min-width: 184px;
   padding: 6px;
   border-radius: 12px;
@@ -6754,7 +6759,7 @@ body:has(#view-admin.active) .floating-zalo {
 .notif-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1190;
+  z-index: calc(var(--z-dropdown) - 10);
   background: transparent;
 }
 
@@ -6768,7 +6773,7 @@ body:has(#view-admin.active) .floating-zalo {
   border: 1px solid #e2e8f0;
   border-radius: 16px;
   box-shadow: 0 18px 40px rgba(15, 23, 42, 0.16);
-  z-index: 1200;
+  z-index: var(--z-dropdown);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -9256,7 +9261,7 @@ details.faq-accordion[open] p {
 .pwa-update-sheet-backdrop {
   position: fixed;
   inset: 0;
-  z-index: calc(var(--z-toast) + 10);
+  z-index: var(--z-sheet);
   background: rgba(15, 23, 42, 0.46);
   backdrop-filter: blur(3px);
   display: flex;
@@ -9621,9 +9626,9 @@ details.faq-accordion[open] p {
   border: 1px solid #e2e8f0;
   background: #f8fafc;
   color: #475569;
-  width: 30px;
-  height: 30px;
-  min-width: 30px;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
   border-radius: 8px;
   display: inline-flex;
   align-items: center;
@@ -9724,7 +9729,7 @@ details.faq-accordion[open] p {
 .order-detail-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: var(--z-sheet);
   background: rgba(15, 23, 42, 0.54);
   backdrop-filter: blur(3px);
   display: flex;
@@ -10194,7 +10199,7 @@ details.faq-accordion[open] p {
   left: 12px;
   right: 12px;
   bottom: calc(74px + env(safe-area-inset-bottom, 0px));
-  z-index: 1180;
+  z-index: var(--z-banner);
   display: flex;
   justify-content: center;
   pointer-events: none;
@@ -11841,6 +11846,9 @@ details.faq-accordion[open] p {
    ========================================================================== */
 .adm-an-panel {
   margin-bottom: 16px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 .adm-an-toolbar,
@@ -11851,6 +11859,8 @@ details.faq-accordion[open] p {
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .adm-an-title {
@@ -11871,6 +11881,8 @@ details.faq-accordion[open] p {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .adm-an-range-group {
@@ -11880,6 +11892,8 @@ details.faq-accordion[open] p {
   background: var(--bg-soft);
   border: 1px solid var(--border);
   gap: 3px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .adm-an-range-btn {
@@ -11888,8 +11902,12 @@ details.faq-accordion[open] p {
   color: var(--text-sub);
   font-size: 12px;
   font-weight: 700;
-  padding: 5px 10px;
+  min-height: 36px;
+  padding: 6px 10px;
   border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
 }
 
@@ -12265,16 +12283,35 @@ details.faq-accordion[open] p {
 }
 
 @media (max-width: 768px) {
+  .adm-an-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .adm-an-controls {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
   .adm-an-two-col {
     grid-template-columns: 1fr;
   }
   .adm-an-range-group {
+    display: flex;
+    width: 100%;
+    min-width: 0;
     max-width: 100%;
     overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
     flex-wrap: nowrap;
+  }
+  .adm-an-range-group::-webkit-scrollbar {
+    display: none;
   }
   .adm-an-range-btn {
     white-space: nowrap;
+    flex: 0 0 auto;
+    min-height: 36px;
   }
   .adm-an-controls .adm-an-select {
     flex: 1 1 130px;
@@ -13796,7 +13833,7 @@ details.faq-accordion[open] p {
 .lb-vip-sheet-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1050;
+  z-index: var(--z-sheet);
   background: rgba(15, 23, 42, 0.5);
   display: flex;
   align-items: flex-end;
@@ -14022,7 +14059,7 @@ details.faq-accordion[open] p {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 2100;
+  z-index: var(--z-confetti);
   overflow: hidden;
 }
 
@@ -14103,7 +14140,7 @@ details.faq-accordion[open] p {
    ========================================================================== */
 #lbShareModal.modal-backdrop,
 #lbCelebrateModal.modal-backdrop {
-  z-index: 1080;
+  z-index: var(--z-modal);
 }
 
 #lbShareModal .lb-share-modal-card {
@@ -14591,4 +14628,70 @@ details.faq-accordion[open] p {
 }
 .ord-assign-user-btn:hover {
   background: #fef3c7;
+}
+
+/* ================= Recent clicks (Orders) & Admin health alerts ================= */
+.recent-clicks-panel { margin-top: var(--space-4); padding: 0; overflow: hidden; }
+.recent-clicks-summary {
+  display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; cursor: pointer;
+  font-weight: 700; color: var(--text-main); list-style: none; min-height: var(--touch-min);
+}
+.recent-clicks-summary::-webkit-details-marker { display: none; }
+.recent-clicks-hint { font-size: 12.5px; font-weight: 500; color: var(--text-muted); }
+.recent-clicks-body { padding: 0 16px 14px; }
+.recent-clicks-empty { margin: 0; font-size: 13px; color: var(--text-muted); }
+.recent-clicks-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.recent-click-item {
+  display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: var(--radius-md); background: var(--bg-soft); min-width: 0;
+}
+.recent-click-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.recent-click-time { font-size: 12px; color: var(--text-muted); }
+.recent-click-product {
+  font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--text-main);
+  overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden;
+}
+.recent-click-product.is-fallback { font-weight: 500; font-size: 12.5px; color: var(--text-muted); }
+.recent-click-stage { font-size: 12.5px; font-weight: 600; width: fit-content; max-width: 100%; }
+.recent-click-stage.is-clicked { color: var(--blue); }
+.recent-click-stage.is-pending { color: var(--amber); }
+.recent-click-stage.is-approved { color: var(--emerald-dark); }
+.recent-click-stage.is-cancelled { color: var(--danger); }
+.recent-click-code-btn {
+  display: inline-flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%;
+  min-height: 36px; padding: 4px 8px; margin: -2px 0 0 -8px; border: none; border-radius: var(--radius-sm);
+  background: transparent; cursor: pointer; text-align: left;
+}
+.recent-click-code-btn:hover, .recent-click-code-btn:focus-visible { background: rgba(15, 23, 42, 0.05); }
+.recent-click-code { font-size: 11.5px; color: var(--text-muted); overflow-wrap: anywhere; }
+.recent-click-copy-tag { font-size: 11px; font-weight: 600; color: var(--primary); white-space: nowrap; }
+.recent-clicks-toggle-btn { margin-top: 10px; width: 100%; min-height: var(--touch-min); }
+
+.admin-health-alerts { display: grid; gap: 8px; margin: 0 0 var(--space-4); }
+.admin-health-alert {
+  display: grid; gap: 2px; padding: 10px 14px; border-radius: var(--radius-md);
+  border: 1px solid var(--border); font-size: 13px; line-height: 1.4;
+}
+.admin-health-alert.is-critical { background: var(--danger-soft); border-color: #fecaca; color: #991b1b; }
+.admin-health-alert.is-warning { background: var(--warning-soft); border-color: #fde68a; color: #92400e; }
+.admin-health-alert.is-info { background: var(--info-soft); border-color: #bfdbfe; color: #1e40af; }
+.modal-box.loy-user-sheet-card {
+  max-width: 520px;
+  width: 94vw;
+  max-height: 84dvh;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg-card, #ffffff);
+  border-radius: 18px;
+}
+
+/* Mobile touch-target floor (>= 36px) for filter chips & segment controls (HIGH-22) */
+.order-filter-pill,
+.seg-btn,
+#view-leaderboard .lb-period-btn,
+.adm-an-subtab {
+  min-height: 36px;
 }

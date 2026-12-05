@@ -66,11 +66,13 @@
     button?.focus();
   });
   search.addEventListener('input', render);
-  document.querySelectorAll('select').forEach(select => {
+  let dynamicSelectCounter = 0;
+  function enhanceSelect(select) {
+    if (!select || controls.has(select)) return;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'app-choice-trigger';
-    button.id = `${select.id}Choice`;
+    button.id = select.id ? `${select.id}Choice` : `appSelectChoice_${++dynamicSelectCounter}`;
     button.setAttribute('aria-haspopup', 'dialog');
     button.setAttribute('aria-expanded', 'false');
     controls.set(select, button);
@@ -103,7 +105,13 @@
       (search.hidden ? list.querySelector('[aria-pressed="true"]:not(:disabled)') || list.querySelector('button:not(:disabled)') : search)?.focus();
     });
     sync(select);
-  });
+  }
+  function enhanceAppSelects(root = document) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    root.querySelectorAll('select').forEach(enhanceSelect);
+  }
+  enhanceAppSelects(document);
+  window.enhanceAppSelects = enhanceAppSelects;
   // Replace browser form-validation bubbles with the app's feedback.
   document.addEventListener('invalid', event => {
     event.preventDefault();

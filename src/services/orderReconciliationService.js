@@ -12,20 +12,24 @@ const ALLOWED_ORDER_TRANSITIONS = {
 function parseTimestamp(val) {
   if (!val) return 0;
   if (typeof val === 'number') {
-    if (!Number.isFinite(val)) return 0;
-    return val < 1e11 ? val * 1000 : val;
+    if (!Number.isFinite(val) || val <= 0) return 0;
+    const ms = Math.trunc(val < 1e11 ? val * 1000 : val);
+    return Number.isSafeInteger(ms) && ms > 0 ? ms : 0;
   }
   if (val instanceof Date) {
     const t = val.getTime();
-    return Number.isFinite(t) ? t : 0;
+    return Number.isFinite(t) && t > 0 ? Math.trunc(t) : 0;
   }
   const str = String(val).trim();
+  if (!str) return 0;
   const num = Number(str);
   if (Number.isFinite(num) && !str.includes('-') && !str.includes('T')) {
-    return num < 1e11 ? num * 1000 : num;
+    if (num <= 0) return 0;
+    const ms = Math.trunc(num < 1e11 ? num * 1000 : num);
+    return Number.isSafeInteger(ms) && ms > 0 ? ms : 0;
   }
   const parsed = new Date(str).getTime();
-  return Number.isFinite(parsed) ? parsed : 0;
+  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : 0;
 }
 
 /**
@@ -33,12 +37,56 @@ function parseTimestamp(val) {
  */
 function canTransitionOrderStatus(from, to, { fromEventTime = 0, currentStatusUpdatedAt = 0 } = {}) {
   if (!from) return true;
-  if (from === to) return true;
+  if (from === to) {
+    if (fromEventTime && currentStatusUpdatedAt && fromEventTime < currentStatusUpdatedAt) {
+      logger.warning('canTransitionOrderStatus', 'Bỏ qua sự kiện trùng trạng thái nhưng cũ hơn thời điểm hiện tại', {
+        from,
+        to,
+        fromEventTime,
+        currentStatusUpdatedAt
+      });
+      return false;
+    }
+    return true;
+  }
   const allowed = Boolean(ALLOWED_ORDER_TRANSITIONS[from]?.includes(to));
   if (!allowed) {
     logger.warning('canTransitionOrderStatus', 'Bỏ qua chuyển đổi trạng thái không hợp lệ', {
       from,
       to
+    });
+    return false;
+  }
+  // Resurrecting a cancelled order back to approved ALWAYS requires a strictly newer provider eventTime
+  // (blocks stale CSV/batch replays from re-crediting user wallets).
+  if (from === 'cancelled' && to === 'approved') {
+    if (!fromEventTime) {
+      logger.warning('canTransitionOrderStatus', 'Bỏ qua duyệt lại đơn đã hủy do thiếu eventTime đối tác', {
+        from,
+        to,
+        currentStatusUpdatedAt
+      });
+      return false;
+    }
+    if (currentStatusUpdatedAt > 0 && fromEventTime <= currentStatusUpdatedAt) {
+      logger.warning('canTransitionOrderStatus', 'Bỏ qua sự kiện duyệt lại cũ hơn hoặc bằng thời điểm hủy đơn', {
+        from,
+        to,
+        fromEventTime,
+        currentStatusUpdatedAt
+      });
+      return false;
+    }
+    return true;
+  }
+  // Cancelling an already-approved order rejects stale events with eventTime <= approval timestamp,
+  // while still permitting clawbacks from partner postbacks (e.g., AccessTrade GET) that omit event_time.
+  if (from === 'approved' && to === 'cancelled' && fromEventTime && currentStatusUpdatedAt > 0 && fromEventTime <= currentStatusUpdatedAt) {
+    logger.warning('canTransitionOrderStatus', 'Bỏ qua sự kiện hủy cũ hơn hoặc bằng thời điểm duyệt đơn', {
+      from,
+      to,
+      fromEventTime,
+      currentStatusUpdatedAt
     });
     return false;
   }
@@ -83,6 +131,45 @@ function sanitizeOrderForUser(o) {
  */
 function normalizeNetworkStatus(rawStatus) {
   const s = String(rawStatus ?? '').trim().toUpperCase();
+  // Always check cancellation/refund/clawback statuses BEFORE approval keywords (HIGH-02)
+  if (
+    s === '2' ||
+    s === '-1' ||
+    s === 'CANCELLED' ||
+    s === 'CANCELED' ||
+    s === 'INVALID' ||
+    s === 'REJECTED' ||
+    s === 'REFUNDED' ||
+    s === 'RETURNED' ||
+    s === 'VOID' ||
+    s === 'VOIDED' ||
+    s === 'FAILED' ||
+    s === 'DECLINED' ||
+    s === 'EXPIRED' ||
+    s === 'DISAPPROVED' ||
+    s === 'REVERSED' ||
+    s === 'CLAWBACK' ||
+    s.endsWith('_CANCELLED') ||
+    s.endsWith('_CANCELED') ||
+    s.endsWith('_REFUNDED') ||
+    s.endsWith('_RETURNED') ||
+    s.endsWith('_REJECTED') ||
+    s.endsWith('_INVALID') ||
+    s.endsWith('_FAILED') ||
+    s.endsWith('_VOID') ||
+    s.startsWith('REFUND_') ||
+    s.startsWith('RETURN_') ||
+    s.startsWith('CANCEL_') ||
+    s.startsWith('CLAWBACK_') ||
+    s.startsWith('VOID_') ||
+    s.includes('HUỶ') ||
+    s.includes('HỦY') ||
+    s.includes('HOÀN TRẢ') ||
+    s.includes('TRẢ HÀNG') ||
+    s.includes('TỪ CHỐI')
+  ) {
+    return 'cancelled';
+  }
   if (
     s === '1' ||
     s === 'COMPLETED' ||
@@ -93,20 +180,6 @@ function normalizeNetworkStatus(rawStatus) {
     s.includes('ĐÃ DUYỆT')
   ) {
     return 'approved';
-  }
-  if (
-    s === '2' ||
-    s === '-1' ||
-    s === 'CANCELLED' ||
-    s === 'CANCELED' ||
-    s === 'INVALID' ||
-    s === 'REJECTED' ||
-    s.endsWith('_CANCELLED') ||
-    s.endsWith('_CANCELED') ||
-    s.includes('HUỶ') ||
-    s.includes('HỦY')
-  ) {
-    return 'cancelled';
   }
   if (
     s === '0' ||

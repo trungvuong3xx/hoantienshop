@@ -98,7 +98,11 @@ try {
         safeStorage.set(hitKey, '1', sessionStorage);
         fetch('/api/referral/track-share-hit', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          credentials: 'same-origin',
           body: JSON.stringify({ ref: cleanRef })
         }).catch(() => {});
       }
@@ -108,6 +112,14 @@ try {
 
 function fmtVnd(amount) {
   return Number(amount || 0).toLocaleString('vi-VN') + 'đ';
+}
+
+function escapeCssAttr(val) {
+  const str = String(val ?? '');
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(str);
+  }
+  return str.replace(/["\\]/g, '\\$&');
 }
 
 function escapeHtml(str) {
@@ -132,19 +144,16 @@ function safeHttpsUrl(rawUrl, raw = false) {
   }
 }
 
-function safeAppOrWebUrl(rawUrl) {
+function safeAppOrWebUrl(rawUrl, raw = false) {
   const s = String(rawUrl || '').trim();
-  if (!s) return '';
+  if (!s || /[\u0000-\u001F\u007F]/.test(s)) return '';
   try {
     const u = new URL(s);
     if (['https:', 'http:', 'shopee:', 'snssdk1180:'].includes(u.protocol)) {
-      return escapeHtml(s);
+      return raw ? s : escapeHtml(s);
     }
     return '';
   } catch {
-    if (s.startsWith('https://') || s.startsWith('shopee://') || s.startsWith('snssdk1180://')) {
-      return escapeHtml(s);
-    }
     return '';
   }
 }
@@ -374,7 +383,9 @@ if (typeof window !== 'undefined' && window.LilaSession && typeof window.LilaSes
       if (!user) return;
       const prevCode = currentUser && currentUser.code ? String(currentUser.code) : '';
       authToken = 'httponly_cookie_session';
-      currentUser = user;
+      currentUser = (meta.source === 'cross_tab' && !meta.accountSwitched && currentUser && prevCode && prevCode === String(user.code || ''))
+        ? { ...currentUser, ...user }
+        : user;
       safeStorage.set(
         USER_KEY,
         JSON.stringify({
@@ -574,14 +585,39 @@ function ensureAdminAssetsLoaded() {
     });
 
   adminAssetsPromise = Promise.all([
-    loadStyle('/adminMobile.css?v=6'),
-    loadScript('/csvImport.js?v=2.3.3'),
+    loadStyle('/adminMobile.css?v=9'),
+    loadScript('/csvImport.js?v=2.3.4'),
     loadScript('/tiktokReply.js?v=2'),
-    loadScript('/adminMobile.js?v=5'),
-    loadScript('/adminSettingsHub.js?v=2')
+    loadScript('/adminMobile.js?v=6'),
+    loadScript('/adminSettingsHub.js?v=3'),
+    loadScript('/adminAnalytics.js?v=1')
   ]).then(() => true);
 
   return adminAssetsPromise;
+}
+
+// Lazy-load FAQ Help Center bundle (~31 KB) only when entering #view-guide / #faq
+let faqAssetsPromise = null;
+
+function ensureFaqLoaded() {
+  if (typeof document === 'undefined' || !document.head) return Promise.resolve();
+  if (typeof window !== 'undefined' && typeof window.refreshLilaFaqHelpCenter === 'function') {
+    return Promise.resolve(true);
+  }
+  if (faqAssetsPromise) return faqAssetsPromise;
+  faqAssetsPromise = new Promise((resolve) => {
+    const src = '/faq.js?v=1.0.1';
+    if (document.querySelector(`script[src="${src}"]`)) return resolve(true);
+    const script = document.createElement('script');
+    script.src = src;
+    script.onload = () => resolve(true);
+    script.onerror = () => {
+      faqAssetsPromise = null;
+      resolve(false);
+    };
+    document.head.appendChild(script);
+  });
+  return faqAssetsPromise;
 }
 
 // Track latest seen order/wallet watermarks for mobile bottom-nav notification dots
@@ -656,6 +692,7 @@ function closeAllAppSheets() {
   if (typeof setReferralSheetOpen === 'function') setReferralSheetOpen(false);
   if (typeof setWithdrawSheetOpen === 'function') setWithdrawSheetOpen(false);
   document.body?.classList?.remove('sheet-lock');
+  window.LilaShiba?.sync?.();
 }
 
 // Navigation & History API
@@ -716,6 +753,10 @@ function switchView(viewName, updateHistory = true, options = {}) {
   if (targetView === 'leaderboard') {
     loadPublicLeaderboard();
   }
+  if (targetView === 'guide') {
+    void ensureFaqLoaded();
+  }
+  window.LilaShiba?.sync?.();
 }
 
 window.addEventListener('popstate', (e) => {
@@ -1416,6 +1457,7 @@ async function initPublicConfig() {
     const data = await apiFetch('/api/public-config', { silentConnectionNotice: true });
     applyPublicSettings(data);
     window.lilaPublicConfig = data;
+    window.publicConfig = data;
     if (typeof window.refreshLilaFaqHelpCenter === 'function') window.refreshLilaFaqHelpCenter();
   } catch (err) {
     console.warn('Init public config notice:', err);
@@ -1588,6 +1630,7 @@ on('walletRegisterBtn', 'click', () => openAuthModal('register'));
 on('closeAuthModalBtn', 'click', () => {
   resetPasswordVisibility(authModal);
   authModal?.classList.add('hidden');
+  window.LilaShiba?.sync?.();
 });
 
 document.querySelectorAll('.auth-tab').forEach((tabBtn) => {
@@ -1793,6 +1836,108 @@ on('toggleBalancePrivacyBtn', 'click', () => {
 });
 
 on('refreshOrdersBtn', 'click', () => loadUserDashboard());
+
+// ================= RECENT CLICKS (attribution stages) =================
+const RECENT_CLICKS_INITIAL_LIMIT = 5;
+const CLICK_STAGE_LABELS = {
+  clicked: { text: 'Đã ghi nhận lượt bấm — chờ sàn báo đơn', cls: 'is-clicked' },
+  order_pending: { text: 'Sàn đã báo đơn — chờ đối soát', cls: 'is-pending' },
+  order_approved: { text: 'Đã duyệt — tiền hoàn đã vào ví', cls: 'is-approved' },
+  order_cancelled: { text: 'Đơn bị hủy/hoàn — không có tiền hoàn', cls: 'is-cancelled' }
+};
+let recentClicksState = { items: [], expanded: false };
+
+function formatClickTimeAgo(iso) {
+  const ms = Date.now() - Date.parse(iso || '');
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const min = Math.floor(ms / 60000);
+  if (min < 1) return 'Vừa xong';
+  if (min < 60) return `${min} phút trước`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr} giờ trước`;
+  return `${Math.floor(hr / 24)} ngày trước`;
+}
+
+function renderRecentClicksList() {
+  const body = document.getElementById('recentClicksBody');
+  if (!body) return;
+  const items = Array.isArray(recentClicksState.items) ? recentClicksState.items : [];
+  if (!items.length) {
+    body.innerHTML = '<p class="recent-clicks-empty">Chưa có lượt bấm mua nào trong 30 ngày gần đây. Hãy dán link sản phẩm ở Trang chủ khi đã đăng nhập.</p>';
+    return;
+  }
+  const visibleItems = recentClicksState.expanded ? items : items.slice(0, RECENT_CLICKS_INITIAL_LIMIT);
+  const remaining = Math.max(0, items.length - RECENT_CLICKS_INITIAL_LIMIT);
+  const toggleBtnHtml =
+    remaining > 0
+      ? `<button type="button" class="btn btn-outline btn-sm recent-clicks-toggle-btn" id="recentClicksToggleBtn">${
+          recentClicksState.expanded ? 'Thu gọn' : `Xem thêm (còn ${remaining} lượt bấm)`
+        }</button>`
+      : '';
+
+  body.innerHTML = `<ul class="recent-clicks-list">${visibleItems
+    .map((c) => {
+      const stage = CLICK_STAGE_LABELS[c.stage] || CLICK_STAGE_LABELS.clicked;
+      const plat = c.platform === 'tiktok' ? 'TikTok Shop' : 'Shopee';
+      const productHtml = c.productName
+        ? `<span class="recent-click-product">${escapeHtml(c.productName)}</span>`
+        : c.productId
+        ? `<span class="recent-click-product is-fallback">Mã sản phẩm: ${escapeHtml(c.productId)}</span>`
+        : '';
+      return `<li class="recent-click-item">
+        <div class="recent-click-top"><span class="platform-pill ${c.platform === 'tiktok' ? 'tiktok' : 'shopee'}">${plat}</span><span class="recent-click-time">${escapeHtml(formatClickTimeAgo(c.createdAt))}</span></div>
+        ${productHtml}
+        <span class="recent-click-stage ${stage.cls}">${stage.text}</span>
+        <button type="button" class="recent-click-code-btn" data-copy-click-id="${escapeHtml(c.clickId)}" title="Bấm để sao chép mã lượt bấm">
+          <code class="recent-click-code">${escapeHtml(c.clickId)}</code>
+          <span class="recent-click-copy-tag">Sao chép</span>
+        </button>
+      </li>`;
+    })
+    .join('')}</ul>${toggleBtnHtml}`;
+}
+
+async function loadRecentClicks() {
+  const body = document.getElementById('recentClicksBody');
+  if (!body || !currentUser) return;
+  body.innerHTML = '<p class="recent-clicks-empty">Đang tải...</p>';
+  try {
+    const res = await apiFetch('/api/user/clicks?limit=20', { silentConnectionNotice: true });
+    recentClicksState = {
+      items: Array.isArray(res?.items) ? res.items : [],
+      expanded: false
+    };
+    renderRecentClicksList();
+  } catch (err) {
+    body.innerHTML = `<p class="recent-clicks-empty">${escapeHtml(err.message || 'Không thể tải lượt bấm mua lúc này.')}</p>`;
+  }
+}
+
+document.getElementById('recentClicksBody')?.addEventListener('click', (e) => {
+  const toggleBtn = e.target?.closest?.('#recentClicksToggleBtn');
+  if (toggleBtn) {
+    recentClicksState.expanded = !recentClicksState.expanded;
+    renderRecentClicksList();
+    return;
+  }
+  const copyBtn = e.target?.closest?.('[data-copy-click-id]');
+  if (copyBtn) {
+    const clickId = copyBtn.getAttribute('data-copy-click-id') || '';
+    if (!clickId) return;
+    if (typeof copyText === 'function') {
+      void copyText(clickId, 'Đã sao chép mã lượt bấm!');
+    } else if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard
+        .writeText(clickId)
+        .then(() => showToast('Đã sao chép mã lượt bấm!', 'success'))
+        .catch(() => showToast('Không thể sao chép tự động.', 'error'));
+    }
+  }
+});
+
+document.getElementById('recentClicksPanel')?.addEventListener('toggle', (e) => {
+  if (e.target.open) void loadRecentClicks();
+});
 
 // ================= HOME CONVERTER (CUSTOMER VIEW) =================
 const productUrlInput = document.getElementById('productUrlInput');
@@ -2141,7 +2286,7 @@ async function handleGetCashbackLink(rawOptions) {
       return;
     }
 
-    const isAuthenticated = Boolean(authToken && data.isLoggedIn !== false);
+    const isAuthenticated = Boolean(authToken && data.isLoggedIn === true);
     lastConvertedGuestText = !isAuthenticated ? text : '';
     lastPreviewedGuestUrl = '';
 
@@ -2621,7 +2766,7 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
   const flightKey = `${targetPlatform}:${cleanId}`;
   if (!cleanId || inFlightTikTokCompareLinks.has(flightKey)) return;
 
-  const feedbackEl = document.querySelector(`[data-tt-feedback-id="${cleanId}"]`);
+  const feedbackEl = document.querySelector(`[data-tt-feedback-id="${escapeCssAttr(cleanId)}"]`);
   if (!authToken && !meta?.allowGuest) {
     if (feedbackEl) {
       feedbackEl.innerHTML = `
@@ -2646,9 +2791,9 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
   // Reuse already-generated affiliate link for the same product & auth state in this session
   const cachedAffUrl = createdTikTokCompareLinks.get(sessionKey);
   if (cachedAffUrl) {
-    const safeCached = safeAppOrWebUrl(cachedAffUrl);
-    if (safeCached) {
-      window.open(safeCached, '_blank', 'noopener');
+    const rawCached = safeAppOrWebUrl(cachedAffUrl, true);
+    if (rawCached) {
+      window.open(rawCached, '_blank', 'noopener');
       showToast(`Đang mở sản phẩm ${ui.platformName} qua link hoàn tiền!`);
       return;
     }
@@ -2683,17 +2828,18 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
       body: JSON.stringify(reqBody)
     });
 
-    const safeAffUrl = safeAppOrWebUrl(res?.affiliateUrl);
-    if (!res?.ok || !safeAffUrl) {
+    const rawAffUrl = safeAppOrWebUrl(res?.affiliateUrl, true);
+    if (!res?.ok || !rawAffUrl) {
       throw new Error(res?.error || `Không thể tạo link Affiliate ${ui.platformName} hợp lệ.`);
     }
 
-    createdTikTokCompareLinks.set(sessionKey, safeAffUrl);
+    createdTikTokCompareLinks.set(sessionKey, rawAffUrl);
     if (capturedSeq !== tiktokCompareRenderSeq) {
       return;
     }
 
-    const opened = window.open(safeAffUrl, '_blank', 'noopener');
+    const opened = window.open(rawAffUrl, '_blank', 'noopener');
+    const safeAffUrlHtml = escapeHtml(rawAffUrl);
     const guestHintHtml =
       res.isLoggedIn === false
         ? '<div class="tt-compare-guest-hint">⚠️ Chưa đăng nhập nên đơn sẽ không tính hoàn. <button type="button" class="inline-link" data-open-auth="login">Đăng nhập ngay</button></div>'
@@ -2702,8 +2848,8 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
     if (feedbackEl) {
       feedbackEl.innerHTML = `
         <div class="tt-compare-ready-links ${!opened ? 'is-highlight' : ''}">
-          <a href="${safeAffUrl}" target="_blank" rel="noopener" class="tt-compare-open-now">${ui.openNowText}</a>
-          <button type="button" class="tt-compare-copy-btn" data-copy="${safeAffUrl}" data-copy-msg="${ui.copyMsg}">Sao chép</button>
+          <a href="${safeAffUrlHtml}" target="_blank" rel="noopener" class="tt-compare-open-now">${ui.openNowText}</a>
+          <button type="button" class="tt-compare-copy-btn" data-copy="${safeAffUrlHtml}" data-copy-msg="${ui.copyMsg}">Sao chép</button>
         </div>
         ${guestHintHtml}
       `;
@@ -3851,7 +3997,7 @@ on('shareZaloBtn', 'click', () => {
   }
 });
 
-on('showRefQrBtn', 'click', () => {
+on('showRefQrBtn', 'click', async () => {
   const refLink = document.getElementById('userReferralLinkInput')?.value;
   if (!refLink) return;
   const qrModal = document.getElementById('refQrModal');
@@ -3859,14 +4005,54 @@ on('showRefQrBtn', 'click', () => {
   const qrCodeText = document.getElementById('refQrCodeText');
 
   document.getElementById('refQrOfflineFallback')?.remove();
-  if (qrImg) {
-    qrImg.classList.remove('hidden');
-    qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(refLink)}`;
-  }
   if (qrCodeText && currentUser) {
     qrCodeText.textContent = currentUser.code || '';
   }
   qrModal?.classList.remove('hidden');
+
+  if (qrImg) {
+    qrImg.classList.remove('hidden');
+    try {
+      const shareMod = await ensureLeaderboardShareModule();
+      const matrix = shareMod?.encodeQrMatrix?.(refLink);
+      if (matrix && matrix.length > 0 && typeof document !== 'undefined') {
+        const size = 260;
+        const quiet = 3;
+        const n = matrix.length;
+        const cell = Math.floor(size / (n + quiet * 2));
+        const actualSize = cell * (n + quiet * 2);
+        const canvas = document.createElement('canvas');
+        canvas.width = actualSize;
+        canvas.height = actualSize;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, actualSize, actualSize);
+          ctx.fillStyle = '#0f172a';
+          for (let r = 0; r < n; r += 1) {
+            for (let c = 0; c < n; c += 1) {
+              if (matrix[r][c]) {
+                ctx.fillRect((c + quiet) * cell, (r + quiet) * cell, cell, cell);
+              }
+            }
+          }
+          qrImg.src = canvas.toDataURL('image/png');
+          return;
+        }
+      }
+      throw new Error('QR matrix unavailable');
+    } catch {
+      qrImg.classList.add('hidden');
+      if (!document.getElementById('refQrOfflineFallback')) {
+        const box = document.createElement('div');
+        box.id = 'refQrOfflineFallback';
+        box.className = 'qr-offline-fallback';
+        box.textContent =
+          'Không thể tạo ảnh QR lúc này. Bạn có thể sao chép trực tiếp Mã giới thiệu hoặc Link giới thiệu để gửi cho bạn bè.';
+        qrImg.after(box);
+      }
+    }
+  }
 });
 
 on('closeRefQrModalBtn', 'click', () => {
@@ -3944,6 +4130,16 @@ on('userOrdersNextBtn', 'click', () => {
 });
 
 function askUserConfirm(message, title = 'Xác Nhận Yêu Cầu', options = {}) {
+  if (message && typeof message === 'object') {
+    const cfg = message;
+    message = cfg.message || '';
+    title = cfg.title || 'Xác Nhận Yêu Cầu';
+    options = {
+      okText: cfg.okText || cfg.confirmText,
+      cancelText: cfg.cancelText,
+      variant: cfg.variant || (cfg.danger === true ? 'danger' : cfg.danger === false ? 'success' : 'auto')
+    };
+  }
   const modal = document.getElementById('confirmActionModal');
   const titleEl = document.getElementById('confirmModalTitle');
   const iconEl = document.getElementById('confirmModalIcon');
@@ -4306,8 +4502,12 @@ function switchAdminTab(tabKey) {
     const pane = document.getElementById(paneId);
     if (pane) pane.classList.toggle('active', key === tabKey);
   });
-  if (tabKey === 'analytics' && typeof window.loadAdminAnalyticsDashboard === 'function') {
-    void window.loadAdminAnalyticsDashboard();
+  if (tabKey === 'analytics') {
+    void ensureAdminAssetsLoaded().then(() => {
+      if (typeof window.loadAdminAnalyticsDashboard === 'function') {
+        void window.loadAdminAnalyticsDashboard();
+      }
+    });
   }
 }
 
@@ -4712,6 +4912,24 @@ async function loadAdminWithdrawalsPage(page = 1) {
   }
 }
 
+function renderAdminHealthAlerts(alerts) {
+  const box = document.getElementById('admHealthAlerts');
+  if (!box) return;
+  const list = Array.isArray(alerts) ? alerts : [];
+  if (list.length === 0) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = list
+    .map((a) => {
+      const sev = a.severity === 'critical' ? 'critical' : a.severity === 'info' ? 'info' : 'warning';
+      return `<div class="admin-health-alert is-${sev}"><strong>${escapeHtml(a.title)}</strong><span>${escapeHtml(a.detail)}</span></div>`;
+    })
+    .join('');
+  box.classList.remove('hidden');
+}
+
 async function loadAdminDashboard() {
   await ensureAdminAssetsLoaded();
   const previousPages = { orders: adminOrdersPage, users: adminUsersPage, withdrawals: adminWithdrawalsPage };
@@ -4789,6 +5007,7 @@ async function loadAdminDashboard() {
     }
 
     applyAdminKpiStats(st);
+    renderAdminHealthAlerts(data.healthAlerts);
 
     if (!window.AdminSettingsHub?.isDirty?.()) {
       loadAdminSettings(s);
@@ -5455,7 +5674,8 @@ if (viewAdmin) {
         ordActionBtn.disabled = true;
         try {
           const info = await apiFetch(
-            `/api/admin/orders/${encodeURIComponent(orderSn)}/accesstrade-details?platform=${encodeURIComponent(plat)}`
+            `/api/admin/orders/${encodeURIComponent(orderSn)}/accesstrade-details?platform=${encodeURIComponent(plat)}`,
+            { method: 'POST' }
           );
           const sourceLabel = info.cached ? '(Đã lưu trong DB)' : '(Tra cứu mới từ AccessTrade)';
           const merchantLine = info.merchant ? `Merchant: ${info.merchant}\n` : '';
@@ -6369,6 +6589,7 @@ if ('serviceWorker' in navigator) {
     let pendingWorker = null;
     let reloadingForUpdate = false;
     let updateDismissed = false;
+    let userRequestedSwUpdate = false;
 
     const showUpdateBanner = (worker) => {
       pendingWorker = worker || pendingWorker;
@@ -6381,6 +6602,7 @@ if ('serviceWorker' in navigator) {
       if (reloadBtn && !reloadBtn.dataset.bound) {
         reloadBtn.dataset.bound = '1';
         reloadBtn.addEventListener('click', () => {
+          userRequestedSwUpdate = true;
           reloadBtn.disabled = true;
           reloadBtn.textContent = 'Đang cập nhật...';
           try { pendingWorker?.postMessage?.({ type: 'SKIP_WAITING' }); } catch {}
@@ -6416,9 +6638,13 @@ if ('serviceWorker' in navigator) {
         hadController = true;
         return;
       }
-      if (!reloadingForUpdate) {
+      // Only auto-reload the tab where the user explicitly clicked Update;
+      // background tabs keep their unsaved forms and show a non-intrusive notice.
+      if (userRequestedSwUpdate && !reloadingForUpdate) {
         reloadingForUpdate = true;
         window.location.reload();
+      } else if (!reloadingForUpdate) {
+        showToast('Phiên bản mới đã sẵn sàng. Hãy tải lại trang khi hoàn tất thao tác.', 'info');
       }
     });
 
@@ -6956,9 +7182,14 @@ async function initBoot() {
   if (['home', 'wallet', 'admin', 'guide', 'faq', 'terms', 'leaderboard'].includes(initialHash) || ['orders', 'account'].includes(initialHash)) {
     switchView(initialHash, false, { skipReload: true });
   }
+  const hasExpectedSession = Boolean(
+    authToken || (window.LilaSession && typeof window.LilaSession.isSessionExpected === 'function' && window.LilaSession.isSessionExpected())
+  );
   const userReady = authToken
     ? loadUserDashboard()
-    : refreshAuthSession().then((restored) => (restored ? loadUserDashboard() : null));
+    : hasExpectedSession
+      ? refreshAuthSession().then((restored) => (restored ? loadUserDashboard() : null))
+      : Promise.resolve(null);
   const adminReady = userReady.then(() => {
     if (document.getElementById('view-admin')?.classList.contains('active')) {
       if (authToken && currentUser?.role === 'admin') return loadAdminDashboard();
@@ -7222,15 +7453,15 @@ function loadShibaCompanionAssets() {
     return;
   }
   shibaAssetsLoaded = true;
-  if (!document.querySelector('link[href="/shibaCompanion.css?v=7"]')) {
+  if (!document.querySelector('link[href="/shibaCompanion.css?v=8"]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = '/shibaCompanion.css?v=7';
+    link.href = '/shibaCompanion.css?v=8';
     document.head.appendChild(link);
   }
-  if (!document.querySelector('script[src="/shibaCompanion.js?v=6"]')) {
+  if (!document.querySelector('script[src="/shibaCompanion.js?v=7"]')) {
     const script = document.createElement('script');
-    script.src = '/shibaCompanion.js?v=6';
+    script.src = '/shibaCompanion.js?v=7';
     script.defer = true;
     script.onload = () => syncShibaToggleButton();
     document.head.appendChild(script);
@@ -7287,9 +7518,22 @@ if (typeof document !== 'undefined') {
       for (const mId of modalIds) {
         const el = document.getElementById(mId);
         if (el && !el.classList.contains('hidden')) {
+          if (mId === 'userManageModal') {
+            clearManageResetResult();
+            resetPasswordVisibility(el);
+          }
           el.classList.add('hidden');
         }
       }
+    }
+  });
+
+  // Backdrop click on userManageModal also clears any active temporary-password countdown timer (LOW-11)
+  document.getElementById('userManageModal')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) {
+      clearManageResetResult();
+      resetPasswordVisibility(e.currentTarget);
+      e.currentTarget.classList.add('hidden');
     }
   });
 
@@ -7326,12 +7570,6 @@ if (typeof document !== 'undefined') {
     },
     true
   );
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initBoot);
-  } else if (typeof window !== 'undefined' && window.location) {
-    initBoot();
-  }
 }
 
 if (typeof window !== 'undefined') {
@@ -7782,29 +8020,6 @@ on('admSaveLbSeasonBtn', 'click', async () => {
     if (btn) btn.disabled = false;
   }
 });
-
-async function handleDistributeLbRewards(tab) {
-  const boardName = tab === 'cashback' ? 'Vua Hoàn Tiền' : 'Đại Gia LiLa';
-  const ok = await askUserConfirm({
-    title: `Chốt thưởng Top 3 ${boardName}?`,
-    message: 'Hệ thống sẽ lọc Top 3 đạt ngưỡng chi tiêu tối thiểu (chỉ tính đơn đã duyệt), gửi thông báo chúc mừng và cộng ví nếu đang chọn loại thưởng Ví.',
-    confirmText: 'Xác nhận trao thưởng'
-  });
-  if (!ok) return;
-  try {
-    const res = await apiFetch('/api/admin/leaderboard/distribute-rewards', {
-      method: 'POST',
-      body: JSON.stringify({ tab })
-    });
-    const count = Array.isArray(res?.winners) ? res.winners.length : 0;
-    showToast(`Đã chốt thưởng thành công cho ${count} thành viên Top ${boardName}!`);
-  } catch (err) {
-    showToast(err.message || 'Không thể chốt thưởng kỳ này.');
-  }
-}
-
-on('admDistributeLbSpendBtn', 'click', () => handleDistributeLbRewards('spend'));
-on('admDistributeLbCashbackBtn', 'click', () => handleDistributeLbRewards('cashback'));
 
 function renderVipProgressBlockHtml(overallSpend, tiers) {
   if (!Array.isArray(tiers) || tiers.length === 0) return '';
@@ -8913,11 +9128,15 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('[data-open-referral]')) {
     if (typeof switchView === 'function') switchView('account');
     setTimeout(() => {
+      if (typeof setReferralSheetOpen === 'function') {
+        setReferralSheetOpen(true);
+        return;
+      }
       const refBtn = document.getElementById('openReferralSheetBtn');
       if (refBtn && getComputedStyle(refBtn).display !== 'none') {
         refBtn.click();
       } else {
-        document.getElementById('referralPanel')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        document.getElementById('referralSheetOverlay')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }, 120);
     return;
@@ -9709,7 +9928,15 @@ on('walletQuickHistoryBtn', 'click', () => {
       } else if (data.avatarUrl) {
         currentUser = { ...currentUser, avatarUrl: data.avatarUrl };
       }
-      safeStorage.set(USER_KEY, JSON.stringify(currentUser));
+      safeStorage.set(
+        USER_KEY,
+        JSON.stringify({
+          code: currentUser.code,
+          name: currentUser.name,
+          role: currentUser.role,
+          avatarUrl: currentUser.avatarUrl || ''
+        })
+      );
       syncUserAvatarEverywhere(currentUser);
 
       // Sync own avatar immediately inside cached leaderboard if already loaded
@@ -9890,7 +10117,7 @@ renderRecentConvertedLinks();
     const isShopee = platform === 'shopee';
     const platName = isShopee ? 'Shopee' : 'TikTok Shop';
     const endpoint = isShopee ? '/api/compare/shopee/link' : '/api/compare/tiktok/link';
-    const feedbackEl = gridEl.querySelector(`[data-hd-feedback="${uid}"]`);
+    const feedbackEl = gridEl.querySelector(`[data-hd-feedback="${escapeCssAttr(uid)}"]`);
 
     if (!authToken && !options?.allowGuest) {
       if (feedbackEl) {
@@ -9915,9 +10142,9 @@ renderRecentConvertedLinks();
 
     const cachedUrl = createdDealLinks.get(sessionKey);
     if (cachedUrl) {
-      const safeCached = safeAppOrWebUrl(cachedUrl);
-      if (safeCached) {
-        window.open(safeCached, '_blank', 'noopener');
+      const rawCached = safeAppOrWebUrl(cachedUrl, true);
+      if (rawCached) {
+        window.open(rawCached, '_blank', 'noopener');
         showToast(`Đang mở sản phẩm ${platName} qua link hoàn tiền!`);
         return;
       }
@@ -9952,13 +10179,14 @@ renderRecentConvertedLinks();
         body: JSON.stringify(body)
       });
 
-      const safeUrl = safeAppOrWebUrl(res?.affiliateUrl);
-      if (!res?.ok || !safeUrl) {
+      const rawUrl = safeAppOrWebUrl(res?.affiliateUrl, true);
+      if (!res?.ok || !rawUrl) {
         throw new Error(res?.error || `Không thể tạo link hoàn tiền ${platName}.`);
       }
 
-      createdDealLinks.set(sessionKey, safeUrl);
-      const opened = window.open(safeUrl, '_blank', 'noopener');
+      createdDealLinks.set(sessionKey, rawUrl);
+      const opened = window.open(rawUrl, '_blank', 'noopener');
+      const safeUrlHtml = escapeHtml(rawUrl);
       const guestNote =
         res.isLoggedIn === false
           ? '<div class="hd-guest-note">⚠️ Chưa đăng nhập — <button type="button" class="inline-link" data-open-auth="login">Đăng nhập</button> để được hoàn tiền.</div>'
@@ -9966,7 +10194,7 @@ renderRecentConvertedLinks();
 
       if (feedbackEl) {
         feedbackEl.innerHTML = `
-          <a href="${safeUrl}" target="_blank" rel="noopener" class="hd-open-now ${!opened ? 'is-highlight' : ''}">Mở ${platName} ngay</a>
+          <a href="${safeUrlHtml}" target="_blank" rel="noopener" class="hd-open-now ${!opened ? 'is-highlight' : ''}">Mở ${platName} ngay</a>
           ${guestNote}
         `;
       }
@@ -10094,628 +10322,31 @@ renderRecentConvertedLinks();
   }, 200);
 })();
 
-// ================= ADMIN LILA ANALYTICS DASHBOARD (P0 + P1 + Stage 3) =================
+// Customer outbound affiliate click tracker (kept in lean customer shell)
 (() => {
-  const rangeGroup = document.getElementById('admAnRangeGroup');
-  const sourceFilterEl = document.getElementById('admAnSourceFilter');
-  const deviceFilterEl = document.getElementById('admAnDeviceFilter');
-  const refreshBtn = document.getElementById('admAnRefreshBtn');
-  const errorBarEl = document.getElementById('admAnErrorBar');
-  const errorTextEl = document.getElementById('admAnErrorText');
-  const retryBtn = document.getElementById('admAnRetryBtn');
-  const memberSearchEl = document.getElementById('admAnMemberSearch');
-  const memberSortEl = document.getElementById('admAnMemberSort');
-  const prodPlatEl = document.getElementById('admAnProdPlatform');
-  const membersBody = document.getElementById('admAnMembersBody');
-  const membersPrevBtn = document.getElementById('admAnMembersPrev');
-  const membersNextBtn = document.getElementById('admAnMembersNext');
-  const membersPageInfoEl = document.getElementById('admAnMembersPageInfo');
-  const productsBody = document.getElementById('admAnProductsBody');
-  const sourcesStrip = document.getElementById('admAnSourcesStrip');
-  const modalEl = document.getElementById('admAnMemberModal');
-  const modalCloseBtn = document.getElementById('admAnModalCloseBtn');
-  const modalTitleEl = document.getElementById('admAnModalTitle');
-  const modalSubEl = document.getElementById('admAnModalSub');
-  const timelinePlatEl = document.getElementById('admAnTimelinePlat');
-  const timelineBody = document.getElementById('admAnTimelineBody');
-  const timelinePrevBtn = document.getElementById('admAnTimelinePrev');
-  const timelineNextBtn = document.getElementById('admAnTimelineNext');
-  const timelinePageInfoEl = document.getElementById('admAnTimelinePageInfo');
-  const trendChartEl = document.getElementById('admAnTrendChart');
-  const rtSummaryEl = document.getElementById('admAnRealtimeSummary');
-  const rtFilterEl = document.getElementById('admAnRealtimeFilter');
-  const rtSessionsEl = document.getElementById('admAnRealtimeSessions');
-  const rtClicksEl = document.getElementById('admAnRealtimeClicks');
-  const funnelBodyEl = document.getElementById('admAnFunnelBody');
-  const exportMembersBtn = document.getElementById('admAnExportMembersBtn');
-  const exportProductsBtn = document.getElementById('admAnExportProductsBtn');
-  if (!membersBody || !productsBody) return;
-
-  let activeRange = '7';
-  let activeSource = '';
-  let activeDevice = '';
-  let activeMemberId = null;
-  let membersPage = 1;
-  let timelinePage = 1;
-  let searchDebounce = null;
-  let realtimeTimer = null;
-  let activeAbort = null;
-  let dashboardSeq = 0;
-  let membersSeq = 0;
-  let timelineSeq = 0;
-
-  const MEMBERS_PAGE_SIZE = 20;
-  const TIMELINE_PAGE_SIZE = 25;
-
-  const SOURCE_LABELS = {
-    zalo: 'Zalo',
-    facebook: 'Facebook',
-    tiktok: 'TikTok',
-    google: 'Google',
-    share_link: 'Link chia sẻ',
-    utm: 'Chiến dịch UTM',
-    referral: 'Website khác',
-    direct: 'Trực tiếp'
-  };
-
-  const SURFACE_LABELS = {
-    direct_convert: 'Dán link chính',
-    compare_sp_to_tt: 'So sánh SP → TT',
-    compare_tt_to_sp: 'So sánh TT → SP',
-    home_deal_shelf: 'Kệ Săn Deal',
-    leaderboard: 'Bảng xếp hạng'
-  };
-
-  function fmtAnTime(iso) {
-    if (!iso) return '—';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '—';
-    return d.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
-  }
-
-  function setText(id, val) {
-    const el = document.getElementById(id);
-    if (el) el.textContent = Number(val || 0).toLocaleString('vi-VN');
-  }
-
-  function showAnalyticsError(msg) {
-    if (errorTextEl) errorTextEl.textContent = msg || 'Không thể tải dữ liệu Analytics. Vui lòng thử lại.';
-    errorBarEl?.classList.remove('hidden');
-  }
-
-  function hideAnalyticsError() {
-    errorBarEl?.classList.add('hidden');
-  }
-
-  function isAbortErr(err) {
-    return err?.name === 'AbortError' || /abort/i.test(String(err?.message || ''));
-  }
-
-  function buildFilterQuery(extra = {}) {
-    const p = new URLSearchParams();
-    p.set('range', String(activeRange));
-    if (activeSource) p.set('source', activeSource);
-    if (activeDevice) p.set('device', activeDevice);
-    Object.entries(extra).forEach(([k, v]) => {
-      if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest('a[href]');
+    if (!link || !window.lilaAnalytics?.trackOutboundClick) return;
+    const href = String(link.getAttribute('href') || '');
+    const isShopeeOut = /s\.shopee\.vn\/an_redir|shopee\.vn/i.test(href);
+    const isTiktokOut = /go\.isclix\.com|shorten\.asia|shop\.tiktok\.com/i.test(href);
+    if (!isShopeeOut && !isTiktokOut) return;
+    window.lilaAnalytics.trackOutboundClick({
+      platform: isTiktokOut ? 'tiktok' : 'shopee',
+      sourceSurface: link.closest('.home-deals-section')
+        ? 'home_deal_shelf'
+        : link.closest('#tiktokCompareSection, .tt-compare-card')
+          ? 'compare'
+          : 'direct_convert'
     });
-    return p.toString();
-  }
-
-  function updatePager(prevBtn, nextBtn, infoEl, page, total, limit, hasMore, unitLabel) {
-    const totalPages = Math.max(1, Math.ceil((total || 0) / limit));
-    if (prevBtn) prevBtn.disabled = page <= 1;
-    if (nextBtn) nextBtn.disabled = !hasMore;
-    if (infoEl) {
-      infoEl.textContent = total > 0 ? `Trang ${page} / ${totalPages} • ${total.toLocaleString('vi-VN')} ${unitLabel}` : `Trang ${page}`;
-    }
-  }
-
-  async function loadOverview(signal, seq) {
-    const data = await apiFetch(`/api/admin/analytics/overview?${buildFilterQuery()}`, {
-      silentConnectionNotice: true,
-      signal
-    });
-    if (seq !== dashboardSeq || !data?.ok) return;
-    const k = data.kpis || {};
-    setText('anKpiVisitors', k.uniqueVisitors);
-    setText('anKpiPageViews', k.pageViews);
-    setText('anKpiSessions', k.sessions);
-    setText('anKpiValidClicks', k.validClicks);
-    setText('anKpiShopeeClicks', k.shopeeClicks);
-    setText('anKpiTiktokClicks', k.tiktokClicks);
-    setText('anKpiActiveMembers', k.activeMembers);
-    setText('anKpiAnonVisitors', k.anonymousVisitors);
-
-    if (sourcesStrip) {
-      const list = data.sources || [];
-      sourcesStrip.innerHTML = list.length
-        ? list
-            .map(
-              (s) =>
-                `<span class="adm-an-source-chip"><strong>${escapeHtml(SOURCE_LABELS[s.source] || s.source)}</strong>: ${Number(s.visitors || 0)} khách • ${Number(s.clicks || 0)} click</span>`
-            )
-            .join('')
-        : '<span class="adm-an-muted">Chưa có dữ liệu nguồn truy cập trong kỳ này.</span>';
-    }
-  }
-
-  async function loadMembers(signal) {
-    const mySeq = ++membersSeq;
-    const q = (memberSearchEl?.value || '').trim();
-    const sort = memberSortEl?.value || 'clicks';
-    membersBody.innerHTML = '<tr><td colspan="7" class="text-center">Đang tải danh sách thành viên...</td></tr>';
-    try {
-      const qs = buildFilterQuery({ sort, q, page: membersPage, limit: MEMBERS_PAGE_SIZE });
-      const data = await apiFetch(`/api/admin/analytics/members?${qs}`, {
-        silentConnectionNotice: true,
-        signal
-      });
-      if (mySeq !== membersSeq) return;
-      const items = data?.items || [];
-      updatePager(
-        membersPrevBtn,
-        membersNextBtn,
-        membersPageInfoEl,
-        data?.page || membersPage,
-        data?.total || items.length,
-        MEMBERS_PAGE_SIZE,
-        Boolean(data?.hasMore),
-        'thành viên'
-      );
-      if (!items.length) {
-        membersBody.innerHTML = '<tr><td colspan="7" class="text-center">Chưa có thành viên nào hoạt động trong kỳ này.</td></tr>';
-        return;
-      }
-      membersBody.innerHTML = items
-        .map((m) => {
-          const srcLabel = SOURCE_LABELS[m.lastSource] || m.lastSource || 'Trực tiếp';
-          return `
-            <tr>
-              <td data-label="Thành viên">
-                <div>
-                  <strong>${escapeHtml(m.name)}</strong>
-                  <div class="adm-an-cell-sub">${escapeHtml(m.userCode || '')}${m.phone ? ` • ${escapeHtml(m.phone)}` : ''}</div>
-                </div>
-              </td>
-              <td data-label="Nguồn gần nhất"><span class="adm-an-badge">${escapeHtml(srcLabel)}</span></td>
-              <td data-label="Phiên">${Number(m.sessionsCount || 0)}</td>
-              <td data-label="Tổng Click"><strong>${Number(m.totalClicks || 0)}</strong></td>
-              <td data-label="Shopee / TikTok"><span class="adm-an-sp">${Number(m.shopeeClicks || 0)}</span> / <span class="adm-an-tt">${Number(m.tiktokClicks || 0)}</span></td>
-              <td data-label="Hoạt động cuối">${escapeHtml(fmtAnTime(m.lastSeenAt))}</td>
-              <td class="adm-an-card-action">
-                <button type="button" class="btn btn-sm btn-secondary adm-an-view-member" data-an-uid="${escapeHtml(m.userId)}">
-                  Xem timeline
-                </button>
-              </td>
-            </tr>
-          `;
-        })
-        .join('');
-
-      membersBody.querySelectorAll('.adm-an-view-member').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const uid = btn.getAttribute('data-an-uid');
-          if (uid) {
-            timelinePage = 1;
-            void openMemberTimeline(uid);
-          }
-        });
-      });
-    } catch (err) {
-      if (isAbortErr(err) || mySeq !== membersSeq) return;
-      membersBody.innerHTML = '<tr><td colspan="7" class="text-center">Lỗi tải danh sách thành viên. Bấm "Thử lại" ở trên.</td></tr>';
-      showAnalyticsError('Không thể tải bảng thành viên. Vui lòng thử lại.');
-    }
-  }
-
-  async function loadProducts(signal, seq) {
-    const plat = prodPlatEl?.value || '';
-    productsBody.innerHTML = '<tr><td colspan="6" class="text-center">Đang tải sản phẩm...</td></tr>';
-    try {
-      const qs = buildFilterQuery({ platform: plat, limit: 20 });
-      const data = await apiFetch(`/api/admin/analytics/products?${qs}`, {
-        silentConnectionNotice: true,
-        signal
-      });
-      if (seq != null && seq !== dashboardSeq) return;
-      const items = data?.items || [];
-      if (!items.length) {
-        productsBody.innerHTML = '<tr><td colspan="6" class="text-center">Chưa có lượt click sản phẩm nào trong kỳ này.</td></tr>';
-        return;
-      }
-      productsBody.innerHTML = items
-        .map(
-          (p) => `
-          <tr>
-            <td data-label="Sản phẩm">
-              <div>
-                <div class="adm-an-prod-name" title="${escapeHtml(p.productName)}">${escapeHtml(p.productName)}</div>
-                <div class="adm-an-cell-sub">ID: ${escapeHtml(p.productId)}</div>
-              </div>
-            </td>
-            <td data-label="Sàn"><span class="adm-an-plat is-${escapeHtml(p.platform)}">${p.platform === 'tiktok' ? 'TikTok' : 'Shopee'}</span></td>
-            <td data-label="Valid / Raw"><strong>${Number(p.validClicks || 0)}</strong> <span class="adm-an-muted">/ ${Number(p.rawClicks || 0)}</span></td>
-            <td data-label="Người click">${Number(p.uniqueClickers || 0)}</td>
-            <td data-label="Deal / So sánh">${Number(p.dealClicks || 0)} / ${Number(p.compareClicks || 0)}</td>
-            <td data-label="Đơn khớp">${Number(p.ordersCount || 0) > 0 ? `<strong>${p.ordersCount} đơn</strong>` : '—'}</td>
-          </tr>
-        `
-        )
-        .join('');
-    } catch (err) {
-      if (isAbortErr(err)) return;
-      productsBody.innerHTML = '<tr><td colspan="6" class="text-center">Lỗi tải danh sách sản phẩm.</td></tr>';
-      showAnalyticsError('Không thể tải Top sản phẩm. Vui lòng thử lại.');
-    }
-  }
-
-  async function openMemberTimeline(userId) {
-    const mySeq = ++timelineSeq;
-    activeMemberId = userId;
-    if (modalEl) modalEl.classList.remove('hidden');
-    if (timelineBody) timelineBody.innerHTML = '<tr><td colspan="5" class="text-center">Đang tải lịch sử...</td></tr>';
-    try {
-      const plat = timelinePlatEl?.value || '';
-      const qs = new URLSearchParams({
-        range: String(activeRange),
-        page: String(timelinePage),
-        limit: String(TIMELINE_PAGE_SIZE)
-      });
-      if (plat) qs.set('platform', plat);
-      const data = await apiFetch(
-        `/api/admin/analytics/members/${encodeURIComponent(userId)}/timeline?${qs.toString()}`,
-        { silentConnectionNotice: true }
-      );
-      if (mySeq !== timelineSeq) return;
-      if (!data?.ok) {
-        if (timelineBody) timelineBody.innerHTML = '<tr><td colspan="5" class="text-center">Không thể tải lịch sử thành viên.</td></tr>';
-        return;
-      }
-      const m = data.member || {};
-      if (modalTitleEl) modalTitleEl.textContent = `${m.name || 'Thành viên'} (${m.userCode || ''})`;
-      if (modalSubEl) {
-        modalSubEl.textContent = `${m.sessionsCount || 0} phiên • ${m.pageViews || 0} lượt xem • Nguồn: ${SOURCE_LABELS[m.lastSource] || m.lastSource || 'Trực tiếp'} • ${m.lastDevice || 'mobile'}${m.lastBrowser ? ` (${m.lastBrowser})` : ''}`;
-      }
-
-      const rows = data.timeline || [];
-      updatePager(
-        timelinePrevBtn,
-        timelineNextBtn,
-        timelinePageInfoEl,
-        data.page || timelinePage,
-        data.total || rows.length,
-        TIMELINE_PAGE_SIZE,
-        Boolean(data.hasMore),
-        'sự kiện'
-      );
-      if (!rows.length) {
-        timelineBody.innerHTML = '<tr><td colspan="5" class="text-center">Chưa có hành động nào trong khoảng thời gian này.</td></tr>';
-        return;
-      }
-      timelineBody.innerHTML = rows
-        .map((ev) => {
-          const isClick = ev.eventType === 'affiliate_click' || ev.eventType === 'product_click';
-          const actionLabel =
-            ev.eventType === 'affiliate_click'
-              ? `Click mua ${ev.platform === 'tiktok' ? 'TikTok' : 'Shopee'}`
-              : ev.eventType === 'page_view'
-                ? `Xem trang: ${ev.viewName || 'home'}`
-                : ev.eventType;
-          const prodLine = isClick && ev.productName ? `<div class="adm-an-prod-name">${escapeHtml(ev.productName)}</div>` : '';
-          const surfLabel = SURFACE_LABELS[ev.sourceSurface] || ev.sourceSurface || '—';
-          const srcLabel = SOURCE_LABELS[ev.trafficSource] || ev.trafficSource || 'Trực tiếp';
-          const ordHtml = ev.orderSn
-            ? `<span class="adm-an-order-badge is-${escapeHtml(ev.orderStatus || 'pending')}">#${escapeHtml(ev.orderSn)} (${escapeHtml(ev.orderStatus || 'pending')})</span>`
-            : isClick
-              ? '<span class="adm-an-muted">Chưa có đơn</span>'
-              : '—';
-
-          return `
-            <tr>
-              <td data-label="Thời gian" style="white-space:nowrap">${escapeHtml(fmtAnTime(ev.createdAt))}</td>
-              <td data-label="Hành động">
-                <div>
-                  <strong>${escapeHtml(actionLabel)}</strong>
-                  ${prodLine}
-                </div>
-              </td>
-              <td data-label="Vị trí">${escapeHtml(surfLabel)}${ev.dealGroup ? `<div class="adm-an-cell-sub">${escapeHtml(ev.dealGroup)}</div>` : ''}</td>
-              <td data-label="Nguồn đến"><span class="adm-an-badge">${escapeHtml(srcLabel)}</span></td>
-              <td data-label="Đối chiếu đơn">${ordHtml}</td>
-            </tr>
-          `;
-        })
-        .join('');
-    } catch (err) {
-      if (isAbortErr(err) || mySeq !== timelineSeq) return;
-      if (timelineBody) timelineBody.innerHTML = '<tr><td colspan="5" class="text-center">Lỗi kết nối khi tải lịch sử thành viên.</td></tr>';
-    }
-  }
-
-  async function loadTrendChart(signal, seq) {
-    if (!trendChartEl) return;
-    const trendRange = activeRange === 'yesterday' ? '7' : String(Math.max(7, Number(activeRange) || 7));
-    const data = await apiFetch(`/api/admin/analytics/trend?range=${trendRange}`, {
-      silentConnectionNotice: true,
-      signal
-    });
-    if (seq !== dashboardSeq) return;
-    const series = data?.series || [];
-    if (!series.length) {
-      trendChartEl.innerHTML = '<span class="adm-an-muted">Chưa có dữ liệu xu hướng.</span>';
-      return;
-    }
-    const maxVal = Math.max(1, ...series.map((d) => Math.max(d.visitors || 0, d.clicks || 0)));
-    const w = 640;
-    const h = 150;
-    const padX = 24;
-    const padY = 18;
-    const usableW = w - padX * 2;
-    const usableH = h - padY * 2;
-    const stepX = usableW / Math.max(1, series.length);
-    const barW = Math.max(2, Math.min(18, stepX * 0.34));
-
-    const bars = series
-      .map((d, idx) => {
-        const x = padX + idx * stepX + stepX * 0.14;
-        const vH = Math.round(((d.visitors || 0) / maxVal) * usableH);
-        const cH = Math.round(((d.clicks || 0) / maxVal) * usableH);
-        const label = d.day.slice(5);
-        const showLabel = series.length <= 10 || idx % Math.ceil(series.length / 7) === 0 || idx === series.length - 1;
-        return `
-          <g>
-            <rect x="${x.toFixed(1)}" y="${(h - padY - vH).toFixed(1)}" width="${barW.toFixed(1)}" height="${vH}" rx="2" fill="#3b82f6" opacity="0.85">
-              <title>${d.day}: ${d.visitors} visitors</title>
-            </rect>
-            <rect x="${(x + barW + 1.5).toFixed(1)}" y="${(h - padY - cH).toFixed(1)}" width="${barW.toFixed(1)}" height="${cH}" rx="2" fill="#ee4d2d" opacity="0.9">
-              <title>${d.day}: ${d.clicks} valid clicks</title>
-            </rect>
-            ${showLabel ? `<text x="${(x + barW).toFixed(1)}" y="${h - 4}" text-anchor="middle" font-size="9" fill="#64748b">${label}</text>` : ''}
-          </g>
-        `;
-      })
-      .join('');
-
-    trendChartEl.innerHTML = `
-      <div class="adm-an-legend">
-        <span><i style="background:#3b82f6"></i> Visitors</span>
-        <span><i style="background:#ee4d2d"></i> Valid Clicks</span>
-      </div>
-      <svg viewBox="0 0 ${w} ${h}" class="adm-an-svg" role="img" aria-label="Biểu đồ Visitors và Valid Clicks theo ngày">
-        <line x1="${padX}" y1="${h - padY}" x2="${w - padX}" y2="${h - padY}" stroke="#e2e8f0" stroke-width="1" />
-        ${bars}
-      </svg>
-    `;
-  }
-
-  async function loadRealtime(signal) {
-    if (!rtSessionsEl || !rtClicksEl) return;
-    const filter = encodeURIComponent(rtFilterEl?.value || 'all');
-    const data = await apiFetch(`/api/admin/analytics/realtime?filter=${filter}`, {
-      silentConnectionNotice: true,
-      signal
-    });
-    if (!data?.ok) return;
-    const o = data.online || { total: 0, members: 0, anonymous: 0 };
-    if (rtSummaryEl) {
-      rtSummaryEl.textContent = `Đang online: ${o.total} người (${o.members} thành viên • ${o.anonymous} khách ẩn danh)`;
-    }
-
-    const sessions = data.activeSessions || [];
-    rtSessionsEl.innerHTML = sessions.length
-      ? sessions
-          .slice(0, 8)
-          .map(
-            (s) => `
-          <div class="adm-an-rt-item">
-            <div>
-              <strong>${escapeHtml(s.name)}</strong> ${s.userCode ? `<span class="adm-an-cell-sub">(${escapeHtml(s.userCode)})</span>` : ''}
-              <div class="adm-an-cell-sub">Đang xem: <strong>${escapeHtml(s.currentView)}</strong> • ${escapeHtml(SOURCE_LABELS[s.trafficSource] || s.trafficSource)} • ${escapeHtml(s.deviceType)}</div>
-            </div>
-            <span class="adm-an-cell-sub">${escapeHtml(fmtAnTime(s.lastSeenAt))}</span>
-          </div>
-        `
-          )
-          .join('')
-      : '<div class="adm-an-muted">Chưa có phiên hoạt động trong 5 phút qua.</div>';
-
-    const clicks = data.recentClicks || [];
-    rtClicksEl.innerHTML = clicks.length
-      ? clicks
-          .slice(0, 8)
-          .map(
-            (c) => `
-          <div class="adm-an-rt-item">
-            <div>
-              <span class="adm-an-plat is-${escapeHtml(c.platform)}">${c.platform === 'tiktok' ? 'TT' : 'SP'}</span>
-              <strong>${escapeHtml(c.actorName)}</strong>
-              <div class="adm-an-prod-name" title="${escapeHtml(c.productName)}">${escapeHtml(c.productName)}</div>
-            </div>
-            <span class="adm-an-cell-sub">${escapeHtml(fmtAnTime(c.createdAt))}</span>
-          </div>
-        `
-          )
-          .join('')
-      : '<div class="adm-an-muted">Chưa có lượt click sản phẩm nào gần đây.</div>';
-  }
-
-  async function loadFunnel(signal, seq) {
-    if (!funnelBodyEl) return;
-    const data = await apiFetch(`/api/admin/analytics/funnel?${buildFilterQuery()}`, {
-      silentConnectionNotice: true,
-      signal
-    });
-    if (seq !== dashboardSeq || !data?.ok) return;
-    const steps = data.steps || [];
-    const maxVal = Math.max(1, ...steps.map((s) => Number(s.value || 0)));
-    funnelBodyEl.innerHTML = `
-      ${steps
-        .map((s) => {
-          const pct = Math.max(4, Math.round((Number(s.value || 0) / maxVal) * 100));
-          return `
-            <div class="adm-an-funnel-row">
-              <div class="adm-an-funnel-head">
-                <span>${escapeHtml(s.label)}</span>
-                <strong>${Number(s.value || 0).toLocaleString('vi-VN')}</strong>
-              </div>
-              <div class="adm-an-funnel-track">
-                <div class="adm-an-funnel-fill" style="width:${pct}%"></div>
-              </div>
-            </div>
-          `;
-        })
-        .join('')}
-      <div class="adm-an-funnel-cashback">
-        <span>7. Tổng Cashback đã duyệt (thực tế)</span>
-        <strong>${fmtVnd(data.approvedCashback || 0)}</strong>
-      </div>
-    `;
-  }
-
-  // AN-08: Reliable CSV download via fetch + Blob (never blocked by popup blockers, works with Bearer/cookie)
-  async function downloadAnalyticsCsv(type) {
-    try {
-      const qs = buildFilterQuery({ type });
-      const res = await fetchRawWithAuthRetry(`/api/admin/analytics/export.csv?${qs}`, {
-        method: 'GET',
-        headers: authToken && authToken !== 'httponly_cookie_session'
-          ? { Authorization: `Bearer ${authToken}` }
-          : {}
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `lila-analytics-${type}-${new Date().toISOString().slice(0, 10)}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast('Đã tải xuống file CSV thành công.');
-    } catch {
-      showToast('Không thể xuất file CSV lúc này. Vui lòng thử lại.');
-    }
-  }
-
-  function ensureRealtimePolling() {
-    if (realtimeTimer) clearInterval(realtimeTimer);
-    realtimeTimer = setInterval(() => {
-      const pane = document.getElementById('admTabAnalytics');
-      const adminView = document.getElementById('view-admin');
-      if (
-        document.visibilityState === 'visible' &&
-        pane?.classList.contains('active') &&
-        adminView?.classList.contains('active') &&
-        currentUser?.role === 'admin'
-      ) {
-        void loadRealtime().catch(() => {});
-      }
-    }, 15000);
-  }
-
-  async function loadAllAnalytics() {
-    if (!currentUser || currentUser.role !== 'admin') return;
-    // AN-06: Cancel stale requests when filters switch rapidly
-    if (activeAbort) {
-      try { activeAbort.abort(); } catch {}
-    }
-    activeAbort = new AbortController();
-    const signal = activeAbort.signal;
-    const seq = ++dashboardSeq;
-    hideAnalyticsError();
-    ensureRealtimePolling();
-
-    const results = await Promise.allSettled([
-      loadOverview(signal, seq),
-      loadTrendChart(signal, seq),
-      loadRealtime(signal),
-      loadFunnel(signal, seq),
-      loadMembers(signal),
-      loadProducts(signal, seq)
-    ]);
-
-    if (seq !== dashboardSeq) return;
-    const failed = results.filter((r) => r.status === 'rejected' && !isAbortErr(r.reason));
-    if (failed.length > 0) {
-      showAnalyticsError('Một số khối dữ liệu Analytics gặp lỗi kết nối. Bấm "Thử lại" để tải lại.');
-    }
-  }
-
-  window.loadAdminAnalyticsDashboard = loadAllAnalytics;
-
-  rtFilterEl?.addEventListener('change', () => void loadRealtime().catch(() => {}));
-  exportMembersBtn?.addEventListener('click', () => void downloadAnalyticsCsv('members'));
-  exportProductsBtn?.addEventListener('click', () => void downloadAnalyticsCsv('products'));
-  retryBtn?.addEventListener('click', () => void loadAllAnalytics());
-
-  rangeGroup?.querySelectorAll('[data-an-range]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const r = String(btn.getAttribute('data-an-range') || '7');
-      if (r === activeRange) return;
-      activeRange = r;
-      membersPage = 1;
-      rangeGroup.querySelectorAll('[data-an-range]').forEach((b) => b.classList.toggle('active', b === btn));
-      void loadAllAnalytics();
-    });
-  });
-
-  sourceFilterEl?.addEventListener('change', () => {
-    activeSource = sourceFilterEl.value || '';
-    membersPage = 1;
-    void loadAllAnalytics();
-  });
-
-  deviceFilterEl?.addEventListener('change', () => {
-    activeDevice = deviceFilterEl.value || '';
-    membersPage = 1;
-    void loadAllAnalytics();
-  });
-
-  refreshBtn?.addEventListener('click', () => void loadAllAnalytics());
-  memberSortEl?.addEventListener('change', () => {
-    membersPage = 1;
-    void loadMembers();
-  });
-  memberSearchEl?.addEventListener('input', () => {
-    clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(() => {
-      membersPage = 1;
-      void loadMembers();
-    }, 280);
-  });
-  membersPrevBtn?.addEventListener('click', () => {
-    if (membersPage > 1) {
-      membersPage--;
-      void loadMembers();
-    }
-  });
-  membersNextBtn?.addEventListener('click', () => {
-    membersPage++;
-    void loadMembers();
-  });
-  prodPlatEl?.addEventListener('change', () => void loadProducts(undefined, dashboardSeq));
-  timelinePlatEl?.addEventListener('change', () => {
-    if (activeMemberId) {
-      timelinePage = 1;
-      void openMemberTimeline(activeMemberId);
-    }
-  });
-  timelinePrevBtn?.addEventListener('click', () => {
-    if (activeMemberId && timelinePage > 1) {
-      timelinePage--;
-      void openMemberTimeline(activeMemberId);
-    }
-  });
-  timelineNextBtn?.addEventListener('click', () => {
-    if (activeMemberId) {
-      timelinePage++;
-      void openMemberTimeline(activeMemberId);
-    }
-  });
-  modalCloseBtn?.addEventListener('click', () => modalEl?.classList.add('hidden'));
-  modalEl?.addEventListener('click', (e) => {
-    if (e.target === modalEl) modalEl.classList.add('hidden');
   });
 })();
+
+// Deferred bootstrap invocation at end of script so all top-level bindings are initialized before boot (LOW-06)
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initBoot);
+  } else if (typeof window !== 'undefined' && window.location) {
+    initBoot();
+  }
+}

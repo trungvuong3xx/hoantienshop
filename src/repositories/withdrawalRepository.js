@@ -67,6 +67,7 @@ async function settleWithdrawal(pool, id, status, admin = {}, { archive = false 
     await client.query(
       `UPDATE users SET
          balance_available = (SELECT COALESCE(SUM(amount), 0) FROM ledger WHERE user_id = $1),
+         has_negative_balance = ((SELECT COALESCE(SUM(amount), 0) FROM ledger WHERE user_id = $1) < 0),
          total_withdrawn = (SELECT COALESCE(SUM(amount), 0) FROM withdrawals WHERE user_id = $1 AND status = 'paid')
        WHERE id = $1`, [row.user_id]
     );

@@ -30,6 +30,10 @@ function mapOrderRow(row) { return {
     status: row.status || 'pending',
     merchant: row.merchant || null,
     rejectReason: row.reject_reason || null,
+    boostAppliedVnd: Math.round(Number(row.boost_applied_vnd || 0)),
+    lastAssignmentSnapshot: row.last_assignment_snapshot && typeof row.last_assignment_snapshot === 'object' ? row.last_assignment_snapshot : null,
+    assignedBy: row.assigned_by || null,
+    assignedAt: row.assigned_at ? new Date(row.assigned_at).toISOString() : null,
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
     updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString()
   }; }

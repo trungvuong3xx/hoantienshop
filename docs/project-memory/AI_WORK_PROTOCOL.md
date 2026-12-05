@@ -1,6 +1,6 @@
 # AI WORK PROTOCOL — Quy Trình Bắt Buộc Cho Mọi AI Agent
 
-> **Cập nhật lần cuối:** 2026-11-28  
+> **Cập nhật lần cuối:** 2026-12-05
 > **Áp dụng cho:** Tất cả AI Agent (Antigravity, Claude Code, Cursor, Codex, Copilot...) và Developer làm việc trên repository LiLa Cashback.
 
 ---
@@ -32,11 +32,11 @@ Khi nhận yêu cầu sửa lỗi, AI **không được sửa mò ngay**. Phải
 * **Tái sử dụng giải pháp hiện có:** Không tạo hàm/module/endpoint trùng lặp (VD: đã có `src/services/compare/*`, `askUserConfirm`, `initPasswordVisibilityToggles`, `withUserLock`, `recalculateUserWallet`).
 * **Bảo toàn nghiệp vụ:** Không tự ý sửa công thức Cashback, tỷ lệ 70%, VIP tiers, cơ chế ledger/soft-delete hay quyền Admin nếu chưa được phê duyệt.
 * **Không ghi Secret vào code hay tài liệu:** Tuyệt đối không chép giá trị từ `.env`, API key, token, password vào bất kỳ file `.md` hay commit nào.
-* **PWA Cache Discipline:** Mọi thay đổi ở `public/app.js` hoặc `public/styles.css` phải đi kèm bump `?v=...` trong `public/index.html` và tăng `CACHE_NAME` + `SHELL_ASSETS` trong `public/sw.js`.
+* **PWA Cache Discipline:** Mọi thay đổi ở `public/` (`app.js`, `styles.css`, hoặc các file lazy-loaded) phải đi kèm bump `?v=...` trong `public/index.html` (hoặc loader tương ứng trong `public/app.js`) và tăng `CACHE_NAME` + đồng bộ `SHELL_ASSETS`/`LAZY_ADMIN_PATHS` trong `public/sw.js`.
 * **Git Hygiene:** Chỉ `git add` đúng các file liên quan đến công việc; tránh `git add -A` khi workspace có thư mục untracked như `public/videos/`, `tools/video_build/`.
 * **Kiểm thử bắt buộc trước khi kết luận xong:**
-  * Chạy `npm run lint` (0 lỗi).
-  * Chạy các test phù hợp (`npm test`, `npm run test:browser`, `npm run test:compare-accuracy`...).
+  * Chạy `npm run lint` (0 lỗi, có `no-unused-vars` & `no-redeclare`).
+  * Chạy các test phù hợp (`npm test`, `npm run test:compare-accuracy`, `npm run test:browser`, `npm run test:csv:browser`, `npm run test:postgres`...).
   * Không bao giờ đánh dấu trạng thái `[4-Đã sửa & Test PASS]` nếu chưa chạy kiểm thử thực tế.
 
 ---

@@ -51,7 +51,82 @@ async function run() {
   const vnThousands = csv.parse(buildCsv([sample({ 'Tổng hoa hồng đơn hàng(₫)': '1.000.000', 'Giá trị đơn hàng (₫)': '2.500.000' })]));
   assert.equal(vnThousands.rows[0].totalCommission, 1000000);
   assert.equal(vnThousands.rows[0].orderAmount, 2500000);
-  console.log('PASS: exact 48-column schema, money, BOM, quotes/newlines, duplicate items and invalid/conflicting rows');
+
+  // Real Shopee multi-item order: row 1 free gift (0đ, carries order-level commission), row 2 paid item (764610đ, ordComm=0)
+  const giftItem = sample({
+    'ID đơn hàng': '2612041HEP1AEX',
+    'Trạng thái đặt hàng': 'Đang chờ xử lý',
+    'Trạng thái sản phẩm liên kết': 'Đang chờ xử lý',
+    'Item id': '47671946092',
+    'ID Model': '366751976620',
+    'Tên Item': '[MUA 2 TẶNG 1] Gạc Rơ Lưỡi Easy MOM',
+    'Giá trị đơn hàng (₫)': '0',
+    'Tổng hoa hồng sản phẩm(₫)': '0',
+    'Tổng hoa hồng đơn hàng(₫)': '49699.65',
+    'Sub_id1': '939da951f5fb38ff'
+  });
+  const mainItem = sample({
+    'ID đơn hàng': '2612041HEP1AEX',
+    'Trạng thái đặt hàng': 'Đang chờ xử lý',
+    'Trạng thái sản phẩm liên kết': 'Đang chờ xử lý',
+    'Item id': '53710207632',
+    'ID Model': '411563887192',
+    'Tên Item': '[DEAL AEON] Giỏ Nôi Easy MOM Kèm Đệm 2,5 cm',
+    'Giá trị đơn hàng (₫)': '764610',
+    'Tổng hoa hồng sản phẩm(₫)': '49699.65',
+    'Tổng hoa hồng đơn hàng(₫)': '0',
+    'Sub_id1': '939da951f5fb38ff'
+  });
+  const splitGiftParsed = csv.parse(buildCsv([giftItem, mainItem]), 'AffiliateCommissionReport_202612050707.csv');
+  assert.equal(splitGiftParsed.rows.length, 1);
+  assert.equal(splitGiftParsed.duplicateRows, 1);
+  assert.equal(splitGiftParsed.rows[0].orderSn, '2612041HEP1AEX');
+  assert.equal(splitGiftParsed.rows[0].totalCommission, 49700);
+  assert.equal(splitGiftParsed.rows[0].orderAmount, 764610);
+  assert.equal(splitGiftParsed.rows[0].productName, '[DEAL AEON] Giỏ Nôi Easy MOM Kèm Đệm 2,5 cm');
+
+  // Shopee multi-item order with 2 paid items + order-level cap (sum itemComm 12500 -> capped ordComm 10000)
+  const paidItem1 = sample({
+    'ID đơn hàng': 'SHOPEE_MULTI_PAID',
+    'Trạng thái đặt hàng': 'Hoàn thành',
+    'Trạng thái sản phẩm liên kết': 'Hoàn thành',
+    'Item id': 'ITEM_A',
+    'ID Model': 'MOD_A',
+    'Tên Item': 'Sản phẩm A',
+    'Giá trị đơn hàng (₫)': '200000',
+    'Tổng hoa hồng sản phẩm(₫)': '5000',
+    'Tổng hoa hồng đơn hàng(₫)': '10000'
+  });
+  const paidItem2 = sample({
+    'ID đơn hàng': 'SHOPEE_MULTI_PAID',
+    'Trạng thái đặt hàng': 'Hoàn thành',
+    'Trạng thái sản phẩm liên kết': 'Hoàn thành',
+    'Item id': 'ITEM_B',
+    'ID Model': 'MOD_B',
+    'Tên Item': 'Sản phẩm B',
+    'Giá trị đơn hàng (₫)': '300000',
+    'Tổng hoa hồng sản phẩm(₫)': '7500',
+    'Tổng hoa hồng đơn hàng(₫)': '0'
+  });
+  const splitPaidParsed = csv.parse(buildCsv([paidItem1, paidItem2]), 'AffiliateCommissionReport_202612050707.csv');
+  assert.equal(splitPaidParsed.rows.length, 1);
+  assert.equal(splitPaidParsed.rows[0].orderAmount, 500000);
+  assert.equal(splitPaidParsed.rows[0].totalCommission, 10000);
+  assert.equal(splitPaidParsed.rows[0].productName, 'Sản phẩm B');
+
+  // Cancelled multi-item Shopee order (0 commission on both items, distinct item amounts summed)
+  const cancelItem1 = sample({ 'ID đơn hàng': 'SHOPEE_MULTI_CANCEL', 'Item id': 'C1', 'ID Model': 'M1', 'Giá trị đơn hàng (₫)': '50000' });
+  const cancelItem2 = sample({ 'ID đơn hàng': 'SHOPEE_MULTI_CANCEL', 'Item id': 'C2', 'ID Model': 'M2', 'Giá trị đơn hàng (₫)': '80000' });
+  const splitCancelParsed = csv.parse(buildCsv([cancelItem1, cancelItem2]), 'AffiliateCommissionReport_202612050707.csv');
+  assert.equal(splitCancelParsed.rows.length, 1);
+  assert.equal(splitCancelParsed.rows[0].orderAmount, 130000);
+  assert.equal(splitCancelParsed.rows[0].totalCommission, 0);
+
+  // Reject split rows when orderComm exceeds sum(itemComm) or same item conflicts
+  assert.throws(() => csv.parse(buildCsv([giftItem, { ...mainItem, 'Tổng hoa hồng sản phẩm(₫)': '0' }]), 'AffiliateCommissionReport_202612050707.csv'), /khác nhau/);
+  assert.throws(() => csv.parse(buildCsv([giftItem, { ...mainItem, 'Item id': giftItem['Item id'], 'ID Model': giftItem['ID Model'], 'Tên Item': giftItem['Tên Item'] }]), 'AffiliateCommissionReport_202612050707.csv'), /khác nhau/);
+
+  console.log('PASS: exact 48-column schema, money, BOM, quotes/newlines, Shopee multi-item, duplicate items and invalid/conflicting rows');
 
   const d = require('../src/services/dbService');
   await d.initPostgresIfConfigured();

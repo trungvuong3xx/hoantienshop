@@ -12,7 +12,7 @@ if (process.env.AFF_PG_WORKER === '1') {
       let result;
       if (action === 'stop') { if (server) await new Promise(r => server.close(r)); await d.getPgPool().end(); process.disconnect(); return; }
       if (action === 'seed') { const db = d.ensureDbLoaded(); d.appendLedgerEntry(db.users[0].id, 'admin_adjustment', 500000, 'integration-credit'); await d.saveDb(db); result = true; }
-      if (action === 'http') { server = require('../server').listen(0, '127.0.0.1'); await new Promise(r => server.once('listening', r)); result = { port: server.address().port, token: d.createToken(d.ensureDbLoaded().users.find(u => u.role === 'admin')) }; }
+      if (action === 'http') { if (!server) { server = require('../server').listen(0, '127.0.0.1'); await new Promise(r => server.once('listening', r)); } result = { port: server.address().port, token: d.createToken(d.ensureDbLoaded().users.find(u => u.role === 'admin')) }; }
       if (action === 'paid') result = await d.settleWithdrawal(input, 'paid', { id: 'integration-admin' });
       if (action === 'archive') result = await d.archiveWithdrawal(input, { id: 'integration-admin' });
       if (action === 'refund') { const db = d.ensureDbLoaded(); result = await d.refundWithdrawal(db, db.withdrawals.find(w => w.id === input)); }
@@ -137,6 +137,10 @@ if (process.env.AFF_PG_WORKER === '1') {
       assert.equal(creditedOrder.status,200,await creditedOrder.text());
       const creditRows = (await check.query("SELECT id,amount FROM ledger WHERE user_id='dated-user' ORDER BY id")).rows;
       assert.ok(creditRows.some(row => Number(row.amount)>0));
+      const blockedDelete = await postOrder('/api/admin/orders/delete',{orderSn:'DELETE_CREDIT',platform:'shopee'});
+      assert.equal(blockedDelete.status,409);
+      assert.equal((await blockedDelete.json()).code,'ORDER_APPROVED_DELETE_BLOCKED');
+      assert.equal((await postOrder('/api/admin/orders',{orderSn:'DELETE_CREDIT',platform:'shopee',status:'pending'})).status,200);
       assert.equal((await postOrder('/api/admin/orders/delete',{orderSn:'DELETE_CREDIT',platform:'shopee'})).status,200);
       const reverted = (await check.query("SELECT id,amount FROM ledger WHERE user_id='dated-user' ORDER BY id")).rows;
       assert.equal(reverted.reduce((sum,row)=>sum+Number(row.amount),0),0);
@@ -306,6 +310,49 @@ if (process.env.AFF_PG_WORKER === '1') {
       await assert.rejects(check.query("DELETE FROM ledger WHERE ref_id='integration-credit'"));
       assert.equal(Number((await check.query("SELECT COUNT(*) FROM ledger WHERE ref_id='integration-credit'")).rows[0].count), 1);
       console.log('PASS: ledger delete protection remains active after inspection');
+
+      // F-06: Admin assign-user on Instance B -> revert-assignment on Instance A survives PostgreSQL persistence
+      const postB = (route, body) => fetch('http://127.0.0.1:' + otherHttp.port + route, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + otherHttp.token }, body: JSON.stringify(body)
+      });
+      const unassignedCreate = await postB('/api/admin/orders', { orderSn: 'PG_ASSIGN_REVERT', platform: 'shopee', userCode: 'GUEST', orderAmount: 100000, totalCommission: 10000, status: 'pending' });
+      const unassignedCreateText = await unassignedCreate.text();
+      assert.equal(unassignedCreate.status, 200, unassignedCreateText);
+      const createdOrd = JSON.parse(unassignedCreateText).order;
+      const assignOnB = await postB(`/api/admin/orders/${encodeURIComponent(createdOrd.id)}/assign-user`, { userCode: 'DATED' });
+      assert.equal(assignOnB.status, 200, await assignOnB.text());
+      await call(a, 'reload');
+      const freshHttpA = (await call(a, 'http')).result;
+      const revertOnA = await fetch(`http://127.0.0.1:${freshHttpA.port}/api/admin/orders/${encodeURIComponent(createdOrd.id)}/revert-assignment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + freshHttpA.token },
+        body: '{}'
+      });
+      const revertOnAText = await revertOnA.text();
+      assert.equal(revertOnA.status, 200, revertOnAText);
+      const revertedOrd = JSON.parse(revertOnAText).order;
+      assert.equal(revertedOrd.userId, null);
+      assert.equal((await check.query("SELECT user_id, last_assignment_snapshot FROM orders WHERE order_sn='PG_ASSIGN_REVERT'")).rows[0].user_id, null);
+      console.log('PASS: last_assignment_snapshot survives PostgreSQL reload and reverts across instances');
+
+      // F-01: boost_applied_vnd persists in PostgreSQL orders table
+      await check.query("UPDATE orders SET boost_applied_vnd = 4500 WHERE order_sn='PG_ASSIGN_REVERT'");
+      const boostCol = await check.query("SELECT boost_applied_vnd FROM orders WHERE order_sn='PG_ASSIGN_REVERT'");
+      assert.equal(Number(boostCol.rows[0].boost_applied_vnd), 4500);
+      console.log('PASS: boost_applied_vnd column persists cleanly on PostgreSQL');
+
+      // F-04: Concurrent identical webhooks across two instances produce exactly one new receipt and no 500
+      const receiptsBefore = Number((await check.query('SELECT COUNT(*) FROM webhook_receipts')).rows[0].count);
+      const whBody = JSON.stringify({ event_id: 'pg-atomic-evt-1', orderSn: 'PG_WH_RACE_1', platform: 'shopee', grossCommission: 10000, orderAmount: 100000, status: 'pending' });
+      const whHeaders = { 'Content-Type': 'application/json', 'x-postback-token': 'integration-webhook-only' };
+      const [whA, whB] = await Promise.all([
+        fetch(`http://127.0.0.1:${freshHttpA.port}/api/webhooks/postback`, { method: 'POST', headers: whHeaders, body: whBody }),
+        fetch(`http://127.0.0.1:${otherHttp.port}/api/webhooks/postback`, { method: 'POST', headers: whHeaders, body: whBody })
+      ]);
+      assert.ok([200, 503].includes(whA.status) && [200, 503].includes(whB.status), `Unexpected statuses: ${whA.status}, ${whB.status}`);
+      assert.ok(whA.status === 200 || whB.status === 200, 'At least one concurrent delivery must succeed');
+      assert.equal(Number((await check.query('SELECT COUNT(*) FROM webhook_receipts')).rows[0].count), receiptsBefore + 1);
+      console.log('PASS: concurrent webhooks across instances claim receipt atomically');
     } finally {
       await Promise.all(children.map(child => new Promise(resolve => { if (child.exitCode !== null) return resolve(); child.once('exit', resolve); child.send({ action: 'stop' }); })));
       if (check) await check.end();

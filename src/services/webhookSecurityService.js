@@ -3,17 +3,54 @@ const logger = require('../utils/logger');
 const { ensureDbLoaded } = require('./dbService');
 const { parseTimestamp } = require('./orderReconciliationService');
 
+const IS_PROD_ENV = Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
+
+function isSafeWebhookTokenValue(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  if (s === '***' || s === '•••' || s.startsWith('enc:v1:') || s.startsWith('enc:v2:')) return false;
+  if (IS_PROD_ENV && s.length < 16) return false;
+  return true;
+}
+
+function safeSecretEqual(provided, expected) {
+  const a = String(provided || '');
+  const b = String(expected || '');
+  if (!a || !b) return false;
+  const hashA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
 /**
  * Resolve configured postback secret token from environment variables or DB settings.
+ * Rejects masked ('***') or undecrypted ('enc:v1:...') placeholders.
  */
 function getConfiguredPostbackToken(db) {
   const currentDb = db || (typeof ensureDbLoaded === 'function' ? ensureDbLoaded() : null);
-  return String(
-    process.env.POSTBACK_TOKEN ||
-    process.env.POSTBACK_SECRET ||
-    currentDb?.settings?.postbackToken ||
-    ''
-  ).trim();
+  const candidates = [
+    process.env.POSTBACK_TOKEN,
+    process.env.POSTBACK_SECRET,
+    currentDb?.settings?.postbackToken
+  ];
+  for (const c of candidates) {
+    if (isSafeWebhookTokenValue(c)) {
+      return String(c).trim();
+    }
+  }
+  return '';
+}
+
+/**
+ * Dedicated token for AccessTrade GET query-macro postbacks when configured separately
+ * from the master POST HMAC secret, falling back to getConfiguredPostbackToken for compatibility.
+ */
+function getConfiguredAccessTradeGetToken(db) {
+  const dedicated = process.env.ACCESSTRADE_GET_POSTBACK_TOKEN;
+  if (isSafeWebhookTokenValue(dedicated)) {
+    return String(dedicated).trim();
+  }
+  return getConfiguredPostbackToken(db);
 }
 
 /**
@@ -59,7 +96,14 @@ function verifyWebhookRequest(req, db) {
       : '');
 
   if (headerSignature) {
-    const cleanSig = String(headerSignature).trim().replace(/^sha256=/i, '');
+    if (!isWriteOp) {
+      logger.warning('verifyWebhookRequest', 'Rejected HMAC body signature on GET/HEAD request', {
+        method: req.method
+      });
+      return { status: 401, error: 'HMAC body signature is not permitted on GET/HEAD requests.' };
+    }
+
+    const cleanSig = String(headerSignature).trim().replace(/^sha256=/i, '').toLowerCase();
     const rawBodyBuf = Buffer.isBuffer(req.rawBody)
       ? req.rawBody
       : (typeof req.rawBody === 'string'
@@ -68,18 +112,38 @@ function verifyWebhookRequest(req, db) {
           ? Buffer.from(JSON.stringify(req.body), 'utf8')
           : Buffer.alloc(0)));
 
-    const expectedSig = crypto
-      .createHmac('sha256', configuredToken)
-      .update(rawBodyBuf)
-      .digest('hex');
+    if (!rawBodyBuf || rawBodyBuf.length === 0) {
+      logger.warning('verifyWebhookRequest', 'Rejected HMAC signature on empty request body');
+      return { status: 401, error: 'Empty request body cannot be authenticated by HMAC signature.' };
+    }
 
-    const bufProvided = Buffer.from(cleanSig.toLowerCase());
-    const bufExpected = Buffer.from(expectedSig.toLowerCase());
+    const requireSignedTs = process.env.REQUIRE_SIGNED_WEBHOOK_TIMESTAMP === 'true';
+    const hasHeaderTs = rawTs !== undefined && rawTs !== null && String(rawTs).trim() !== '';
 
-    if (bufProvided.length !== bufExpected.length || !crypto.timingSafeEqual(bufProvided, bufExpected)) {
+    // Support timestamp-bound HMAC v2: HMAC(secret, `${rawTs}.${rawBody}`)
+    let sigMatched = false;
+    if (hasHeaderTs) {
+      const tsBoundBuf = Buffer.concat([Buffer.from(`${String(rawTs).trim()}.`, 'utf8'), rawBodyBuf]);
+      const expectedTsSig = crypto.createHmac('sha256', configuredToken).update(tsBoundBuf).digest('hex');
+      if (safeSecretEqual(cleanSig, expectedTsSig)) {
+        sigMatched = true;
+      }
+    }
+
+    if (!sigMatched && !requireSignedTs) {
+      const expectedSig = crypto
+        .createHmac('sha256', configuredToken)
+        .update(rawBodyBuf)
+        .digest('hex');
+      if (safeSecretEqual(cleanSig, expectedSig)) {
+        sigMatched = true;
+      }
+    }
+
+    if (!sigMatched) {
       logger.warning('verifyWebhookRequest', 'Invalid postback signature', {
-        providedLen: bufProvided.length,
-        expectedLen: bufExpected.length
+        providedLen: cleanSig.length,
+        requireSignedTs
       });
       return { status: 401, error: 'Invalid postback signature.' };
     }
@@ -88,10 +152,7 @@ function verifyWebhookRequest(req, db) {
   }
 
   if (headerToken) {
-    const bufProvided = Buffer.from(headerToken);
-    const bufExpected = Buffer.from(configuredToken);
-
-    if (bufProvided.length !== bufExpected.length || !crypto.timingSafeEqual(bufProvided, bufExpected)) {
+    if (!safeSecretEqual(headerToken, configuredToken)) {
       logger.warning('verifyWebhookRequest', 'Invalid postback token in header');
       return { status: 401, error: 'Invalid postback token.' };
     }
@@ -101,10 +162,8 @@ function verifyWebhookRequest(req, db) {
 
   if (!isWriteOp && req.query?.token) {
     const queryToken = String(req.query.token).trim();
-    const bufProvided = Buffer.from(queryToken);
-    const bufExpected = Buffer.from(configuredToken);
-
-    if (bufProvided.length !== bufExpected.length || !crypto.timingSafeEqual(bufProvided, bufExpected)) {
+    const expectedGetToken = getConfiguredAccessTradeGetToken(db);
+    if (!expectedGetToken || !safeSecretEqual(queryToken, expectedGetToken)) {
       logger.warning('verifyWebhookRequest', 'Invalid postback token in query parameter');
       return { status: 401, error: 'Invalid postback token.' };
     }
@@ -130,6 +189,8 @@ function verifyWebhookRequest(req, db) {
 }
 
 module.exports = {
+  isSafeWebhookTokenValue,
   getConfiguredPostbackToken,
+  getConfiguredAccessTradeGetToken,
   verifyWebhookRequest
 };

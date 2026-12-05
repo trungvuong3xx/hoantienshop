@@ -1,19 +1,25 @@
 const crypto = require('crypto');
 const logger = require('../utils/logger');
-const { ensureDbLoaded, getPgPool } = require('./dbService');
+const { getPgPool } = require('./dbService');
 
 const RETENTION_DAYS = 90;
+const MAX_MEM_NOTIFICATIONS = 1000;
+const MAX_MEM_NOTIFICATION_READS = 5000;
 let lastCleanupAt = 0;
+
+// Dedicated process-level fallback store so notifications written after saveDb() or inside
+// read/write request contexts are not lost when request-scoped DB clones are discarded.
+const memNotificationStore = {
+  notifications: [],
+  notificationReads: []
+};
 
 function makeId(prefix = 'ntf') {
   return `${prefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 }
 
 function getMemoryStore() {
-  const db = ensureDbLoaded();
-  if (!Array.isArray(db.notifications)) db.notifications = [];
-  if (!Array.isArray(db.notificationReads)) db.notificationReads = [];
-  return db;
+  return memNotificationStore;
 }
 
 function mapPgNotificationRow(row) {
@@ -31,36 +37,58 @@ function mapPgNotificationRow(row) {
 }
 
 /**
- * Periodically prune notifications older than RETENTION_DAYS (at most once per hour).
+ * Explicit retention pruning helper intended for scheduled cron execution (LOW-04).
+ * Removes notifications older than `retentionDays` and orphaned notification_reads.
  */
-async function cleanupOldNotificationsIfNeeded() {
+async function pruneOldNotifications(retentionDays = RETENTION_DAYS) {
+  const days = Math.max(1, Math.min(3650, Math.floor(Number(retentionDays) || RETENTION_DAYS)));
   const now = Date.now();
-  if (now - lastCleanupAt < 60 * 60 * 1000) return;
   lastCleanupAt = now;
 
   const pool = getPgPool();
   if (pool) {
-    try {
-      await pool.query(
-        `DELETE FROM notifications WHERE created_at < NOW() - ($1 || ' days')::INTERVAL`,
-        [String(RETENTION_DAYS)]
-      );
-      await pool.query(
-        `DELETE FROM notification_reads WHERE notification_id NOT IN (SELECT id FROM notifications)`
-      );
-    } catch (err) {
-      logger.warning('cleanupOldNotificationsIfNeeded', 'Cleanup Postgres notifications skipped', {
-        error: err.message
-      });
-    }
-    return;
+    const delNotif = await pool.query(
+      `DELETE FROM notifications WHERE created_at < NOW() - ($1 || ' days')::INTERVAL`,
+      [String(days)]
+    );
+    const delReads = await pool.query(
+      `DELETE FROM notification_reads WHERE notification_id NOT IN (SELECT id FROM notifications)`
+    );
+    return {
+      mode: 'postgres',
+      prunedNotifications: Number(delNotif.rowCount || 0),
+      prunedReads: Number(delReads.rowCount || 0)
+    };
   }
 
   const db = getMemoryStore();
-  const cutoff = now - RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const cutoff = now - days * 24 * 60 * 60 * 1000;
+  const beforeNotifs = db.notifications.length;
   db.notifications = db.notifications.filter((n) => new Date(n.createdAt).getTime() >= cutoff);
   const validIds = new Set(db.notifications.map((n) => n.id));
+  const beforeReads = db.notificationReads.length;
   db.notificationReads = db.notificationReads.filter((r) => validIds.has(r.notificationId));
+  return {
+    mode: 'memory',
+    prunedNotifications: beforeNotifs - db.notifications.length,
+    prunedReads: beforeReads - db.notificationReads.length
+  };
+}
+
+/**
+ * Periodically prune notifications older than RETENTION_DAYS (at most once per hour).
+ */
+async function cleanupOldNotificationsIfNeeded() {
+  const now = Date.now();
+  if (now - lastCleanupAt < 60 * 60 * 1000) return null;
+  try {
+    return await pruneOldNotifications(RETENTION_DAYS);
+  } catch (err) {
+    logger.warning('cleanupOldNotificationsIfNeeded', 'Cleanup notifications skipped', {
+      error: err.message
+    });
+    return null;
+  }
 }
 
 /**
@@ -91,10 +119,10 @@ async function createNotification({
          RETURNING *`,
         [id, cleanUserId, String(type), String(title), String(message), cleanDedupeKey, JSON.stringify(safeMeta), createdAt]
       );
-      void cleanupOldNotificationsIfNeeded();
       return res.rows.length > 0 ? mapPgNotificationRow(res.rows[0]) : null;
     } catch (err) {
-      logger.warning('createNotification', 'Postgres insert failed, falling back to memory', { error: err.message });
+      logger.error('createNotification', 'Postgres insert failed', { error: err.message });
+      return null;
     }
   }
 
@@ -114,10 +142,9 @@ async function createNotification({
     createdAt
   };
   db.notifications.unshift(item);
-  if (db.notifications.length > 1000) {
-    db.notifications.length = 1000;
+  if (db.notifications.length > MAX_MEM_NOTIFICATIONS) {
+    db.notifications.length = MAX_MEM_NOTIFICATIONS;
   }
-  void cleanupOldNotificationsIfNeeded();
   return item;
 }
 
@@ -141,9 +168,8 @@ async function getUnreadNotificationCount(userId) {
       );
       return Number(res.rows[0]?.cnt || 0);
     } catch (err) {
-      logger.warning('getUnreadNotificationCount', 'Postgres count failed, falling back to memory', {
-        error: err.message
-      });
+      logger.error('getUnreadNotificationCount', 'Postgres count failed', { error: err.message });
+      throw err;
     }
   }
 
@@ -203,9 +229,10 @@ async function getUserNotifications(userId, { page = 1, limit = 20 } = {}) {
         pagination: { page: clampedPage, limit: safeLimit, total, totalPages }
       };
     } catch (err) {
-      logger.warning('getUserNotifications', 'Postgres query failed, falling back to memory', {
+      logger.error('getUserNotifications', 'Postgres query failed', {
         error: err.message
       });
+      throw err;
     }
   }
 
@@ -284,9 +311,10 @@ async function markNotificationsRead(userId, { id = null, all = false } = {}) {
       const unreadCount = await getUnreadNotificationCount(cleanUserId);
       return { unreadCount };
     } catch (err) {
-      logger.warning('markNotificationsRead', 'Postgres update failed, falling back to memory', {
+      logger.error('markNotificationsRead', 'Postgres update failed', {
         error: err.message
       });
+      throw err;
     }
   }
 
@@ -301,6 +329,9 @@ async function markNotificationsRead(userId, { id = null, all = false } = {}) {
         }
       }
     }
+    if (db.notificationReads.length > MAX_MEM_NOTIFICATION_READS) {
+      db.notificationReads.splice(0, db.notificationReads.length - MAX_MEM_NOTIFICATION_READS);
+    }
   } else if (id) {
     const target = db.notifications.find(
       (n) => n.id === id && (n.userId === cleanUserId || n.userId === null)
@@ -310,6 +341,9 @@ async function markNotificationsRead(userId, { id = null, all = false } = {}) {
         target.isRead = true;
       } else if (!db.notificationReads.some((r) => r.notificationId === target.id && r.userId === cleanUserId)) {
         db.notificationReads.push({ notificationId: target.id, userId: cleanUserId, readAt: new Date().toISOString() });
+        if (db.notificationReads.length > MAX_MEM_NOTIFICATION_READS) {
+          db.notificationReads.splice(0, db.notificationReads.length - MAX_MEM_NOTIFICATION_READS);
+        }
       }
     }
   }
@@ -323,5 +357,6 @@ module.exports = {
   getUnreadNotificationCount,
   getUserNotifications,
   markNotificationsRead,
+  pruneOldNotifications,
   cleanupOldNotificationsIfNeeded
 };

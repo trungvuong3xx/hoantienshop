@@ -365,6 +365,7 @@ function rankAndFormatDeals(rawCandidates, { groupId, cashbackPercent, taxDeduct
       sales: trust.sales,
       sold7d: trust.sold7d,
       highlightBadge: trust.highlightBadge,
+      stockStatus: cand.stockStatus || 'unknown',
       verifyToken,
       fetchedAt,
       _rankScore: rankScore,
@@ -501,7 +502,7 @@ async function fetchAndCacheSingleFlight(cacheKey, groupId, categoryId, options,
         const fetchedAtMs = Date.now();
         const expiresAtMs = fetchedAtMs + DEAL_HARD_TTL_MS;
         l1DealCache.set(cacheKey, { payload, fetchedAtMs, expiresAtMs });
-        void writeL2DealCache(cacheKey, payload, expiresAtMs);
+        await writeL2DealCache(cacheKey, payload, expiresAtMs);
       }
       return payload;
     } finally {

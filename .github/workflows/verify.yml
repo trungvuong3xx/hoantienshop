@@ -1,11 +1,14 @@
 name: Verify
 on: [push, pull_request]
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:18
@@ -17,18 +20,37 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       PG_TEST_URL: postgresql://postgres:fixture-only-password@127.0.0.1:5432/postgres
+      PG_BIN: /usr/lib/postgresql/18/bin
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
+      - name: Install PostgreSQL 18 client tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl ca-certificates
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-18
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run lint
       - run: npm test
+      - run: npm run test:compare-accuracy
       - run: npm run test:postgres
+      - run: npm run test:analytics:postgres
       - run: npm run test:csv:postgres
+      - run: npm run test:rotation
       - run: npm run test:regression
       - run: npm run test:browser
       - run: npm run test:csv:browser
+      - run: node tests/pwa-startup.e2e.js
+      - run: node tests/guest-to-login-convert.e2e.js
+      - run: node tests/test_session_multitab.e2e.js
+      - run: node tests/test_faq_help_center.js
+      - run: node tests/phase3-mobile-ux.e2e.js

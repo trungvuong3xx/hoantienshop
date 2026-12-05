@@ -15,7 +15,9 @@ function getCircuit(providerName) {
     c = {
       state: 'closed', // 'closed' | 'open' | 'half_open'
       failures: [],
-      openedAt: 0
+      openedAt: 0,
+      probeInFlight: false,
+      probeStartedAt: 0
     };
     circuits.set(providerName, c);
   }
@@ -23,18 +25,26 @@ function getCircuit(providerName) {
 }
 
 function canExecute(providerName, options = {}) {
-  const openDurationMs = options.openDurationMs || DEFAULT_OPEN_DURATION_MS;
+  const openDurationMs = options.openDurationMs ?? DEFAULT_OPEN_DURATION_MS;
+  const now = Date.now();
   const c = getCircuit(providerName);
   if (c.state === 'closed') return true;
   if (c.state === 'open') {
-    if (Date.now() - c.openedAt >= openDurationMs) {
+    if (now - c.openedAt >= openDurationMs) {
       c.state = 'half_open';
+      c.probeInFlight = true;
+      c.probeStartedAt = now;
       return true;
     }
     return false;
   }
-  // half_open allows probe
-  return true;
+  // half_open: allow strictly a single probe at a time to prevent thundering herd (LOW-03)
+  if (!c.probeInFlight || now - c.probeStartedAt >= openDurationMs) {
+    c.probeInFlight = true;
+    c.probeStartedAt = now;
+    return true;
+  }
+  return false;
 }
 
 function recordSuccess(providerName) {
@@ -42,6 +52,8 @@ function recordSuccess(providerName) {
   c.state = 'closed';
   c.failures = [];
   c.openedAt = 0;
+  c.probeInFlight = false;
+  c.probeStartedAt = 0;
 }
 
 function recordFailure(providerName, options = {}) {
@@ -56,6 +68,8 @@ function recordFailure(providerName, options = {}) {
   if (c.state === 'half_open' || c.failures.length >= threshold) {
     c.state = 'open';
     c.openedAt = now;
+    c.probeInFlight = false;
+    c.probeStartedAt = 0;
   }
 }
 

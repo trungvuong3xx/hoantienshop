@@ -25,6 +25,9 @@ const memEvents = new Map();
 const memDailyRollups = new Map();
 const recentClickDedup = new Map();
 const sessionBurstCounter = new Map();
+const MAX_MEM_SESSIONS = 5000;
+const MAX_MEM_EVENTS = 20000;
+const MAX_MEM_BURST_KEYS = 5000;
 const adminReadCache = new Map();
 
 function clearAnalyticsCache() {
@@ -41,112 +44,112 @@ async function withAdminCache(cacheKey, fetcher, ttlMs = ADMIN_CACHE_TTL_MS) {
   }
   const value = await fetcher();
   if (effectiveTtl > 0) {
-    if (adminReadCache.size > 100) {
-      const oldest = adminReadCache.keys().next().value;
-      if (oldest) adminReadCache.delete(oldest);
-    }
     adminReadCache.set(cacheKey, { value, expiresAt: Date.now() + effectiveTtl });
+    trimOldest(adminReadCache, 100);
   }
   return value;
 }
 
 let pgAnalyticsSchemaReady = false;
+let pgAnalyticsSchemaPromise = null;
 
 async function ensureAnalyticsSchema(pool) {
   if (pgAnalyticsSchemaReady || !pool) return;
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS analytics_sessions (
-        session_id TEXT PRIMARY KEY,
-        visitor_id TEXT NOT NULL,
-        user_id TEXT NULL REFERENCES users(id) ON DELETE SET NULL,
-        traffic_source TEXT NOT NULL DEFAULT 'direct',
-        referrer_host TEXT,
-        utm_source TEXT,
-        utm_medium TEXT,
-        utm_campaign TEXT,
-        ref_code TEXT,
-        landing_view TEXT,
-        last_view TEXT,
-        device_type TEXT DEFAULT 'mobile',
-        browser TEXT,
-        os TEXT,
-        is_pwa BOOLEAN DEFAULT FALSE,
-        ip_hash TEXT,
-        is_bot BOOLEAN DEFAULT FALSE,
-        page_views INT DEFAULT 0,
-        click_count INT DEFAULT 0,
-        started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-      ALTER TABLE analytics_sessions ADD COLUMN IF NOT EXISTS last_view TEXT;
-      CREATE INDEX IF NOT EXISTS idx_as_last_seen ON analytics_sessions (last_seen_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_as_user_started ON analytics_sessions (user_id, started_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_as_source_started ON analytics_sessions (traffic_source, started_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_as_visitor ON analytics_sessions (visitor_id, started_at DESC);
+  if (pgAnalyticsSchemaPromise) return pgAnalyticsSchemaPromise;
+  pgAnalyticsSchemaPromise = (async () => {
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS analytics_sessions (
+          session_id TEXT PRIMARY KEY,
+          visitor_id TEXT NOT NULL,
+          user_id TEXT NULL REFERENCES users(id) ON DELETE SET NULL,
+          traffic_source TEXT NOT NULL DEFAULT 'direct',
+          referrer_host TEXT,
+          utm_source TEXT,
+          utm_medium TEXT,
+          utm_campaign TEXT,
+          ref_code TEXT,
+          landing_view TEXT,
+          last_view TEXT,
+          device_type TEXT DEFAULT 'mobile',
+          browser TEXT,
+          os TEXT,
+          is_pwa BOOLEAN DEFAULT FALSE,
+          ip_hash TEXT,
+          is_bot BOOLEAN DEFAULT FALSE,
+          page_views INT DEFAULT 0,
+          click_count INT DEFAULT 0,
+          started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        ALTER TABLE analytics_sessions ADD COLUMN IF NOT EXISTS last_view TEXT;
+        CREATE INDEX IF NOT EXISTS idx_as_last_seen ON analytics_sessions (last_seen_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_as_started_at ON analytics_sessions (started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_as_user_started ON analytics_sessions (user_id, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_as_source_started ON analytics_sessions (traffic_source, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_as_visitor ON analytics_sessions (visitor_id, started_at DESC);
 
-      CREATE TABLE IF NOT EXISTS analytics_events (
-        event_id TEXT PRIMARY KEY,
-        session_id TEXT NOT NULL,
-        visitor_id TEXT NOT NULL,
-        user_id TEXT NULL,
-        event_type TEXT NOT NULL,
-        view_name TEXT,
-        platform TEXT,
-        product_id TEXT,
-        product_name TEXT,
-        product_category TEXT,
-        source_surface TEXT,
-        deal_group TEXT,
-        click_id TEXT,
-        is_valid BOOLEAN NOT NULL DEFAULT TRUE,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-      CREATE INDEX IF NOT EXISTS idx_ae_user_created ON analytics_events (user_id, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_ae_type_created ON analytics_events (event_type, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_ae_created_type_valid ON analytics_events (created_at DESC, event_type, is_valid);
-      CREATE INDEX IF NOT EXISTS idx_ae_product ON analytics_events (product_id, platform, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_ae_click_id ON analytics_events (click_id);
-      CREATE INDEX IF NOT EXISTS idx_ae_session ON analytics_events (session_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS analytics_events (
+          event_id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          visitor_id TEXT NOT NULL,
+          user_id TEXT NULL,
+          event_type TEXT NOT NULL,
+          view_name TEXT,
+          platform TEXT,
+          product_id TEXT,
+          product_name TEXT,
+          product_category TEXT,
+          source_surface TEXT,
+          deal_group TEXT,
+          click_id TEXT,
+          is_valid BOOLEAN NOT NULL DEFAULT TRUE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_ae_user_created ON analytics_events (user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_ae_type_created ON analytics_events (event_type, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_ae_created_type_valid ON analytics_events (created_at DESC, event_type, is_valid);
+        CREATE INDEX IF NOT EXISTS idx_ae_product ON analytics_events (product_id, platform, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_ae_click_id ON analytics_events (click_id);
+        CREATE INDEX IF NOT EXISTS idx_ae_visitor_id ON analytics_events (visitor_id);
+        CREATE INDEX IF NOT EXISTS idx_ae_session ON analytics_events (session_id, created_at DESC);
 
-      CREATE TABLE IF NOT EXISTS analytics_daily_rollups (
-        day_vn DATE NOT NULL,
-        dimension_type TEXT NOT NULL,
-        dimension_key TEXT NOT NULL,
-        visitors INT NOT NULL DEFAULT 0,
-        unique_users INT NOT NULL DEFAULT 0,
-        sessions INT NOT NULL DEFAULT 0,
-        page_views INT NOT NULL DEFAULT 0,
-        raw_clicks INT NOT NULL DEFAULT 0,
-        valid_clicks INT NOT NULL DEFAULT 0,
-        affiliate_clicks INT NOT NULL DEFAULT 0,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        PRIMARY KEY (day_vn, dimension_type, dimension_key)
-      );
-      CREATE INDEX IF NOT EXISTS idx_adr_day_type ON analytics_daily_rollups (day_vn DESC, dimension_type);
-
-      -- Purge any historical Admin traffic/clicks recorded before AN-02 admin exclusion
-      DELETE FROM analytics_events
-      WHERE view_name = 'admin'
-         OR user_id IN (SELECT id FROM users WHERE role = 'admin')
-         OR session_id IN (
-           SELECT session_id FROM analytics_sessions
-           WHERE user_id IN (SELECT id FROM users WHERE role = 'admin')
-         );
-      DELETE FROM analytics_sessions
-      WHERE user_id IN (SELECT id FROM users WHERE role = 'admin');
-    `);
-    pgAnalyticsSchemaReady = true;
-  } catch (err) {
-    logger.warning('ensureAnalyticsSchema', 'Failed to ensure analytics tables', { error: err?.message });
-  }
+        CREATE TABLE IF NOT EXISTS analytics_daily_rollups (
+          day_vn DATE NOT NULL,
+          dimension_type TEXT NOT NULL,
+          dimension_key TEXT NOT NULL,
+          visitors INT NOT NULL DEFAULT 0,
+          unique_users INT NOT NULL DEFAULT 0,
+          sessions INT NOT NULL DEFAULT 0,
+          page_views INT NOT NULL DEFAULT 0,
+          raw_clicks INT NOT NULL DEFAULT 0,
+          valid_clicks INT NOT NULL DEFAULT 0,
+          affiliate_clicks INT NOT NULL DEFAULT 0,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (day_vn, dimension_type, dimension_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_adr_day_type ON analytics_daily_rollups (day_vn DESC, dimension_type);
+      `);
+      pgAnalyticsSchemaReady = true;
+    } catch (err) {
+      logger.warning('ensureAnalyticsSchema', 'Failed to ensure analytics tables', { error: err?.message });
+    } finally {
+      pgAnalyticsSchemaPromise = null;
+    }
+  })();
+  return pgAnalyticsSchemaPromise;
 }
 
 function hashDailyIp(ip) {
   if (!ip) return '';
-  const day = new Date().toISOString().slice(0, 10);
-  const salt = process.env.JWT_SECRET || process.env.AUTH_SECRET || 'lila_analytics_salt_v1';
-  return crypto.createHash('sha256').update(`${ip}|${day}|${salt}`).digest('hex').slice(0, 24);
+  // Rotate daily in Vietnam time (UTC+7) using a dedicated derived salt (never raw JWT_SECRET)
+  const vnDate = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const baseSecret = process.env.ANALYTICS_IP_SALT
+    || crypto
+      .createHmac('sha256', 'lila-analytics-daily-ip-salt-v2')
+      .update(process.env.JWT_SECRET || process.env.AUTH_SECRET || 'lila_analytics_salt_v1')
+      .digest('hex');
+  return crypto.createHash('sha256').update(`${ip}|${vnDate}|${baseSecret}`).digest('hex').slice(0, 24);
 }
 
 function parseUserAgentInfo(uaStr = '') {
@@ -222,11 +225,26 @@ function checkBurstSpam(sessionId) {
   const now = Date.now();
   const entry = sessionBurstCounter.get(sessionId);
   if (!entry || now - entry.windowStart > 60000) {
+    if (!entry && sessionBurstCounter.size >= MAX_MEM_BURST_KEYS) {
+      for (const [k, v] of sessionBurstCounter.entries()) {
+        if (now - v.windowStart > 60000) sessionBurstCounter.delete(k);
+      }
+      while (sessionBurstCounter.size >= MAX_MEM_BURST_KEYS) {
+        sessionBurstCounter.delete(sessionBurstCounter.keys().next().value);
+      }
+    }
     sessionBurstCounter.set(sessionId, { windowStart: now, count: 1 });
     return false;
   }
   entry.count++;
   return entry.count > RATE_BURST_PER_MIN;
+}
+
+// Memory-mode stores are only a local/test fallback; keep them bounded (oldest-first eviction).
+function trimOldest(map, maxSize) {
+  while (map.size > maxSize) {
+    map.delete(map.keys().next().value);
+  }
 }
 
 function isDuplicateRecentClick(sessionId, eventType, productId) {
@@ -346,6 +364,7 @@ async function upsertSession(sessionData) {
       startedAt: nowIso,
       lastSeenAt: nowIso
     });
+    trimOldest(memSessions, MAX_MEM_SESSIONS);
   }
 }
 
@@ -406,6 +425,7 @@ async function insertEvents(eventsList) {
   for (const e of eventsList) {
     if (!memEvents.has(e.eventId)) {
       memEvents.set(e.eventId, e);
+      trimOldest(memEvents, MAX_MEM_EVENTS);
       accepted++;
       if (e.isValid) {
         if (e.eventType === 'page_view') pageViewsDelta++;
@@ -420,9 +440,19 @@ const ALLOWED_EVENT_TYPES = new Set([
   'page_view',
   'product_click',
   'affiliate_click',
+  'affiliate_link_created',
+  'affiliate_outbound_click',
   'compare_search',
   'cta_click'
 ]);
+
+function isAnyClickEvent(eventType) {
+  return eventType === 'product_click' || eventType === 'affiliate_click' || eventType === 'affiliate_link_created';
+}
+
+function isLinkCreatedEvent(eventType) {
+  return eventType === 'affiliate_click' || eventType === 'affiliate_link_created';
+}
 
 async function purgeAdminSession(sessionId, visitorId) {
   if (!sessionId && !visitorId) return;
@@ -658,7 +688,29 @@ function getDateWindow(opts) {
   if (opts.rangeDays === 1) {
     return { start: todayStart, end: null };
   }
-  return { start: new Date(Date.now() - opts.rangeDays * 24 * 60 * 60 * 1000), end: null };
+  // Align all multi-day windows (7/30/90d) strictly to 00:00:00 UTC+7 so Overview KPIs match Daily Trend buckets
+  return {
+    start: new Date(todayStart.getTime() - (opts.rangeDays - 1) * 24 * 60 * 60 * 1000),
+    end: null
+  };
+}
+
+function getPreviousDateWindow(opts) {
+  const { start, end } = getDateWindow(opts);
+  const durationMs = end
+    ? end.getTime() - start.getTime()
+    : opts.rangeDays * 24 * 60 * 60 * 1000;
+  return {
+    start: new Date(start.getTime() - durationMs),
+    end: start
+  };
+}
+
+function calcDeltaPct(current, previous) {
+  const c = Number(current || 0);
+  const p = Number(previous || 0);
+  if (p <= 0) return c > 0 ? 100 : 0;
+  return Math.round(((c - p) / p) * 100);
 }
 
 function getCutoffDate(rangeDays) {
@@ -695,26 +747,37 @@ async function _computeAnalyticsOverview(opts) {
     }
 
     const evParams = [start];
-    let evWhere = 'ae.created_at >= $1';
-    let evJoin = '';
+    let evWhere = 'ae.created_at >= $1 AND s.is_bot = FALSE';
+    const evJoin = 'JOIN analytics_sessions s ON s.session_id = ae.session_id';
     if (end) {
       evParams.push(end);
       evWhere += ` AND ae.created_at < $${evParams.length}`;
     }
-    if (opts.source || opts.device) {
-      evJoin = 'JOIN analytics_sessions s ON s.session_id = ae.session_id';
-      evWhere += ' AND s.is_bot = FALSE';
-      if (opts.source) {
-        evParams.push(opts.source);
-        evWhere += ` AND s.traffic_source = $${evParams.length}`;
-      }
-      if (opts.device) {
-        evParams.push(opts.device);
-        evWhere += ` AND s.device_type = $${evParams.length}`;
-      }
+    if (opts.source) {
+      evParams.push(opts.source);
+      evWhere += ` AND s.traffic_source = $${evParams.length}`;
+    }
+    if (opts.device) {
+      evParams.push(opts.device);
+      evWhere += ` AND s.device_type = $${evParams.length}`;
     }
 
-    const [sessRes, evRes, srcRes] = await Promise.all([
+    const prevWin = getPreviousDateWindow(opts);
+    const prevParams = [prevWin.start, prevWin.end];
+    let prevSessWhere = 'is_bot = FALSE AND last_seen_at >= $1 AND last_seen_at < $2';
+    let prevEvWhere = 'ae.created_at >= $1 AND ae.created_at < $2 AND s.is_bot = FALSE';
+    if (opts.source) {
+      prevParams.push(opts.source);
+      prevSessWhere += ` AND traffic_source = $${prevParams.length}`;
+      prevEvWhere += ` AND s.traffic_source = $${prevParams.length}`;
+    }
+    if (opts.device) {
+      prevParams.push(opts.device);
+      prevSessWhere += ` AND device_type = $${prevParams.length}`;
+      prevEvWhere += ` AND s.device_type = $${prevParams.length}`;
+    }
+
+    const [sessRes, evRes, srcRes, prevSessRes, prevEvRes] = await Promise.all([
       pool.query(
         `WITH active_sess AS (
           SELECT session_id, visitor_id, user_id
@@ -725,6 +788,14 @@ async function _computeAnalyticsOverview(opts) {
           SELECT DISTINCT visitor_id
           FROM active_sess
           WHERE user_id IS NOT NULL
+        ),
+        returning_visitors AS (
+          SELECT DISTINCT a.visitor_id
+          FROM active_sess a
+          WHERE EXISTS (
+            SELECT 1 FROM analytics_sessions prev
+            WHERE prev.visitor_id = a.visitor_id AND prev.is_bot = FALSE AND prev.started_at < $1
+          )
         )
         SELECT
           COUNT(*)::int AS sessions,
@@ -732,18 +803,21 @@ async function _computeAnalyticsOverview(opts) {
           COUNT(DISTINCT user_id) FILTER (WHERE user_id IS NOT NULL)::int AS active_members,
           COUNT(DISTINCT visitor_id) FILTER (
             WHERE user_id IS NULL AND visitor_id NOT IN (SELECT visitor_id FROM logged_in_visitors)
-          )::int AS anonymous_visitors
+          )::int AS anonymous_visitors,
+          (SELECT COUNT(*)::int FROM returning_visitors) AS returning_visitors
         FROM active_sess`,
         sessParams
       ),
       pool.query(
         `SELECT
           COUNT(*) FILTER (WHERE ae.event_type = 'page_view' AND ae.is_valid = TRUE)::int AS page_views,
-          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click'))::int AS raw_clicks,
-          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click') AND ae.is_valid = TRUE)::int AS valid_clicks,
-          COUNT(*) FILTER (WHERE ae.event_type = 'affiliate_click' AND ae.is_valid = TRUE)::int AS affiliate_clicks,
-          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click') AND ae.is_valid = TRUE AND ae.platform = 'shopee')::int AS shopee_clicks,
-          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click') AND ae.is_valid = TRUE AND ae.platform = 'tiktok')::int AS tiktok_clicks
+          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created'))::int AS raw_clicks,
+          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS valid_clicks,
+          COUNT(*) FILTER (WHERE ae.event_type = 'product_click' AND ae.is_valid = TRUE)::int AS product_clicks,
+          COUNT(*) FILTER (WHERE ae.event_type IN ('affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS affiliate_clicks,
+          COUNT(*) FILTER (WHERE ae.event_type = 'affiliate_outbound_click' AND ae.is_valid = TRUE)::int AS outbound_clicks,
+          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE AND ae.platform = 'shopee')::int AS shopee_clicks,
+          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE AND ae.platform = 'tiktok')::int AS tiktok_clicks
         FROM analytics_events ae
         ${evJoin}
         WHERE ${evWhere}`,
@@ -756,49 +830,111 @@ async function _computeAnalyticsOverview(opts) {
           WHERE ${sessWhere}
         ),
         src_clicks AS (
-          SELECT s.traffic_source, COUNT(*)::int AS clicks
+          SELECT
+            s.traffic_source,
+            COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS clicks
           FROM analytics_events ae
           JOIN analytics_sessions s ON s.session_id = ae.session_id
           WHERE s.is_bot = FALSE
-            AND ae.event_type IN ('product_click', 'affiliate_click')
-            AND ae.is_valid = TRUE
             AND ae.created_at >= $1
             ${end ? 'AND ae.created_at < $2' : ''}
             ${opts.source ? `AND s.traffic_source = $${end ? 3 : 2}` : ''}
             ${opts.device ? `AND s.device_type = $${(end ? 2 : 1) + (opts.source ? 2 : 1)}` : ''}
           GROUP BY s.traffic_source
+        ),
+        src_click_ids AS (
+          SELECT DISTINCT s.traffic_source, ae.click_id
+          FROM analytics_events ae
+          JOIN analytics_sessions s ON s.session_id = ae.session_id
+          WHERE s.is_bot = FALSE
+            AND ae.click_id IS NOT NULL
+            AND ae.created_at >= $1
+            ${end ? 'AND ae.created_at < $2' : ''}
+            ${opts.source ? `AND s.traffic_source = $${end ? 3 : 2}` : ''}
+            ${opts.device ? `AND s.device_type = $${(end ? 2 : 1) + (opts.source ? 2 : 1)}` : ''}
+        ),
+        src_orders AS (
+          SELECT
+            sci.traffic_source,
+            COUNT(DISTINCT (o.platform, o.order_sn))::int AS orders,
+            COALESCE(SUM(o.user_cashback_amount) FILTER (WHERE o.status = 'approved'), 0)::bigint AS approved_cashback
+          FROM src_click_ids sci
+          JOIN orders o ON o.click_id = sci.click_id
+          GROUP BY sci.traffic_source
         )
         SELECT
           a.traffic_source AS source,
           COUNT(DISTINCT a.visitor_id)::int AS visitors,
           COUNT(*)::int AS sessions,
-          COALESCE(sc.clicks, 0)::int AS clicks
+          COALESCE(sc.clicks, 0)::int AS clicks,
+          COALESCE(so.orders, 0)::int AS orders,
+          COALESCE(so.approved_cashback, 0)::bigint AS approved_cashback
         FROM active_sess a
         LEFT JOIN src_clicks sc ON sc.traffic_source = a.traffic_source
-        GROUP BY a.traffic_source, sc.clicks
+        LEFT JOIN src_orders so ON so.traffic_source = a.traffic_source
+        GROUP BY a.traffic_source, sc.clicks, so.orders, so.approved_cashback
         ORDER BY visitors DESC, clicks DESC`,
         sessParams
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS sessions, COUNT(DISTINCT visitor_id)::int AS unique_visitors
+         FROM analytics_sessions WHERE ${prevSessWhere}`,
+        prevParams
+      ),
+      pool.query(
+        `SELECT
+          COUNT(*) FILTER (WHERE ae.event_type = 'page_view' AND ae.is_valid = TRUE)::int AS page_views,
+          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS valid_clicks
+         FROM analytics_events ae
+         JOIN analytics_sessions s ON s.session_id = ae.session_id
+         WHERE ${prevEvWhere}`,
+        prevParams
       )
     ]);
 
     const s = sessRes.rows[0] || {};
     const e = evRes.rows[0] || {};
+    const ps = prevSessRes.rows[0] || {};
+    const pe = prevEvRes.rows[0] || {};
+    const uniqueVisitors = s.unique_visitors || 0;
+    const returningVisitors = Math.min(uniqueVisitors, s.returning_visitors || 0);
+    const sessions = s.sessions || 0;
+    const pageViews = e.page_views || 0;
     return {
       range: opts.range,
       rangeDays: opts.rangeDays,
       kpis: {
-        sessions: s.sessions || 0,
-        uniqueVisitors: s.unique_visitors || 0,
-        pageViews: e.page_views || 0,
+        sessions,
+        uniqueVisitors,
+        newVisitors: Math.max(0, uniqueVisitors - returningVisitors),
+        returningVisitors,
+        pageViews,
+        avgPagesPerSession: sessions > 0 ? Number((pageViews / sessions).toFixed(1)) : 0,
         activeMembers: s.active_members || 0,
         anonymousVisitors: s.anonymous_visitors || 0,
         rawClicks: e.raw_clicks || 0,
         validClicks: e.valid_clicks || 0,
+        productClicks: e.product_clicks || 0,
         affiliateClicks: e.affiliate_clicks || 0,
+        outboundClicks: e.outbound_clicks || 0,
         shopeeClicks: e.shopee_clicks || 0,
         tiktokClicks: e.tiktok_clicks || 0
       },
-      sources: srcRes.rows || []
+      deltas: {
+        uniqueVisitorsPct: calcDeltaPct(uniqueVisitors, ps.unique_visitors || 0),
+        sessionsPct: calcDeltaPct(sessions, ps.sessions || 0),
+        pageViewsPct: calcDeltaPct(pageViews, pe.page_views || 0),
+        validClicksPct: calcDeltaPct(e.valid_clicks || 0, pe.valid_clicks || 0)
+      },
+      sources: (srcRes.rows || []).map((r) => ({
+        source: r.source,
+        visitors: r.visitors || 0,
+        sessions: r.sessions || 0,
+        clicks: r.clicks || 0,
+        orders: r.orders || 0,
+        approvedCashback: Number(r.approved_cashback || 0),
+        clickRatePct: r.sessions > 0 ? Number(((r.clicks / r.sessions) * 100).toFixed(1)) : 0
+      }))
     };
   }
 
@@ -870,10 +1006,11 @@ async function _computeAnalyticsOverview(opts) {
 /**
  * Admin API 2 (Priority #1): Member Activity Table (supports range/yesterday, source, device & pagination total).
  */
-async function getAnalyticsMembers({ rangeDays = 30, range = null, source = '', device = '', sortBy = 'clicks', search = '', page = 1, limit = 20 }) {
+async function getAnalyticsMembers({ rangeDays = 30, range = null, source = '', device = '', sortBy = 'clicks', search = '', page = 1, limit = 20, maxLimit = 50 }) {
   const opts = normalizeFilterOpts({ range: range != null ? range : rangeDays, source, device });
   const { start, end } = getDateWindow(opts);
-  const safeLimit = Math.min(50, Math.max(5, Number(limit) || 20));
+  const cap = Math.min(2000, Math.max(50, Number(maxLimit) || 50));
+  const safeLimit = Math.min(cap, Math.max(5, Number(limit) || 20));
   const safePage = Math.max(1, Number(page) || 1);
   const offset = (safePage - 1) * safeLimit;
   const searchTrim = String(search || '').trim().toLowerCase();
@@ -925,14 +1062,36 @@ async function getAnalyticsMembers({ rangeDays = 30, range = null, source = '', 
       ),
       member_clicks AS (
         SELECT
-          user_id,
-          COUNT(*) FILTER (WHERE event_type = 'page_view' AND is_valid = TRUE)::int AS page_views,
-          COUNT(*) FILTER (WHERE event_type IN ('product_click', 'affiliate_click') AND is_valid = TRUE)::int AS total_clicks,
-          COUNT(*) FILTER (WHERE event_type IN ('product_click', 'affiliate_click') AND is_valid = TRUE AND platform = 'shopee')::int AS shopee_clicks,
-          COUNT(*) FILTER (WHERE event_type IN ('product_click', 'affiliate_click') AND is_valid = TRUE AND platform = 'tiktok')::int AS tiktok_clicks
-        FROM analytics_events
-        WHERE ${evWhere}
-        GROUP BY user_id
+          ae.user_id,
+          COUNT(*) FILTER (WHERE ae.event_type = 'page_view' AND ae.is_valid = TRUE)::int AS page_views,
+          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS total_clicks,
+          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE AND ae.platform = 'shopee')::int AS shopee_clicks,
+          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE AND ae.platform = 'tiktok')::int AS tiktok_clicks
+        FROM analytics_events ae
+        JOIN analytics_sessions s ON s.session_id = ae.session_id
+        WHERE s.is_bot = FALSE AND ${evWhere.replace(/user_id/g, 'ae.user_id').replace(/created_at/g, 'ae.created_at')}
+          ${opts.source ? `AND s.traffic_source = $${end ? 3 : 2}` : ''}
+          ${opts.device ? `AND s.device_type = $${(end ? 2 : 1) + (opts.source ? 2 : 1)}` : ''}
+        GROUP BY ae.user_id
+      ),
+      member_click_ids AS (
+        SELECT DISTINCT ae.user_id, ae.click_id
+        FROM analytics_events ae
+        JOIN analytics_sessions s ON s.session_id = ae.session_id
+        WHERE s.is_bot = FALSE
+          AND ae.click_id IS NOT NULL
+          AND ${evWhere.replace(/user_id/g, 'ae.user_id').replace(/created_at/g, 'ae.created_at')}
+          ${opts.source ? `AND s.traffic_source = $${end ? 3 : 2}` : ''}
+          ${opts.device ? `AND s.device_type = $${(end ? 2 : 1) + (opts.source ? 2 : 1)}` : ''}
+      ),
+      member_orders AS (
+        SELECT
+          mci.user_id,
+          COUNT(DISTINCT (o.platform, o.order_sn))::int AS orders_count,
+          COALESCE(SUM(o.user_cashback_amount) FILTER (WHERE o.status = 'approved'), 0)::bigint AS approved_cashback
+        FROM member_click_ids mci
+        JOIN orders o ON o.click_id = mci.click_id
+        GROUP BY mci.user_id
       )
       SELECT
         COUNT(*) OVER()::int AS full_total,
@@ -947,10 +1106,13 @@ async function getAnalyticsMembers({ rangeDays = 30, range = null, source = '', 
         ms.last_device,
         COALESCE(mc.total_clicks, 0)::int AS total_clicks,
         COALESCE(mc.shopee_clicks, 0)::int AS shopee_clicks,
-        COALESCE(mc.tiktok_clicks, 0)::int AS tiktok_clicks
+        COALESCE(mc.tiktok_clicks, 0)::int AS tiktok_clicks,
+        COALESCE(mo.orders_count, 0)::int AS orders_count,
+        COALESCE(mo.approved_cashback, 0)::bigint AS approved_cashback
       FROM member_sessions ms
       JOIN users u ON u.id = ms.user_id
       LEFT JOIN member_clicks mc ON mc.user_id = ms.user_id
+      LEFT JOIN member_orders mo ON mo.user_id = ms.user_id
       WHERE COALESCE(u.role, 'user') <> 'admin' ${searchSql}
       ORDER BY ${orderClause}
       LIMIT ${safeLimit} OFFSET ${offset}
@@ -973,6 +1135,8 @@ async function getAnalyticsMembers({ rangeDays = 30, range = null, source = '', 
         totalClicks: r.total_clicks || 0,
         shopeeClicks: r.shopee_clicks || 0,
         tiktokClicks: r.tiktok_clicks || 0,
+        ordersCount: r.orders_count || 0,
+        approvedCashback: Number(r.approved_cashback || 0),
         lastSource: r.last_source || 'direct',
         lastDevice: r.last_device || 'mobile',
         lastSeenAt: r.last_seen_at ? new Date(r.last_seen_at).toISOString() : null,
@@ -1136,12 +1300,19 @@ async function getMemberActivityTimeline({ userId, rangeDays = 30, range = null,
         asess.utm_campaign,
         asess.referrer_host,
         asess.device_type,
-        o.order_sn,
-        o.status AS order_status,
-        o.user_cashback_amount
+        ord_agg.order_sn,
+        ord_agg.order_status,
+        ord_agg.user_cashback_amount
       FROM analytics_events ae
       LEFT JOIN analytics_sessions asess ON asess.session_id = ae.session_id
-      LEFT JOIN orders o ON o.click_id IS NOT NULL AND o.click_id = ae.click_id
+      LEFT JOIN LATERAL (
+        SELECT
+          (ARRAY_AGG(o.order_sn ORDER BY o.created_at DESC))[1] AS order_sn,
+          (ARRAY_AGG(o.status ORDER BY o.created_at DESC))[1] AS order_status,
+          COALESCE(SUM(o.user_cashback_amount), 0)::bigint AS user_cashback_amount
+        FROM orders o
+        WHERE ae.click_id IS NOT NULL AND o.click_id = ae.click_id
+      ) ord_agg ON TRUE
       WHERE ae.user_id = $1 AND ae.created_at >= $2 ${endSql} ${platSql}
       ORDER BY ae.created_at DESC
       LIMIT ${safeLimit} OFFSET ${offset}`,
@@ -1253,18 +1424,19 @@ async function getMemberActivityTimeline({ userId, rangeDays = 30, range = null,
 /**
  * Admin API 4: Top Clicked Products (supports range/yesterday, source, device, platform).
  */
-async function getAnalyticsTopProducts({ rangeDays = 30, range = null, source = '', device = '', platform = '', limit = 20 }) {
+async function getAnalyticsTopProducts({ rangeDays = 30, range = null, source = '', device = '', platform = '', limit = 20, maxLimit = 50 }) {
   const opts = normalizeFilterOpts({ range: range != null ? range : rangeDays, source, device });
   const { start, end } = getDateWindow(opts);
-  const safeLimit = Math.min(50, Math.max(5, Number(limit) || 20));
+  const cap = Math.min(1000, Math.max(50, Number(maxLimit) || 50));
+  const safeLimit = Math.min(cap, Math.max(5, Number(limit) || 20));
   const platFilter = platform === 'shopee' || platform === 'tiktok' ? platform : '';
   const pool = getPgPool();
 
   if (pool) {
     await ensureAnalyticsSchema(pool);
     const params = [start];
-    let whereSql = `ae.event_type IN ('product_click', 'affiliate_click') AND ae.product_id IS NOT NULL AND ae.created_at >= $1`;
-    let sessJoin = '';
+    let whereSql = `ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.product_id IS NOT NULL AND ae.created_at >= $1 AND s.is_bot = FALSE`;
+    const sessJoin = 'JOIN analytics_sessions s ON s.session_id = ae.session_id';
     if (end) {
       params.push(end);
       whereSql += ` AND ae.created_at < $${params.length}`;
@@ -1273,37 +1445,53 @@ async function getAnalyticsTopProducts({ rangeDays = 30, range = null, source = 
       params.push(platFilter);
       whereSql += ` AND ae.platform = $${params.length}`;
     }
-    if (opts.source || opts.device) {
-      sessJoin = 'JOIN analytics_sessions s ON s.session_id = ae.session_id';
-      whereSql += ' AND s.is_bot = FALSE';
-      if (opts.source) {
-        params.push(opts.source);
-        whereSql += ` AND s.traffic_source = $${params.length}`;
-      }
-      if (opts.device) {
-        params.push(opts.device);
-        whereSql += ` AND s.device_type = $${params.length}`;
-      }
+    if (opts.source) {
+      params.push(opts.source);
+      whereSql += ` AND s.traffic_source = $${params.length}`;
+    }
+    if (opts.device) {
+      params.push(opts.device);
+      whereSql += ` AND s.device_type = $${params.length}`;
     }
 
     const { rows } = await pool.query(
-      `SELECT
-        ae.product_id,
-        ae.platform,
-        MAX(ae.product_name) AS product_name,
-        COUNT(*)::int AS raw_clicks,
-        COUNT(*) FILTER (WHERE ae.is_valid = TRUE)::int AS valid_clicks,
-        COUNT(DISTINCT COALESCE(ae.user_id, ae.visitor_id)) FILTER (WHERE ae.is_valid = TRUE)::int AS unique_clickers,
-        COUNT(*) FILTER (WHERE ae.source_surface = 'home_deal_shelf' AND ae.is_valid = TRUE)::int AS deal_clicks,
-        COUNT(*) FILTER (WHERE ae.source_surface IN ('compare_sp_to_tt', 'compare_tt_to_sp') AND ae.is_valid = TRUE)::int AS compare_clicks,
-        COUNT(DISTINCT o.order_sn)::int AS orders_count,
-        MAX(ae.created_at) AS last_clicked_at
-      FROM analytics_events ae
-      ${sessJoin}
-      LEFT JOIN orders o ON o.click_id IS NOT NULL AND o.click_id = ae.click_id
-      WHERE ${whereSql}
-      GROUP BY ae.product_id, ae.platform
-      ORDER BY valid_clicks DESC, unique_clickers DESC
+      `WITH prod_clicks AS (
+        SELECT
+          ae.product_id,
+          ae.platform,
+          MAX(ae.product_name) AS product_name,
+          COUNT(*)::int AS raw_clicks,
+          COUNT(*) FILTER (WHERE ae.is_valid = TRUE)::int AS valid_clicks,
+          COUNT(DISTINCT COALESCE(ae.user_id, ae.visitor_id)) FILTER (WHERE ae.is_valid = TRUE)::int AS unique_clickers,
+          COUNT(*) FILTER (WHERE ae.source_surface = 'home_deal_shelf' AND ae.is_valid = TRUE)::int AS deal_clicks,
+          COUNT(*) FILTER (WHERE ae.source_surface IN ('compare_sp_to_tt', 'compare_tt_to_sp') AND ae.is_valid = TRUE)::int AS compare_clicks,
+          MAX(ae.created_at) AS last_clicked_at
+        FROM analytics_events ae
+        ${sessJoin}
+        WHERE ${whereSql}
+        GROUP BY ae.product_id, ae.platform
+      ),
+      prod_click_ids AS (
+        SELECT DISTINCT ae.product_id, ae.platform, ae.click_id
+        FROM analytics_events ae
+        ${sessJoin}
+        WHERE ${whereSql} AND ae.click_id IS NOT NULL
+      ),
+      prod_orders AS (
+        SELECT
+          pci.product_id,
+          pci.platform,
+          COUNT(DISTINCT (o.platform, o.order_sn))::int AS orders_count
+        FROM prod_click_ids pci
+        JOIN orders o ON o.click_id = pci.click_id
+        GROUP BY pci.product_id, pci.platform
+      )
+      SELECT
+        pc.*,
+        COALESCE(po.orders_count, 0)::int AS orders_count
+      FROM prod_clicks pc
+      LEFT JOIN prod_orders po ON po.product_id = pc.product_id AND po.platform = pc.platform
+      ORDER BY pc.valid_clicks DESC, pc.unique_clickers DESC
       LIMIT ${safeLimit}`,
       params
     );
@@ -1329,7 +1517,7 @@ async function getAnalyticsTopProducts({ rangeDays = 30, range = null, source = 
   const endMs = end ? end.getTime() : Infinity;
   const map = new Map();
   for (const e of memEvents.values()) {
-    if (e.eventType !== 'product_click' && e.eventType !== 'affiliate_click') continue;
+    if (e.eventType !== 'product_click' && e.eventType !== 'affiliate_click' && e.eventType !== 'affiliate_link_created') continue;
     const t = new Date(e.createdAt).getTime();
     if (!e.productId || t < startMs || t >= endMs) continue;
     if (platFilter && e.platform !== platFilter) continue;
@@ -1496,6 +1684,7 @@ async function getAnalyticsRealtime({ filter = 'all' } = {}) {
 
     const c = countsRes.rows[0] || {};
     return {
+      updatedAt: new Date().toISOString(),
       online: {
         total: c.total_online || 0,
         members: c.members_online || 0,
@@ -1589,6 +1778,18 @@ async function getAnalyticsFunnel(rangeOrOpts = 30) {
   return withAdminCache(`funnel:${opts.range}:${opts.source}:${opts.device}`, () => _computeAnalyticsFunnel(opts));
 }
 
+function buildFunnelWithRates(rawSteps) {
+  const firstVal = Math.max(0, Number(rawSteps[0]?.value || 0));
+  return rawSteps.map((step, idx) => {
+    const val = Math.max(0, Number(step.value || 0));
+    const prevVal = idx > 0 ? Math.max(0, Number(rawSteps[idx - 1]?.value || 0)) : val;
+    const rateFromPrev = idx === 0 ? 100 : (prevVal > 0 ? Math.min(100, Math.round((val / prevVal) * 1000) / 10) : 0);
+    const dropOffFromPrev = idx === 0 ? 0 : Math.max(0, Math.round((100 - rateFromPrev) * 10) / 10);
+    const rateFromFirst = firstVal > 0 ? Math.min(100, Math.round((val / firstVal) * 1000) / 10) : 0;
+    return { ...step, value: val, rateFromPrev, dropOffFromPrev, rateFromFirst };
+  });
+}
+
 async function _computeAnalyticsFunnel(opts) {
   const { start, end } = getDateWindow(opts);
   const pool = getPgPool();
@@ -1596,34 +1797,61 @@ async function _computeAnalyticsFunnel(opts) {
   if (pool) {
     await ensureAnalyticsSchema(pool);
     const sessParams = [start];
-    let sessWhere = 'is_bot = FALSE AND last_seen_at >= $1';
+    let sessWhere = 's.is_bot = FALSE AND s.last_seen_at >= $1';
+    let evWhere = 's.is_bot = FALSE AND ae.created_at >= $1';
     if (end) {
       sessParams.push(end);
-      sessWhere += ` AND last_seen_at < $${sessParams.length}`;
+      sessWhere += ` AND s.last_seen_at < $${sessParams.length}`;
+      evWhere += ` AND ae.created_at < $${sessParams.length}`;
     }
     if (opts.source) {
       sessParams.push(opts.source);
-      sessWhere += ` AND traffic_source = $${sessParams.length}`;
+      sessWhere += ` AND s.traffic_source = $${sessParams.length}`;
+      evWhere += ` AND s.traffic_source = $${sessParams.length}`;
     }
     if (opts.device) {
       sessParams.push(opts.device);
-      sessWhere += ` AND device_type = $${sessParams.length}`;
+      sessWhere += ` AND s.device_type = $${sessParams.length}`;
+      evWhere += ` AND s.device_type = $${sessParams.length}`;
     }
     const timeParams = end ? [start, end] : [start];
     const timeEndSql = end ? 'AND created_at < $2' : '';
 
-    const [sessRes, evRes, clickRes, ordRes] = await Promise.all([
+    const [sessRes, evRes, ordRes] = await Promise.all([
       pool.query(
-        `SELECT COUNT(DISTINCT visitor_id)::int AS visitors, COUNT(*)::int AS sessions
-         FROM analytics_sessions WHERE ${sessWhere}`,
+        `SELECT
+          COUNT(DISTINCT s.visitor_id)::int AS visitors,
+          COUNT(*)::int AS sessions,
+          COUNT(DISTINCT s.visitor_id) FILTER (WHERE s.page_views >= 2 OR s.click_count >= 1)::int AS engaged_visitors
+         FROM analytics_sessions s WHERE ${sessWhere}`,
         sessParams
       ),
       pool.query(
-        `SELECT COUNT(*) FILTER (WHERE event_type IN ('product_click', 'affiliate_click') AND is_valid = TRUE)::int AS valid_clicks
-         FROM analytics_events WHERE created_at >= $1 ${timeEndSql}`,
-        timeParams
+        `WITH ev_agg AS (
+          SELECT
+            COUNT(DISTINCT ae.visitor_id) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS clicking_visitors,
+            COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS valid_clicks,
+            COUNT(*) FILTER (WHERE ae.event_type IN ('affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS affiliate_links,
+            COUNT(*) FILTER (WHERE ae.event_type = 'affiliate_outbound_click' AND ae.is_valid = TRUE)::int AS outbound_clicks
+          FROM analytics_events ae
+          JOIN analytics_sessions s ON s.session_id = ae.session_id
+          WHERE ${evWhere}
+        ),
+        distinct_clicks AS (
+          SELECT DISTINCT ae.click_id
+          FROM analytics_events ae
+          JOIN analytics_sessions s ON s.session_id = ae.session_id
+          WHERE ${evWhere} AND ae.click_id IS NOT NULL
+        ),
+        attr_orders AS (
+          SELECT COUNT(DISTINCT (o.platform, o.order_sn))::int AS attributed_orders
+          FROM distinct_clicks dc
+          JOIN orders o ON o.click_id = dc.click_id
+        )
+        SELECT ev_agg.*, attr_orders.attributed_orders
+        FROM ev_agg CROSS JOIN attr_orders`,
+        sessParams
       ),
-      pool.query(`SELECT COUNT(*)::int AS affiliate_links FROM clicks WHERE created_at >= $1 ${timeEndSql}`, timeParams),
       pool.query(
         `SELECT
           COUNT(*)::int AS orders_created,
@@ -1636,17 +1864,53 @@ async function _computeAnalyticsFunnel(opts) {
 
     const s = sessRes.rows[0] || {};
     const e = evRes.rows[0] || {};
-    const c = clickRes.rows[0] || {};
     const o = ordRes.rows[0] || {};
+
+    const funnels = [
+      {
+        id: 'traffic_to_action',
+        title: 'Phễu 1: Lưu lượng → Tương tác',
+        subtitle: 'Đơn vị: Người truy cập duy nhất (Visitor) trong cùng bộ lọc',
+        unit: 'người',
+        steps: buildFunnelWithRates([
+          { key: 'visitors', label: 'Người truy cập (Unique Visitors)', value: s.visitors || 0 },
+          { key: 'engaged_visitors', label: 'Xem ≥2 trang hoặc có tương tác', value: Math.min(s.visitors || 0, s.engaged_visitors || 0) },
+          { key: 'clicking_visitors', label: 'Người tạo link / click sản phẩm', value: Math.min(s.visitors || 0, e.clicking_visitors || 0) }
+        ])
+      },
+      {
+        id: 'affiliate',
+        title: 'Phễu 2: Link Affiliate → Đơn khớp',
+        subtitle: 'Đơn vị: Lượt tạo link hợp lệ (đã loại Admin & Bot) → Đơn khớp click_id',
+        unit: 'lượt',
+        steps: buildFunnelWithRates([
+          { key: 'affiliate_links', label: 'Link Affiliate hợp lệ đã tạo', value: e.affiliate_links || 0 },
+          { key: 'outbound_clicks', label: 'Lượt bấm mở sang sàn (Outbound)', value: e.outbound_clicks || 0 },
+          { key: 'attributed_orders', label: 'Đơn hàng khớp click_id', value: e.attributed_orders || 0 }
+        ])
+      },
+      {
+        id: 'cashback',
+        title: 'Phễu 3: Đối soát Đơn hàng → Cashback',
+        subtitle: 'Đơn vị: Toàn bộ đơn phát sinh trong kỳ (gồm đồng bộ sàn & bổ sung đơn)',
+        unit: 'đơn',
+        steps: buildFunnelWithRates([
+          { key: 'orders_created', label: 'Đơn hàng phát sinh (thực tế)', value: o.orders_created || 0 },
+          { key: 'orders_approved', label: 'Đơn đã duyệt Cashback', value: o.orders_approved || 0 }
+        ]),
+        approvedCashback: Number(o.approved_cashback || 0)
+      }
+    ];
 
     return {
       range: opts.range,
       rangeDays: opts.rangeDays,
+      funnels,
       steps: [
         { key: 'visitors', label: '1. Người truy cập (Unique)', value: s.visitors || 0 },
         { key: 'sessions', label: '2. Phiên truy cập', value: s.sessions || 0 },
         { key: 'valid_clicks', label: '3. Click sản phẩm hợp lệ', value: e.valid_clicks || 0 },
-        { key: 'affiliate_links', label: '4. Link Affiliate đã tạo', value: c.affiliate_links || 0 },
+        { key: 'affiliate_links', label: '4. Link Affiliate hợp lệ đã tạo', value: e.affiliate_links || 0 },
         { key: 'orders_created', label: '5. Đơn hàng phát sinh (thực tế)', value: o.orders_created || 0 },
         { key: 'orders_approved', label: '6. Đơn duyệt Cashback', value: o.orders_approved || 0 }
       ],
@@ -1665,32 +1929,75 @@ async function _computeAnalyticsFunnel(opts) {
     if (opts.device && s.deviceType !== opts.device) return false;
     return true;
   });
-  const validClicks = [...memEvents.values()].filter((e) => {
+  const allowedSess = new Set(sessList.map((s) => s.sessionId));
+  const evList = [...memEvents.values()].filter((e) => {
     const t = new Date(e.createdAt).getTime();
-    return (e.eventType === 'product_click' || e.eventType === 'affiliate_click') && e.isValid && t >= startMs && t < endMs;
-  }).length;
-  const affLinks = (db.clicks || []).filter((c) => {
-    const t = new Date(c.createdAt || 0).getTime();
-    return t >= startMs && t < endMs;
-  }).length;
+    return allowedSess.has(e.sessionId) && t >= startMs && t < endMs;
+  });
+  const uniqueVisitors = new Set(sessList.map((s) => s.visitorId)).size;
+  const engagedVisitors = new Set(sessList.filter((s) => s.pageViews >= 2 || s.clickCount >= 1).map((s) => s.visitorId)).size;
+  const validClickEvs = evList.filter((e) => isAnyClickEvent(e.eventType) && e.isValid);
+  const clickingVisitors = new Set(validClickEvs.map((e) => e.visitorId)).size;
+  const affLinkEvs = evList.filter((e) => isLinkCreatedEvent(e.eventType) && e.isValid);
+  const outboundEvs = evList.filter((e) => e.eventType === 'affiliate_outbound_click' && e.isValid);
+  const clickIdSet = new Set(affLinkEvs.map((e) => e.clickId).filter(Boolean));
   const ords = (db.orders || []).filter((o) => {
     const t = new Date(o.createdAt || 0).getTime();
     return t >= startMs && t < endMs;
   });
+  const attributedOrders = (db.orders || []).filter((o) => o.clickId && clickIdSet.has(o.clickId)).length;
   const approved = ords.filter((o) => o.status === 'approved');
+  const approvedCashback = approved.reduce((acc, o) => acc + Number(o.userCashbackAmount || 0), 0);
+
+  const funnels = [
+    {
+      id: 'traffic_to_action',
+      title: 'Phễu 1: Lưu lượng → Tương tác',
+      subtitle: 'Đơn vị: Người truy cập duy nhất (Visitor) trong cùng bộ lọc',
+      unit: 'người',
+      steps: buildFunnelWithRates([
+        { key: 'visitors', label: 'Người truy cập (Unique Visitors)', value: uniqueVisitors },
+        { key: 'engaged_visitors', label: 'Xem ≥2 trang hoặc có tương tác', value: Math.min(uniqueVisitors, engagedVisitors) },
+        { key: 'clicking_visitors', label: 'Người tạo link / click sản phẩm', value: Math.min(uniqueVisitors, clickingVisitors) }
+      ])
+    },
+    {
+      id: 'affiliate',
+      title: 'Phễu 2: Link Affiliate → Đơn khớp',
+      subtitle: 'Đơn vị: Lượt tạo link hợp lệ (đã loại Admin & Bot) → Đơn khớp click_id',
+      unit: 'lượt',
+      steps: buildFunnelWithRates([
+        { key: 'affiliate_links', label: 'Link Affiliate hợp lệ đã tạo', value: affLinkEvs.length },
+        { key: 'outbound_clicks', label: 'Lượt bấm mở sang sàn (Outbound)', value: outboundEvs.length },
+        { key: 'attributed_orders', label: 'Đơn hàng khớp click_id', value: attributedOrders }
+      ])
+    },
+    {
+      id: 'cashback',
+      title: 'Phễu 3: Đối soát Đơn hàng → Cashback',
+      subtitle: 'Đơn vị: Toàn bộ đơn phát sinh trong kỳ (gồm đồng bộ sàn & bổ sung đơn)',
+      unit: 'đơn',
+      steps: buildFunnelWithRates([
+        { key: 'orders_created', label: 'Đơn hàng phát sinh (thực tế)', value: ords.length },
+        { key: 'orders_approved', label: 'Đơn đã duyệt Cashback', value: approved.length }
+      ]),
+      approvedCashback
+    }
+  ];
 
   return {
     range: opts.range,
     rangeDays: opts.rangeDays,
+    funnels,
     steps: [
-      { key: 'visitors', label: '1. Người truy cập (Unique)', value: new Set(sessList.map((s) => s.visitorId)).size },
+      { key: 'visitors', label: '1. Người truy cập (Unique)', value: uniqueVisitors },
       { key: 'sessions', label: '2. Phiên truy cập', value: sessList.length },
-      { key: 'valid_clicks', label: '3. Click sản phẩm hợp lệ', value: validClicks },
-      { key: 'affiliate_links', label: '4. Link Affiliate đã tạo', value: affLinks },
+      { key: 'valid_clicks', label: '3. Click sản phẩm hợp lệ', value: validClickEvs.length },
+      { key: 'affiliate_links', label: '4. Link Affiliate hợp lệ đã tạo', value: affLinkEvs.length },
       { key: 'orders_created', label: '5. Đơn hàng phát sinh (thực tế)', value: ords.length },
       { key: 'orders_approved', label: '6. Đơn duyệt Cashback', value: approved.length }
     ],
-    approvedCashback: approved.reduce((acc, o) => acc + Number(o.userCashbackAmount || 0), 0)
+    approvedCashback
   };
 }
 
@@ -1699,57 +2006,78 @@ async function _computeAnalyticsFunnel(opts) {
  * Hybrid read (AN-05): Reads finalized historical days from `analytics_daily_rollups` (survives 90d raw prune)
  * and merges live raw tables for today (and any unrolled days). Cached 30s on PG.
  */
-async function getAnalyticsDailyTrend(rangeDays = 7) {
-  const days = Math.min(90, Math.max(1, Number(rangeDays) || 7));
-  return withAdminCache(`trend:${days}`, () => _computeAnalyticsDailyTrend(days));
+async function getAnalyticsDailyTrend(rangeOrOpts = 7) {
+  const opts = normalizeFilterOpts(rangeOrOpts);
+  const days = opts.isYesterday ? 7 : opts.rangeDays;
+  return withAdminCache(`trend:${days}:${opts.source}:${opts.device}`, () => _computeAnalyticsDailyTrend({ ...opts, rangeDays: days }));
 }
 
-async function _computeAnalyticsDailyTrend(days = 7) {
+async function _computeAnalyticsDailyTrend(opts) {
+  const days = Math.min(90, Math.max(1, Number(opts.rangeDays) || 7));
   const cutoff = getCutoffDate(days);
   const vnOffset = 7 * 60 * 60 * 1000;
   const todayVn = new Date(Date.now() + vnOffset).toISOString().slice(0, 10);
   const startVn = new Date(Date.now() + vnOffset - (days - 1) * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const hasDimFilter = Boolean(opts.source || opts.device);
   const pool = getPgPool();
 
   if (pool) {
     await ensureAnalyticsSchema(pool);
+    const params = [cutoff];
+    let sessFilter = 's.is_bot = FALSE AND s.started_at >= $1';
+    let evFilter = 's.is_bot = FALSE AND ae.created_at >= $1';
+    if (opts.source) {
+      params.push(opts.source);
+      sessFilter += ` AND s.traffic_source = $${params.length}`;
+      evFilter += ` AND s.traffic_source = $${params.length}`;
+    }
+    if (opts.device) {
+      params.push(opts.device);
+      sessFilter += ` AND s.device_type = $${params.length}`;
+      evFilter += ` AND s.device_type = $${params.length}`;
+    }
+
     const [rollupRes, sessRes, clickRes] = await Promise.all([
+      hasDimFilter
+        ? Promise.resolve({ rows: [] })
+        : pool.query(
+            `SELECT
+              TO_CHAR(day_vn, 'YYYY-MM-DD') AS day_vn,
+              visitors,
+              sessions,
+              page_views,
+              valid_clicks
+            FROM analytics_daily_rollups
+            WHERE dimension_type = 'overview'
+              AND dimension_key = 'all'
+              AND day_vn >= $1::date
+              AND day_vn < $2::date
+            ORDER BY day_vn ASC`,
+            [startVn, todayVn]
+          ),
       pool.query(
         `SELECT
-          TO_CHAR(day_vn, 'YYYY-MM-DD') AS day_vn,
-          visitors,
-          sessions,
-          page_views,
-          valid_clicks
-        FROM analytics_daily_rollups
-        WHERE dimension_type = 'overview'
-          AND dimension_key = 'all'
-          AND day_vn >= $1::date
-          AND day_vn < $2::date
-        ORDER BY day_vn ASC`,
-        [startVn, todayVn]
-      ),
-      pool.query(
-        `SELECT
-          TO_CHAR((last_seen_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS day_vn,
-          COUNT(DISTINCT visitor_id)::int AS visitors,
+          TO_CHAR((s.started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS day_vn,
+          COUNT(DISTINCT s.visitor_id)::int AS visitors,
           COUNT(*)::int AS sessions
-        FROM analytics_sessions
-        WHERE is_bot = FALSE AND last_seen_at >= $1
+        FROM analytics_sessions s
+        WHERE ${sessFilter}
         GROUP BY 1
         ORDER BY 1 ASC`,
-        [cutoff]
+        params
       ),
       pool.query(
         `SELECT
-          TO_CHAR((created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS day_vn,
-          COUNT(*) FILTER (WHERE event_type = 'page_view' AND is_valid = TRUE)::int AS page_views,
-          COUNT(*) FILTER (WHERE event_type IN ('product_click', 'affiliate_click') AND is_valid = TRUE)::int AS valid_clicks
-        FROM analytics_events
-        WHERE created_at >= $1
+          TO_CHAR((ae.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS day_vn,
+          COUNT(DISTINCT ae.visitor_id)::int AS active_visitors,
+          COUNT(*) FILTER (WHERE ae.event_type = 'page_view' AND ae.is_valid = TRUE)::int AS page_views,
+          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS valid_clicks
+        FROM analytics_events ae
+        JOIN analytics_sessions s ON s.session_id = ae.session_id
+        WHERE ${evFilter}
         GROUP BY 1
         ORDER BY 1 ASC`,
-        [cutoff]
+        params
       )
     ]);
 
@@ -1759,6 +2087,7 @@ async function _computeAnalyticsDailyTrend(days = 7) {
     }
     for (const r of clickRes.rows) {
       const cur = rawByDay.get(r.day_vn) || { day: r.day_vn, visitors: 0, sessions: 0, pageViews: 0, clicks: 0 };
+      cur.visitors = Math.max(cur.visitors, r.active_visitors || 0);
       cur.pageViews = r.page_views || 0;
       cur.clicks = r.valid_clicks || 0;
       rawByDay.set(r.day_vn, cur);
@@ -1792,7 +2121,8 @@ async function _computeAnalyticsDailyTrend(days = 7) {
   const rawByDay = new Map();
   for (const s of memSessions.values()) {
     if (s.isBot) continue;
-    const key = new Date(new Date(s.lastSeenAt).getTime() + vnOffset).toISOString().slice(0, 10);
+    const startTs = new Date(s.startedAt || s.lastSeenAt).getTime();
+    const key = new Date(startTs + vnOffset).toISOString().slice(0, 10);
     const cur = rawByDay.get(key) || { day: key, visitors: new Set(), sessions: 0, pageViews: 0, clicks: 0 };
     cur.visitors.add(s.visitorId);
     cur.sessions++;
@@ -1802,6 +2132,7 @@ async function _computeAnalyticsDailyTrend(days = 7) {
     if (!e.isValid) continue;
     const key = new Date(new Date(e.createdAt).getTime() + vnOffset).toISOString().slice(0, 10);
     const cur = rawByDay.get(key) || { day: key, visitors: new Set(), sessions: 0, pageViews: 0, clicks: 0 };
+    if (e.visitorId) cur.visitors.add(e.visitorId);
     if (e.eventType === 'page_view') cur.pageViews++;
     if (e.eventType === 'product_click' || e.eventType === 'affiliate_click') cur.clicks++;
     rawByDay.set(key, cur);
@@ -1842,65 +2173,188 @@ async function rollupDailyAnalytics(daysBack = 3) {
   const pool = getPgPool();
   if (pool) {
     await ensureAnalyticsSchema(pool);
-    const res = await pool.query(
-      `WITH sess_daily AS (
+    // Anchor cutoff strictly to 00:00:00 Asia/Ho_Chi_Minh so day T-N never loses 00:00-09:59 morning traffic (HIGH-07)
+    const cutoffExpr = `(date_trunc('day', NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh') - ($1::int || ' days')::interval) AT TIME ZONE 'Asia/Ho_Chi_Minh'`;
+    const [overviewRes, sourceRes, deviceRes] = await Promise.all([
+      pool.query(
+        `WITH sess_daily AS (
+          SELECT
+            (started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS day_vn,
+            COUNT(DISTINCT visitor_id)::int AS visitors,
+            COUNT(DISTINCT user_id) FILTER (WHERE user_id IS NOT NULL)::int AS unique_users,
+            COUNT(*)::int AS sessions
+          FROM analytics_sessions
+          WHERE is_bot = FALSE AND started_at >= ${cutoffExpr}
+          GROUP BY 1
+        ),
+        ev_daily AS (
+          SELECT
+            (ae.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS day_vn,
+            COUNT(DISTINCT ae.visitor_id) FILTER (WHERE ae.is_valid = TRUE)::int AS visitors,
+            COUNT(DISTINCT ae.user_id) FILTER (WHERE ae.user_id IS NOT NULL AND ae.is_valid = TRUE)::int AS unique_users,
+            COUNT(*) FILTER (WHERE ae.event_type = 'page_view' AND ae.is_valid = TRUE)::int AS page_views,
+            COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created'))::int AS raw_clicks,
+            COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS valid_clicks,
+            COUNT(*) FILTER (WHERE ae.event_type IN ('affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS affiliate_clicks
+          FROM analytics_events ae
+          JOIN analytics_sessions s ON s.session_id = ae.session_id
+          WHERE s.is_bot = FALSE AND ae.created_at >= ${cutoffExpr}
+          GROUP BY 1
+        )
+        INSERT INTO analytics_daily_rollups (
+          day_vn, dimension_type, dimension_key,
+          visitors, unique_users, sessions, page_views,
+          raw_clicks, valid_clicks, affiliate_clicks, updated_at
+        )
         SELECT
-          (last_seen_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS day_vn,
-          COUNT(DISTINCT visitor_id)::int AS visitors,
-          COUNT(DISTINCT user_id) FILTER (WHERE user_id IS NOT NULL)::int AS unique_users,
-          COUNT(*)::int AS sessions
-        FROM analytics_sessions
-        WHERE is_bot = FALSE AND last_seen_at >= NOW() - ($1::int || ' days')::interval
-        GROUP BY 1
+          COALESCE(s.day_vn, e.day_vn) AS day_vn,
+          'overview' AS dimension_type,
+          'all' AS dimension_key,
+          GREATEST(COALESCE(s.visitors, 0), COALESCE(e.visitors, 0))::int,
+          GREATEST(COALESCE(s.unique_users, 0), COALESCE(e.unique_users, 0))::int,
+          COALESCE(s.sessions, 0)::int,
+          COALESCE(e.page_views, 0)::int,
+          COALESCE(e.raw_clicks, 0)::int,
+          COALESCE(e.valid_clicks, 0)::int,
+          COALESCE(e.affiliate_clicks, 0)::int,
+          NOW()
+        FROM sess_daily s
+        FULL OUTER JOIN ev_daily e ON e.day_vn = s.day_vn
+        ON CONFLICT (day_vn, dimension_type, dimension_key) DO UPDATE SET
+          visitors = EXCLUDED.visitors,
+          unique_users = EXCLUDED.unique_users,
+          sessions = EXCLUDED.sessions,
+          page_views = EXCLUDED.page_views,
+          raw_clicks = EXCLUDED.raw_clicks,
+          valid_clicks = EXCLUDED.valid_clicks,
+          affiliate_clicks = EXCLUDED.affiliate_clicks,
+          updated_at = NOW()`,
+        [safeDays]
       ),
-      ev_daily AS (
+      pool.query(
+        `WITH sess_src AS (
+          SELECT
+            (started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS day_vn,
+            COALESCE(NULLIF(traffic_source, ''), 'direct') AS dim_key,
+            COUNT(DISTINCT visitor_id)::int AS visitors,
+            COUNT(DISTINCT user_id) FILTER (WHERE user_id IS NOT NULL)::int AS unique_users,
+            COUNT(*)::int AS sessions
+          FROM analytics_sessions
+          WHERE is_bot = FALSE AND started_at >= ${cutoffExpr}
+          GROUP BY 1, 2
+        ),
+        ev_src AS (
+          SELECT
+            (ae.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS day_vn,
+            COALESCE(NULLIF(s.traffic_source, ''), 'direct') AS dim_key,
+            COUNT(*) FILTER (WHERE ae.event_type = 'page_view' AND ae.is_valid = TRUE)::int AS page_views,
+            COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created'))::int AS raw_clicks,
+            COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS valid_clicks,
+            COUNT(*) FILTER (WHERE ae.event_type IN ('affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS affiliate_clicks
+          FROM analytics_events ae
+          JOIN analytics_sessions s ON s.session_id = ae.session_id
+          WHERE s.is_bot = FALSE AND ae.created_at >= ${cutoffExpr}
+          GROUP BY 1, 2
+        )
+        INSERT INTO analytics_daily_rollups (
+          day_vn, dimension_type, dimension_key,
+          visitors, unique_users, sessions, page_views,
+          raw_clicks, valid_clicks, affiliate_clicks, updated_at
+        )
         SELECT
-          (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS day_vn,
-          COUNT(*) FILTER (WHERE event_type = 'page_view' AND is_valid = TRUE)::int AS page_views,
-          COUNT(*) FILTER (WHERE event_type IN ('product_click', 'affiliate_click'))::int AS raw_clicks,
-          COUNT(*) FILTER (WHERE event_type IN ('product_click', 'affiliate_click') AND is_valid = TRUE)::int AS valid_clicks,
-          COUNT(*) FILTER (WHERE event_type = 'affiliate_click' AND is_valid = TRUE)::int AS affiliate_clicks
-        FROM analytics_events
-        WHERE created_at >= NOW() - ($1::int || ' days')::interval
-        GROUP BY 1
+          COALESCE(s.day_vn, e.day_vn),
+          'source',
+          COALESCE(s.dim_key, e.dim_key),
+          COALESCE(s.visitors, 0)::int,
+          COALESCE(s.unique_users, 0)::int,
+          COALESCE(s.sessions, 0)::int,
+          COALESCE(e.page_views, 0)::int,
+          COALESCE(e.raw_clicks, 0)::int,
+          COALESCE(e.valid_clicks, 0)::int,
+          COALESCE(e.affiliate_clicks, 0)::int,
+          NOW()
+        FROM sess_src s
+        FULL OUTER JOIN ev_src e ON e.day_vn = s.day_vn AND e.dim_key = s.dim_key
+        ON CONFLICT (day_vn, dimension_type, dimension_key) DO UPDATE SET
+          visitors = EXCLUDED.visitors,
+          unique_users = EXCLUDED.unique_users,
+          sessions = EXCLUDED.sessions,
+          page_views = EXCLUDED.page_views,
+          raw_clicks = EXCLUDED.raw_clicks,
+          valid_clicks = EXCLUDED.valid_clicks,
+          affiliate_clicks = EXCLUDED.affiliate_clicks,
+          updated_at = NOW()`,
+        [safeDays]
+      ),
+      pool.query(
+        `WITH sess_dev AS (
+          SELECT
+            (started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS day_vn,
+            COALESCE(NULLIF(device_type, ''), 'mobile') AS dim_key,
+            COUNT(DISTINCT visitor_id)::int AS visitors,
+            COUNT(DISTINCT user_id) FILTER (WHERE user_id IS NOT NULL)::int AS unique_users,
+            COUNT(*)::int AS sessions
+          FROM analytics_sessions
+          WHERE is_bot = FALSE AND started_at >= ${cutoffExpr}
+          GROUP BY 1, 2
+        ),
+        ev_dev AS (
+          SELECT
+            (ae.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS day_vn,
+            COALESCE(NULLIF(s.device_type, ''), 'mobile') AS dim_key,
+            COUNT(*) FILTER (WHERE ae.event_type = 'page_view' AND ae.is_valid = TRUE)::int AS page_views,
+            COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created'))::int AS raw_clicks,
+            COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS valid_clicks,
+            COUNT(*) FILTER (WHERE ae.event_type IN ('affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS affiliate_clicks
+          FROM analytics_events ae
+          JOIN analytics_sessions s ON s.session_id = ae.session_id
+          WHERE s.is_bot = FALSE AND ae.created_at >= ${cutoffExpr}
+          GROUP BY 1, 2
+        )
+        INSERT INTO analytics_daily_rollups (
+          day_vn, dimension_type, dimension_key,
+          visitors, unique_users, sessions, page_views,
+          raw_clicks, valid_clicks, affiliate_clicks, updated_at
+        )
+        SELECT
+          COALESCE(s.day_vn, e.day_vn),
+          'device',
+          COALESCE(s.dim_key, e.dim_key),
+          COALESCE(s.visitors, 0)::int,
+          COALESCE(s.unique_users, 0)::int,
+          COALESCE(s.sessions, 0)::int,
+          COALESCE(e.page_views, 0)::int,
+          COALESCE(e.raw_clicks, 0)::int,
+          COALESCE(e.valid_clicks, 0)::int,
+          COALESCE(e.affiliate_clicks, 0)::int,
+          NOW()
+        FROM sess_dev s
+        FULL OUTER JOIN ev_dev e ON e.day_vn = s.day_vn AND e.dim_key = s.dim_key
+        ON CONFLICT (day_vn, dimension_type, dimension_key) DO UPDATE SET
+          visitors = EXCLUDED.visitors,
+          unique_users = EXCLUDED.unique_users,
+          sessions = EXCLUDED.sessions,
+          page_views = EXCLUDED.page_views,
+          raw_clicks = EXCLUDED.raw_clicks,
+          valid_clicks = EXCLUDED.valid_clicks,
+          affiliate_clicks = EXCLUDED.affiliate_clicks,
+          updated_at = NOW()`,
+        [safeDays]
       )
-      INSERT INTO analytics_daily_rollups (
-        day_vn, dimension_type, dimension_key,
-        visitors, unique_users, sessions, page_views,
-        raw_clicks, valid_clicks, affiliate_clicks, updated_at
-      )
-      SELECT
-        COALESCE(s.day_vn, e.day_vn) AS day_vn,
-        'overview' AS dimension_type,
-        'all' AS dimension_key,
-        COALESCE(s.visitors, 0)::int,
-        COALESCE(s.unique_users, 0)::int,
-        COALESCE(s.sessions, 0)::int,
-        COALESCE(e.page_views, 0)::int,
-        COALESCE(e.raw_clicks, 0)::int,
-        COALESCE(e.valid_clicks, 0)::int,
-        COALESCE(e.affiliate_clicks, 0)::int,
-        NOW()
-      FROM sess_daily s
-      FULL OUTER JOIN ev_daily e ON e.day_vn = s.day_vn
-      ON CONFLICT (day_vn, dimension_type, dimension_key) DO UPDATE SET
-        visitors = EXCLUDED.visitors,
-        unique_users = EXCLUDED.unique_users,
-        sessions = EXCLUDED.sessions,
-        page_views = EXCLUDED.page_views,
-        raw_clicks = EXCLUDED.raw_clicks,
-        valid_clicks = EXCLUDED.valid_clicks,
-        affiliate_clicks = EXCLUDED.affiliate_clicks,
-        updated_at = NOW()`,
-      [safeDays]
-    );
+    ]);
     clearAnalyticsCache();
-    return { rolledUp: res.rowCount || 0 };
+    return {
+      rolledUp: overviewRes.rowCount || 0,
+      sourceRows: sourceRes.rowCount || 0,
+      deviceRows: deviceRes.rowCount || 0
+    };
   }
 
-  // Memory fallback rollup
+  // Memory fallback rollup anchored strictly to 00:00:00 Asia/Ho_Chi_Minh (HIGH-07)
   const vnOffset = 7 * 60 * 60 * 1000;
-  const cutoffMs = Date.now() - safeDays * 24 * 60 * 60 * 1000;
+  const vnNow = new Date(Date.now() + vnOffset);
+  const startOfTodayVnUtcMs = Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), vnNow.getUTCDate()) - vnOffset;
+  const cutoffMs = startOfTodayVnUtcMs - safeDays * 24 * 60 * 60 * 1000;
   const byDay = new Map();
   const ensureDay = (key) => {
     if (!byDay.has(key)) {
@@ -1918,23 +2372,31 @@ async function rollupDailyAnalytics(daysBack = 3) {
   };
 
   for (const s of memSessions.values()) {
-    if (s.isBot || new Date(s.lastSeenAt).getTime() < cutoffMs) continue;
-    const key = new Date(new Date(s.lastSeenAt).getTime() + vnOffset).toISOString().slice(0, 10);
+    const startMs = new Date(s.startedAt || s.lastSeenAt).getTime();
+    if (s.isBot || startMs < cutoffMs) continue;
+    const key = new Date(startMs + vnOffset).toISOString().slice(0, 10);
     const d = ensureDay(key);
     d.visitors.add(s.visitorId);
     if (s.userId) d.users.add(s.userId);
     d.sessions++;
   }
   for (const e of memEvents.values()) {
-    if (new Date(e.createdAt).getTime() < cutoffMs) continue;
-    const key = new Date(new Date(e.createdAt).getTime() + vnOffset).toISOString().slice(0, 10);
+    const sess = memSessions.get(e.sessionId);
+    if (sess && sess.isBot) continue;
+    const evMs = new Date(e.createdAt).getTime();
+    if (evMs < cutoffMs) continue;
+    const key = new Date(evMs + vnOffset).toISOString().slice(0, 10);
     const d = ensureDay(key);
+    if (e.isValid) {
+      if (e.visitorId) d.visitors.add(e.visitorId);
+      if (e.userId) d.users.add(e.userId);
+    }
     if (e.eventType === 'page_view' && e.isValid) d.pageViews++;
-    if (e.eventType === 'product_click' || e.eventType === 'affiliate_click') {
+    if (e.eventType === 'product_click' || e.eventType === 'affiliate_click' || e.eventType === 'affiliate_link_created') {
       d.rawClicks++;
       if (e.isValid) {
         d.validClicks++;
-        if (e.eventType === 'affiliate_click') d.affiliateClicks++;
+        if (e.eventType === 'affiliate_click' || e.eventType === 'affiliate_link_created') d.affiliateClicks++;
       }
     }
   }
@@ -1963,12 +2425,148 @@ function escapeCsvCell(val) {
   return s;
 }
 
+function maskPhonePii(phone) {
+  const s = String(phone || '').trim();
+  if (s.length < 7) return s;
+  return `${s.slice(0, 3)}***${s.slice(-3)}`;
+}
+
 /**
- * P1 API 4: Safe UTF-8 BOM CSV Exporter for Members or Top Products.
+ * P1 API 5: Device, OS & WebView Browser Breakdown (uses existing analytics_sessions columns).
+ */
+async function getAnalyticsDeviceBreakdown(rangeOrOpts = 7) {
+  const opts = normalizeFilterOpts(rangeOrOpts);
+  return withAdminCache(`devices:${opts.range}:${opts.source}:${opts.device}`, () => _computeAnalyticsDeviceBreakdown(opts));
+}
+
+async function _computeAnalyticsDeviceBreakdown(opts) {
+  const { start, end } = getDateWindow(opts);
+  const pool = getPgPool();
+
+  if (pool) {
+    await ensureAnalyticsSchema(pool);
+    const params = [start];
+    let sessWhere = 's.is_bot = FALSE AND s.last_seen_at >= $1';
+    if (end) {
+      params.push(end);
+      sessWhere += ` AND s.last_seen_at < $${params.length}`;
+    }
+    if (opts.source) {
+      params.push(opts.source);
+      sessWhere += ` AND s.traffic_source = $${params.length}`;
+    }
+    if (opts.device) {
+      params.push(opts.device);
+      sessWhere += ` AND s.device_type = $${params.length}`;
+    }
+
+    const [devRes, browserRes, osRes, pwaRes] = await Promise.all([
+      pool.query(
+        `SELECT COALESCE(NULLIF(s.device_type, ''), 'mobile') AS key,
+                COUNT(DISTINCT s.visitor_id)::int AS visitors,
+                COUNT(*)::int AS sessions,
+                COALESCE(SUM(s.click_count), 0)::int AS clicks
+         FROM analytics_sessions s WHERE ${sessWhere}
+         GROUP BY 1 ORDER BY visitors DESC`,
+        params
+      ),
+      pool.query(
+        `SELECT COALESCE(NULLIF(s.browser, ''), 'Other') AS key,
+                COUNT(DISTINCT s.visitor_id)::int AS visitors,
+                COUNT(*)::int AS sessions,
+                COALESCE(SUM(s.click_count), 0)::int AS clicks
+         FROM analytics_sessions s WHERE ${sessWhere}
+         GROUP BY 1 ORDER BY visitors DESC LIMIT 10`,
+        params
+      ),
+      pool.query(
+        `SELECT COALESCE(NULLIF(s.os, ''), 'Other') AS key,
+                COUNT(DISTINCT s.visitor_id)::int AS visitors,
+                COUNT(*)::int AS sessions,
+                COALESCE(SUM(s.click_count), 0)::int AS clicks
+         FROM analytics_sessions s WHERE ${sessWhere}
+         GROUP BY 1 ORDER BY visitors DESC LIMIT 8`,
+        params
+      ),
+      pool.query(
+        `SELECT
+           COUNT(DISTINCT s.visitor_id) FILTER (WHERE s.is_pwa = TRUE)::int AS pwa_visitors,
+           COUNT(DISTINCT s.visitor_id)::int AS total_visitors
+         FROM analytics_sessions s WHERE ${sessWhere}`,
+        params
+      )
+    ]);
+
+    const fmt = (rows) => (rows || []).map((r) => ({
+      key: r.key,
+      visitors: r.visitors || 0,
+      sessions: r.sessions || 0,
+      clicks: r.clicks || 0,
+      clickRatePct: r.sessions > 0 ? Number(((r.clicks / r.sessions) * 100).toFixed(1)) : 0
+    }));
+
+    return {
+      range: opts.range,
+      devices: fmt(devRes.rows),
+      browsers: fmt(browserRes.rows),
+      osList: fmt(osRes.rows),
+      pwa: {
+        visitors: pwaRes.rows[0]?.pwa_visitors || 0,
+        totalVisitors: pwaRes.rows[0]?.total_visitors || 0
+      }
+    };
+  }
+
+  // Memory fallback
+  const startMs = start.getTime();
+  const endMs = end ? end.getTime() : Infinity;
+  const sessList = [...memSessions.values()].filter((s) => {
+    const t = new Date(s.lastSeenAt).getTime();
+    if (s.isBot || t < startMs || t >= endMs) return false;
+    if (opts.source && s.trafficSource !== opts.source) return false;
+    if (opts.device && s.deviceType !== opts.device) return false;
+    return true;
+  });
+
+  const groupBy = (field, fallback) => {
+    const m = new Map();
+    for (const s of sessList) {
+      const k = s[field] || fallback;
+      const cur = m.get(k) || { key: k, visitors: new Set(), sessions: 0, clicks: 0 };
+      cur.visitors.add(s.visitorId);
+      cur.sessions++;
+      cur.clicks += Number(s.clickCount || 0);
+      m.set(k, cur);
+    }
+    return [...m.values()]
+      .map((x) => ({
+        key: x.key,
+        visitors: x.visitors.size,
+        sessions: x.sessions,
+        clicks: x.clicks,
+        clickRatePct: x.sessions > 0 ? Number(((x.clicks / x.sessions) * 100).toFixed(1)) : 0
+      }))
+      .sort((a, b) => b.visitors - a.visitors);
+  };
+
+  return {
+    range: opts.range,
+    devices: groupBy('deviceType', 'mobile'),
+    browsers: groupBy('browser', 'Other'),
+    osList: groupBy('os', 'Other'),
+    pwa: {
+      visitors: new Set(sessList.filter((s) => s.isPwa).map((s) => s.visitorId)).size,
+      totalVisitors: new Set(sessList.map((s) => s.visitorId)).size
+    }
+  };
+}
+
+/**
+ * P1 API 4: Safe UTF-8 BOM CSV Exporter for Members or Top Products (masks phone PII by default).
  */
 async function buildAnalyticsCsv({ type = 'members', rangeDays = 30, range = null, source = '', device = '' }) {
   if (type === 'products') {
-    const data = await getAnalyticsTopProducts({ rangeDays, range, source, device, limit: 100 });
+    const data = await getAnalyticsTopProducts({ rangeDays, range, source, device, limit: 100, maxLimit: 500 });
     const header = ['Product ID', 'Tên sản phẩm', 'Sàn', 'Valid Clicks', 'Raw Clicks', 'Người click', 'Kệ Deal', 'So sánh', 'Đơn khớp'];
     const lines = [header.join(',')];
     for (const p of data.items) {
@@ -1981,12 +2579,12 @@ async function buildAnalyticsCsv({ type = 'members', rangeDays = 30, range = nul
     return `\uFEFF${lines.join('\r\n')}`;
   }
 
-  const data = await getAnalyticsMembers({ rangeDays, range, source, device, sortBy: 'clicks', limit: 200 });
-  const header = ['Mã thành viên', 'Tên', 'SĐT', 'Nguồn gần nhất', 'Thiết bị', 'Tổng phiên', 'Tổng Click', 'Click Shopee', 'Click TikTok', 'Hoạt động gần nhất'];
+  const data = await getAnalyticsMembers({ rangeDays, range, source, device, sortBy: 'clicks', limit: 500, maxLimit: 1000 });
+  const header = ['Mã thành viên', 'Tên', 'SĐT (ẩn)', 'Nguồn gần nhất', 'Thiết bị', 'Tổng phiên', 'Tổng Click', 'Click Shopee', 'Click TikTok', 'Đơn khớp', 'Cashback duyệt', 'Hoạt động gần nhất'];
   const lines = [header.join(',')];
   for (const m of data.items) {
     lines.push(
-      [m.userCode, m.name, m.phone, m.lastSource, m.lastDevice, m.sessionsCount, m.totalClicks, m.shopeeClicks, m.tiktokClicks, m.lastSeenAt || '']
+      [m.userCode, m.name, maskPhonePii(m.phone), m.lastSource, m.lastDevice, m.sessionsCount, m.totalClicks, m.shopeeClicks, m.tiktokClicks, m.ordersCount || 0, m.approvedCashback || 0, m.lastSeenAt || '']
         .map(escapeCsvCell)
         .join(',')
     );
@@ -2016,10 +2614,12 @@ module.exports = {
   getAnalyticsRealtime,
   getAnalyticsFunnel,
   getAnalyticsDailyTrend,
+  getAnalyticsDeviceBreakdown,
   rollupDailyAnalytics,
   buildAnalyticsCsv,
   pruneOldAnalyticsRecords,
   clearAnalyticsCache,
   withAdminCache,
+  ensureAnalyticsSchema,
   clearMemoryAnalytics
 };

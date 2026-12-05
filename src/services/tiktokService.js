@@ -1,6 +1,5 @@
 const crypto = require('crypto');
 const logger = require('../utils/logger');
-const { shortenUrl } = require('./shortenerService');
 const { isAllowedHost, isAllowedAffiliateRedirectUrl } = require('./urlResolver');
 
 const ACCESSTRADE_TIKTOK_V2_CREATE_LINK = 'https://api.accesstrade.vn/v2/tiktokshop_product_feeds/create_link';
@@ -81,6 +80,10 @@ async function generateTikTokOpenApiLink(productId, config = {}) {
     body: bodyString,
     signal: AbortSignal.timeout(6000)
   });
+
+  if (!response.ok) {
+    throw new Error(`TikTok Open API trả về HTTP ${response.status}.`);
+  }
 
   const data = await response.json();
   if (data.code !== 0) {
@@ -244,14 +247,30 @@ async function generateTikTokAccessTradeLink(cleanUrl, productId, config = {}) {
   const affUrl = String(data.aff_url || '').trim();
   const affShortUrl = String(data.aff_short_url || '').trim();
 
-  if (subId && affUrl && !affUrl.includes(subId)) {
-    throw new Error('AccessTrade TikTok v2 aff_url thiếu tham số tracking subId.');
+  if (subId && affUrl) {
+    let hasExactSub = false;
+    try {
+      const parsedAff = new URL(affUrl);
+      hasExactSub =
+        parsedAff.searchParams.get('sub1') === subId ||
+        parsedAff.searchParams.get('utm_source') === subId ||
+        parsedAff.searchParams.get('sub_id') === subId ||
+        parsedAff.searchParams.get('utm_content') === subId;
+    } catch (_) {
+      hasExactSub = false;
+    }
+    if (!hasExactSub) {
+      throw new Error('AccessTrade TikTok v2 aff_url thiếu tham số tracking subId.');
+    }
   }
 
   const affiliateUrl = affShortUrl || affUrl;
   const fullAffiliateUrl = affUrl || affShortUrl;
 
-  if (!isAllowedAffiliateRedirectUrl(affiliateUrl, config.tiktokDeepLinkTemplate)) {
+  if (
+    !isAllowedAffiliateRedirectUrl(affiliateUrl, config.tiktokDeepLinkTemplate) ||
+    (fullAffiliateUrl && !isAllowedAffiliateRedirectUrl(fullAffiliateUrl, config.tiktokDeepLinkTemplate))
+  ) {
     throw new Error('Domain link trả về từ AccessTrade TikTok v2 không nằm trong danh sách cho phép.');
   }
 

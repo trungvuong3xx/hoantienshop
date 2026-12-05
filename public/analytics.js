@@ -131,21 +131,30 @@
     }
     if (!queue.length) return;
     hasFlushedOnce = true;
-    const batch = queue.splice(0, 20);
     const sess = getOrCreateSession();
 
-    try {
-      void fetch('/api/analytics/collect', {
-        method: 'POST',
-        credentials: 'same-origin',
-        keepalive: Boolean(useKeepalive),
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest'
-        },
-        body: JSON.stringify({ session: sess, events: batch })
-      }).catch(() => {});
-    } catch { /* non-fatal */ }
+    // On pagehide/visibilitychange (useKeepalive), drain entire queue in <=20-event chunks instead of dropping events
+    const maxChunks = useKeepalive ? 5 : 1;
+    let chunksSent = 0;
+    while (queue.length > 0 && chunksSent < maxChunks) {
+      const batch = queue.splice(0, 20);
+      chunksSent += 1;
+      try {
+        void fetch('/api/analytics/collect', {
+          method: 'POST',
+          credentials: 'same-origin',
+          keepalive: Boolean(useKeepalive),
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          body: JSON.stringify({ session: sess, events: batch })
+        }).catch(() => {});
+      } catch { /* non-fatal */ }
+    }
+    if (queue.length > 0 && !useKeepalive) {
+      scheduleFlush();
+    }
   }
 
   function trackEvent(eventType, payload = {}) {
@@ -191,11 +200,22 @@
   });
   window.addEventListener('pagehide', () => flush(true));
 
+  function trackOutboundClick(payload = {}) {
+    trackEvent('affiliate_outbound_click', payload);
+    flush(true);
+  }
+
+  function trackProductClick(payload = {}) {
+    trackEvent('product_click', payload);
+  }
+
   window.lilaAnalytics = {
     getSessionId: () => getOrCreateSession().sessionId,
     getVisitorId: () => getVisitorId(),
     trackEvent,
     trackPageView,
+    trackProductClick,
+    trackOutboundClick,
     flush
   };
 

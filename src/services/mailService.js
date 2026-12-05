@@ -53,7 +53,7 @@ async function sendPasswordResetOtpEmail({ to, userName, otpCode, settings = {},
     return { sent: false, reason: 'NOT_CONFIGURED' };
   }
 
-  const subject = `[LiLa] Mã xác nhận đặt lại mật khẩu: ${otpCode}`;
+  const subject = '[LiLa] Mã xác nhận đặt lại mật khẩu tài khoản';
   const html = buildResetOtpEmailHtml({ userName, otpCode, ttlMinutes });
   const text = `Ma xac nhan dat lai mat khau LiLa cua ban la: ${otpCode}. Ma co hieu luc trong ${ttlMinutes} phut. Khong chia se ma nay cho bat ky ai.`;
 

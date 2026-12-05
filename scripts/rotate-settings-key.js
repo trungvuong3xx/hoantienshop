@@ -4,13 +4,42 @@ const fs = require('fs');
 const { Client } = require('pg');
 const { decryptSettingsObject, encryptSettingsObject } = require('../src/utils/secretCrypto');
 
+function buildSslConfig(connectionString) {
+  let isLocal = false;
+  try {
+    const parsed = new URL(connectionString);
+    isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  } catch {
+    isLocal = String(connectionString).includes('localhost') || String(connectionString).includes('127.0.0.1');
+  }
+  if (isLocal) return false;
+  if (process.env.PG_SSL_CA) {
+    return {
+      rejectUnauthorized: true,
+      ca: process.env.PG_SSL_CA.replace(/\\n/g, '\n')
+    };
+  }
+  return { rejectUnauthorized: true };
+}
+
 async function main() {
-  const { ROTATION_DATABASE_URL: url, OLD_SETTINGS_KEY: oldKey, NEW_SETTINGS_KEY: newKey, ROTATION_BACKUP_PATH: backup } = process.env;
+  const {
+    ROTATION_DATABASE_URL,
+    POSTGRES_URL,
+    OLD_SETTINGS_KEY: oldKey,
+    NEW_SETTINGS_KEY: newKey,
+    ROTATION_BACKUP_PATH: backup
+  } = process.env;
+  const url = (ROTATION_DATABASE_URL || POSTGRES_URL || '').trim();
   const apply = process.argv.includes('--apply');
   if (!url || !oldKey?.trim() || !newKey?.trim() || (apply && !backup)) {
-    throw new Error('Set ROTATION_DATABASE_URL, OLD_SETTINGS_KEY, NEW_SETTINGS_KEY; --apply also requires ROTATION_BACKUP_PATH (new file).');
+    throw new Error('Set ROTATION_DATABASE_URL (or POSTGRES_URL), OLD_SETTINGS_KEY, NEW_SETTINGS_KEY; --apply also requires ROTATION_BACKUP_PATH (new file).');
   }
-  const client = new Client({ connectionString: url, connectionTimeoutMillis: 10000 });
+  const client = new Client({
+    connectionString: url,
+    ssl: buildSslConfig(url),
+    connectionTimeoutMillis: 10000
+  });
   try {
     await client.connect();
     await client.query(apply ? 'BEGIN' : 'BEGIN READ ONLY');
@@ -32,7 +61,9 @@ async function main() {
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
     throw e;
-  } finally { await client.end(); }
+  } finally {
+    await client.end();
+  }
 }
-if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });
-module.exports = { main };
+if (require.main === module) main().catch((e) => { console.error(e.message); process.exitCode = 1; });
+module.exports = { main, buildSslConfig };

@@ -81,9 +81,10 @@ async function runTests() {
     offlineHtmlContent.includes('ngoại tuyến') || offlineHtmlContent.includes('mạng'),
     'public/offline.html contains offline message'
   );
+  const offlineJsContent = fs.readFileSync(path.join(__dirname, '../public/offline.js'), 'utf8');
   assert(
-    offlineHtmlContent.includes('location.reload()'),
-    'public/offline.html provides reconnect/reload action'
+    offlineJsContent.includes('location.reload()') && !/\sonclick=/.test(offlineHtmlContent),
+    'public/offline.js provides the reload action without an inline handler (CSP-safe)'
   );
 
   const swContent = fs.readFileSync(path.join(__dirname, '../public/sw.js'), 'utf8');

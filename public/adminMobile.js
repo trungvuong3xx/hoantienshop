@@ -1,15 +1,18 @@
-/* global ADMIN_TAB_PANES, latestAdminUsers, fmtVnd, showToast */
+/* global ADMIN_TAB_PANES, showToast, copyText */
 /* Responsive admin presentation; existing delegated handlers remain the source of actions. */
 (() => {
   const root = document.getElementById('view-admin');
   if (!root) return;
   const nav = root.querySelector('.admin-tabs-nav');
-  root.querySelector('.admin-banner').after(nav);
+  const banner = root.querySelector('.admin-banner');
+  if (!nav || !banner) return;
+  banner.after(nav);
   const mobile = window.matchMedia('(max-width: 640px)');
   const mobileNames = { orders: 'Đơn', withdrawals: 'Rút tiền', users: 'Khách', analytics: 'Thống kê', settings: 'Cài đặt' };
   const desktopNames = { orders: 'Đơn Hàng & Đối Soát', withdrawals: 'Yêu Cầu Rút Tiền', users: 'Thành Viên', analytics: 'LiLa Analytics', settings: 'Cấu Hình Hệ Thống' };
   nav.querySelectorAll('[data-admin-tab]').forEach(button => {
-    button.setAttribute('aria-controls', ADMIN_TAB_PANES[button.dataset.adminTab]);
+    const paneId = typeof ADMIN_TAB_PANES !== 'undefined' ? ADMIN_TAB_PANES[button.dataset.adminTab] : '';
+    if (paneId) button.setAttribute('aria-controls', paneId);
   });
   const header = document.querySelector('header');
   if (header && typeof ResizeObserver !== 'undefined') new ResizeObserver(() => {
@@ -22,7 +25,7 @@
   const actions = root.querySelector('.admin-banner-actions');
   const toolBtns = ['syncShopeeNowBtn', 'cleanTestDataBtn'].map(id => document.getElementById(id)).filter(Boolean);
   const refreshBtn = document.getElementById('refreshAdminBtn');
-  actions.append(tools);
+  if (actions) actions.append(tools);
   const syncResponsiveChrome = () => {
     const isMob = mobile.matches;
     if (titleEl) titleEl.textContent = isMob ? 'Quản trị' : 'Trung Tâm Quản Trị Hệ Thống';
@@ -34,7 +37,7 @@
     if (isMob) {
       toolBtns.forEach(btn => tools.lastElementChild.append(btn));
       tools.hidden = false;
-    } else {
+    } else if (actions) {
       toolBtns.forEach(btn => {
         if (refreshBtn) actions.insertBefore(btn, refreshBtn);
         else actions.append(btn);
@@ -46,7 +49,7 @@
   syncResponsiveChrome();
   // Frequent work comes before occasional import and message tools.
   const ordersPane = document.getElementById('admTabOrders');
-  ordersPane.querySelectorAll(':scope > details').forEach(e => ordersPane.append(e));
+  ordersPane?.querySelectorAll(':scope > details').forEach(e => ordersPane.append(e));
   const MORE_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>';
   const COPY_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 
@@ -79,6 +82,7 @@
   root.querySelectorAll('.admin-data-table').forEach(table => {
     const headings = [...table.querySelectorAll('th')].map(e => e.textContent.trim());
     const body = table.tBodies[0];
+    if (!body) return;
     const decorate = () => {
       for (const row of body.rows) {
         if (row.dataset.mobileReady) continue;
@@ -114,8 +118,16 @@
           copy.innerHTML = `${COPY_ICON}<span>Sao chép STK</span>`;
           copy.addEventListener('click', async () => {
             const account = bankCell.querySelector('strong')?.textContent || '';
-            try { await navigator.clipboard.writeText(account); showToast('Đã sao chép số tài khoản'); }
-            catch { showToast('Không thể sao chép. Hãy nhấn giữ số tài khoản để sao chép thủ công.'); }
+            try {
+              if (typeof copyText === 'function') {
+                await copyText(account);
+              } else {
+                await navigator.clipboard.writeText(account);
+              }
+              showToast('Đã sao chép số tài khoản');
+            } catch {
+              showToast('Không thể sao chép. Hãy nhấn giữ số tài khoản để sao chép thủ công.');
+            }
           });
           bankCell.append(copy);
         }

@@ -8,7 +8,7 @@ const os = require('os');
 const { AsyncLocalStorage } = require('async_hooks');
 const { Pool } = require('pg');
 const logger = require('../utils/logger');
-const { orderKey, orderId, migrateLegacyOrderIdentity, ledgerOrderKey, orderLedgerRef } = require('./orderIdentity');
+const { orderKey, migrateLegacyOrderIdentity, ledgerOrderKey, orderLedgerRef } = require('./orderIdentity');
 const { cleanExpiredClicks } = require('../utils/clickManager');
 const { encryptSettingsObject, decryptSettingsObject } = require('../utils/secretCrypto');
 
@@ -32,42 +32,10 @@ if (IS_TEST_ENV) {
   });
 }
 
-// ================= ENVIRONMENT PARSER (.env with quotes and export support) =================
+// ================= ENVIRONMENT LOADER (shared src/utils/loadEnv.js) =================
+const { loadEnvConfig } = require('../utils/loadEnv');
 
-function parseEnvFile(filePath) {
-  if (!fs.existsSync(filePath)) return {};
-  const content = fs.readFileSync(filePath, 'utf8');
-  const result = {};
-  for (const rawLine of content.split(/\r?\n/)) {
-    let line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    if (line.startsWith('export ')) {
-      line = line.slice(7).trim();
-    }
-    const eqIdx = line.indexOf('=');
-    if (eqIdx !== -1) {
-      const k = line.slice(0, eqIdx).trim();
-      let v = line.slice(eqIdx + 1).trim();
-      if (
-        (v.startsWith('"') && v.endsWith('"')) ||
-        (v.startsWith("'") && v.endsWith("'"))
-      ) {
-        v = v.slice(1, -1);
-      }
-      result[k] = v;
-    }
-  }
-  return result;
-}
-
-// Load .env fallback if not present in process.env
-const localEnvPath = path.join(__dirname, '..', '..', '.env');
-const parsedFileEnv = IS_TEST_ENV ? {} : parseEnvFile(localEnvPath);
-for (const [k, v] of Object.entries(parsedFileEnv)) {
-  if (!process.env[k]) {
-    process.env[k] = v;
-  }
-}
+loadEnvConfig({ envPath: path.join(__dirname, '..', '..', '.env') });
 
 function getDatabaseUrl() {
   if (IS_TEST_ENV) {
@@ -106,9 +74,9 @@ if (DATABASE_URL) {
     pgPool = new Pool({
       connectionString: DATABASE_URL,
       ssl: sslConfig,
-      max: 5,
+      max: IS_VERCEL ? 2 : 10,
       connectionTimeoutMillis: 10000,
-      idleTimeoutMillis: 30000,
+      idleTimeoutMillis: IS_VERCEL ? 5000 : 30000,
       statement_timeout: 15000
     });
 
@@ -141,6 +109,38 @@ function hashPassword(pw) {
   return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
 }
 
+const LEGACY_SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+
+function isLegacySha256Hash(stored) {
+  return typeof stored === 'string' && LEGACY_SHA256_HEX_RE.test(stored.trim());
+}
+
+/**
+ * Wrap a legacy bare SHA-256 hex digest in a salted scrypt envelope (`scrypt-sha256$<salt>$<hash>`)
+ * so offline cracking resistance is upgraded immediately without requiring users' plaintext passwords (MED-08).
+ */
+function wrapLegacySha256Hash(sha256Hex) {
+  const normalized = String(sha256Hex || '').trim().toLowerCase();
+  if (!LEGACY_SHA256_HEX_RE.test(normalized)) {
+    throw new Error('Legacy hash is not a valid 64-char SHA-256 hex digest');
+  }
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(normalized, salt, 64, { N: 16384, r: 8, p: 1 });
+  return `scrypt-sha256$${salt.toString('hex')}$${hash.toString('hex')}`;
+}
+
+function upgradeLegacyPasswordHashes(users = []) {
+  if (!Array.isArray(users)) return 0;
+  let upgraded = 0;
+  for (const u of users) {
+    if (u && isLegacySha256Hash(u.passwordHash)) {
+      u.passwordHash = wrapLegacySha256Hash(u.passwordHash);
+      upgraded += 1;
+    }
+  }
+  return upgraded;
+}
+
 function verifyPassword(pw, stored) {
   if (!pw || !stored || typeof stored !== 'string' || pw.length > 128) return false;
   if (stored.startsWith('scrypt$')) {
@@ -149,6 +149,23 @@ function verifyPassword(pw, stored) {
     const [, saltHex, hashHex] = parts;
     const expected = Buffer.from(hashHex, 'hex');
     const actual = crypto.scryptSync(String(pw), Buffer.from(saltHex, 'hex'), 64, {
+      N: 16384,
+      r: 8,
+      p: 1
+    });
+    if (actual.length !== expected.length) return false;
+    return crypto.timingSafeEqual(actual, expected);
+  }
+  if (stored.startsWith('scrypt-sha256$')) {
+    const parts = stored.split('$');
+    if (parts.length !== 3) return false;
+    const [, saltHex, hashHex] = parts;
+    const legacyHash = crypto
+      .createHash('sha256')
+      .update(String(pw) + '_hoantienshop_salt')
+      .digest('hex');
+    const expected = Buffer.from(hashHex, 'hex');
+    const actual = crypto.scryptSync(legacyHash, Buffer.from(saltHex, 'hex'), 64, {
       N: 16384,
       r: 8,
       p: 1
@@ -175,6 +192,16 @@ function scryptPromise(pw, salt, keylen, options) {
   });
 }
 
+async function wrapLegacySha256HashAsync(sha256Hex) {
+  const normalized = String(sha256Hex || '').trim().toLowerCase();
+  if (!LEGACY_SHA256_HEX_RE.test(normalized)) {
+    throw new Error('Legacy hash is not a valid 64-char SHA-256 hex digest');
+  }
+  const salt = crypto.randomBytes(16);
+  const hash = await scryptPromise(normalized, salt, 64, { N: 16384, r: 8, p: 1 });
+  return `scrypt-sha256$${salt.toString('hex')}$${hash.toString('hex')}`;
+}
+
 async function hashPasswordAsync(pw) {
   if (!pw || typeof pw !== 'string' || pw.length < 6) {
     throw new Error('Mật khẩu không hợp lệ, yêu cầu tối thiểu 6 ký tự.');
@@ -195,6 +222,23 @@ async function verifyPasswordAsync(pw, stored) {
     const [, saltHex, hashHex] = parts;
     const expected = Buffer.from(hashHex, 'hex');
     const actual = await scryptPromise(String(pw), Buffer.from(saltHex, 'hex'), 64, {
+      N: 16384,
+      r: 8,
+      p: 1
+    });
+    if (actual.length !== expected.length) return false;
+    return crypto.timingSafeEqual(actual, expected);
+  }
+  if (stored.startsWith('scrypt-sha256$')) {
+    const parts = stored.split('$');
+    if (parts.length !== 3) return false;
+    const [, saltHex, hashHex] = parts;
+    const legacyHash = crypto
+      .createHash('sha256')
+      .update(String(pw) + '_hoantienshop_salt')
+      .digest('hex');
+    const expected = Buffer.from(hashHex, 'hex');
+    const actual = await scryptPromise(legacyHash, Buffer.from(saltHex, 'hex'), 64, {
       N: 16384,
       r: 8,
       p: 1
@@ -477,10 +521,12 @@ function resolveUserCashbackRate(user, settings = {}) {
   }
   if (user && settings?.vipTiersEnabled !== false) {
     const tiers = getNormalizedVipTiers(settings);
-    const byCode = user.vipTier
+    const hasSpend = user.totalApprovedSpend !== undefined && user.totalApprovedSpend !== null;
+    const bySpend = hasSpend ? resolveVipTier(user.totalApprovedSpend || 0, settings) : null;
+    const byCode = !bySpend && user.vipTier
       ? tiers.find((t) => t.code === String(user.vipTier).toLowerCase())
       : null;
-    const tier = byCode || resolveVipTier(user.totalApprovedSpend || 0, settings);
+    const tier = bySpend || byCode || resolveVipTier(0, settings);
     if (tier && Number.isFinite(Number(tier.cashbackPercent)) && Number(tier.cashbackPercent) >= 0) {
       return Number(tier.cashbackPercent);
     }
@@ -491,25 +537,30 @@ function resolveUserCashbackRate(user, settings = {}) {
 
 // ================= COMMISSION & TAX CALCULATION (10% PIT + CASHBACK SPLIT) =================
 
+const MAX_COMMISSION_VND = 1e12;
+
 function calculateCommissionSplit(
   grossCommission,
   cashbackPercent = 70,
   taxDeductPercent = 10
 ) {
   const rawGross = Number(grossCommission);
-  if (!Number.isFinite(rawGross) || rawGross < 0) {
+  if (!Number.isFinite(rawGross) || rawGross < 0 || rawGross > MAX_COMMISSION_VND) {
     throw new Error(`Hoa hồng không hợp lệ: ${grossCommission}`);
   }
   const gross = Math.round(rawGross);
 
+  // Integer basis-point math (rate * 100 / 10000) eliminates IEEE-754 half-up drift (e.g. 1000 * 1.15%)
   const rawTax = Number(taxDeductPercent ?? 10);
   const taxRate = Number.isFinite(rawTax) ? Math.min(50, Math.max(0, rawTax)) : 10;
-  const taxAmount = Math.round((gross * taxRate) / 100);
+  const taxBps = Math.round(taxRate * 100);
+  const taxAmount = Math.round((gross * taxBps) / 10000);
   const netCommission = Math.max(0, gross - taxAmount);
 
   const rawCb = Number(cashbackPercent ?? 70);
   const cbRate = Number.isFinite(rawCb) ? Math.min(100, Math.max(0, rawCb)) : 70;
-  const userCashbackAmount = Math.round((netCommission * cbRate) / 100);
+  const cbBps = Math.round(cbRate * 100);
+  const userCashbackAmount = Math.round((netCommission * cbBps) / 10000);
   const adminShareAmount = Math.max(0, netCommission - userCashbackAmount);
 
   return {
@@ -648,18 +699,27 @@ function syncAdminCredentials(data) {
   }
   if (!admin.passwordHash) {
     admin.passwordHash = hashPassword(envAdminPassword || crypto.randomBytes(48).toString('hex'));
+    lastVerifiedAdminSyncKey = `${admin.id}:${admin.passwordHash}:${envAdminPassword}`;
     changed = true;
   } else if (
     (process.env.FORCE_SYNC_ADMIN_PASSWORD === 'true' || process.env.RESET_ADMIN_PASSWORD === 'true') &&
-    envAdminPassword &&
-    !verifyPassword(envAdminPassword, admin.passwordHash)
+    envAdminPassword
   ) {
-    admin.passwordHash = hashPassword(envAdminPassword);
-    admin.tokenVersion = Number(admin.tokenVersion || 1) + 1;
-    changed = true;
+    // Memoize verified (adminId, hash, envPassword) so scryptSync runs at most once instead of blocking every HTTP request (HIGH-16)
+    const syncKey = `${admin.id}:${admin.passwordHash}:${envAdminPassword}`;
+    if (lastVerifiedAdminSyncKey !== syncKey) {
+      if (!verifyPassword(envAdminPassword, admin.passwordHash)) {
+        admin.passwordHash = hashPassword(envAdminPassword);
+        admin.tokenVersion = Number(admin.tokenVersion || 1) + 1;
+        changed = true;
+      }
+      lastVerifiedAdminSyncKey = `${admin.id}:${admin.passwordHash}:${envAdminPassword}`;
+    }
   }
   return changed;
 }
+
+let lastVerifiedAdminSyncKey = '';
 
 /**
  * Migrates legacy default 5,000đ referral bounty to 10,000đ once without overriding subsequent admin edits.
@@ -739,7 +799,7 @@ function ensureDbLoaded() {
     }
 
     const adminChanged = syncAdminCredentials(memoryCache);
-    if (adminChanged) {
+    if (adminChanged && !pgPool) {
       saveDb(memoryCache).catch((err) => {
         logger.warning('ensureDbLoaded', 'Lỗi lưu DB sau khi đồng bộ tài khoản admin', { error: err.message });
       });
@@ -783,11 +843,12 @@ function ensureDbLoaded() {
 
     const initial = getInitialData();
     memoryCache = normalizeState(parsed, initial);
+    const legacyUpgradedCount = upgradeLegacyPasswordHashes(memoryCache.users);
     committedLocalState = structuredClone(memoryCache);
 
-    if (sourcePath === SEED_DB_PATH && !pgPool) {
+    if ((sourcePath === SEED_DB_PATH || legacyUpgradedCount > 0) && !pgPool) {
       saveDb(memoryCache).catch((err) => {
-        logger.warning('ensureDbLoaded', 'Không thể lưu bản khởi tạo từ seed', { error: err.message });
+        logger.warning('ensureDbLoaded', 'Không thể lưu bản khởi tạo / nâng cấp mật khẩu', { error: err.message });
       });
     }
     return ensureDbLoaded();
@@ -813,13 +874,21 @@ let currentDbVersion = 1;
 // captured with that state, never a version changed by a concurrent request.
 async function runWithStateContext(fn, { incrementalOnly = false } = {}) {
   const base = ensureDbLoaded();
+  const parentCtx = stateContext.getStore();
   const data = incrementalOnly
     ? { ...base, users: structuredClone(base.users), settings: structuredClone(base.settings) }
     : {
         ...structuredClone({ ...base, clicks: [] }),
         clicks: Array.isArray(base.clicks) ? base.clicks.slice() : []
       };
-  const context = { data, version: stateContext.getStore()?.version ?? currentDbVersion, invalid: false, incrementalOnly };
+  const context = {
+    data,
+    version: parentCtx?.version ?? currentDbVersion,
+    baseFingerprints: parentCtx?.baseFingerprints ?? pgCommittedFingerprints,
+    invalid: false,
+    incrementalOnly,
+    pendingTierUpgrades: []
+  };
   return stateContext.run(context, async () => {
     if (pgPool && !incrementalOnly) {
       const result = await pgPool.query("SELECT version FROM hoantienshop_state WHERE id='main'");
@@ -829,14 +898,14 @@ async function runWithStateContext(fn, { incrementalOnly = false } = {}) {
   });
 }
 
-async function performSaveDb(data, expectedVersion, deletedOrders = []) {
+async function performSaveDb(data, expectedVersion, deletedOrders = [], onBeforeCommit = null) {
   if (!data) return;
 
   // Retain attribution for the entire configured time window.
   data.clicks = cleanExpiredClicks(data.clicks);
   if (pgPool) {
     if (!pgSchemaReady) throw new Error('Postgres schema is not ready');
-    await syncSnapshotToPostgres(data, expectedVersion, deletedOrders);
+    await syncSnapshotToPostgres(data, expectedVersion, deletedOrders, onBeforeCommit);
     return;
   }
 
@@ -870,7 +939,7 @@ async function performSaveDb(data, expectedVersion, deletedOrders = []) {
  * Robust serialized save with internal queue error isolation and batch coalescing.
  * If a save fails, the caller receives the error, but the internal queue recovers immediately.
  */
-function saveDb(data = memoryCache, { deletedOrders = [] } = {}) {
+function saveDb(data = memoryCache, { deletedOrders = [], onBeforeCommit = null } = {}) {
   const deletionTargets = structuredClone(deletedOrders);
   if (deletionTargets.length && !stateContext.getStore()) return Promise.reject(new Error("Explicit deletion requires a request state context"));
   const context = stateContext.getStore();
@@ -885,13 +954,29 @@ function saveDb(data = memoryCache, { deletedOrders = [] } = {}) {
           const error = new Error('Dữ liệu đã thay đổi. Vui lòng tải lại và thử lại.');
           error.status = 409; error.code = 'STATE_CONFLICT'; throw error;
         }
-        await performSaveDb(snapshot, expectedVersion, deletionTargets);
+        await performSaveDb(snapshot, expectedVersion, deletionTargets, onBeforeCommit);
         if (!pgPool) currentDbVersion++;
         context.version = currentDbVersion;
+        if (pgPool) {
+          snapshot.webhookReceipts = [];
+          if (Array.isArray(context.data?.webhookReceipts)) context.data.webhookReceipts = [];
+        }
         const published = structuredClone(snapshot);
         if (memoryCache) Object.assign(memoryCache, published);
         else memoryCache = published;
+        // Fire deferred VIP tier upgrade side effects ONLY after commit succeeds (MED-07)
+        if (Array.isArray(context.pendingTierUpgrades) && context.pendingTierUpgrades.length > 0 && tierUpgradeListener) {
+          const toNotify = context.pendingTierUpgrades.splice(0);
+          for (const item of toNotify) {
+            try {
+              tierUpgradeListener(item.user, item.nextTier);
+            } catch (err) {
+              logger.warning('saveDb', 'Post-commit tier upgrade listener error', { error: err.message });
+            }
+          }
+        }
       } catch (error) {
+        if (Array.isArray(context.pendingTierUpgrades)) context.pendingTierUpgrades.length = 0;
         context.invalid = true;
         throw error;
       }
@@ -995,323 +1080,458 @@ async function withUserLock(userId, fn, { syncCache = false } = {}) {
   }
 }
 
+const CURRENT_SCHEMA_VERSION = '2026_12_05_p2_v1';
+
+/**
+ * Runs idempotent PostgreSQL schema & index migrations under a single advisory lock.
+ * Can be invoked standalone via `npm run db:migrate` (scripts/migrate.js) or automatically
+ * on first boot when `schema_migrations` does not yet contain CURRENT_SCHEMA_VERSION.
+ */
+async function runPostgresMigrations(pool = pgPool) {
+  if (!pool) return { skipped: true, reason: 'no_pool' };
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(18471203)');
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version TEXT PRIMARY KEY,
+        applied_at TIMESTAMPTZ DEFAULT NOW()
+      );
+    `);
+
+    const alreadyApplied = await client.query(
+      'SELECT 1 FROM schema_migrations WHERE version = $1',
+      [CURRENT_SCHEMA_VERSION]
+    );
+    if (alreadyApplied.rowCount === 1) {
+      await client.query('COMMIT');
+      return { applied: false, version: CURRENT_SCHEMA_VERSION };
+    }
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS hoantienshop_state (
+        id TEXT PRIMARY KEY,
+        payload JSONB NOT NULL,
+        version BIGINT DEFAULT 1,
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        code TEXT UNIQUE NOT NULL,
+        name TEXT,
+        phone TEXT UNIQUE NOT NULL,
+        email TEXT,
+        password_hash TEXT NOT NULL,
+        role TEXT DEFAULT 'user',
+        token_version INT DEFAULT 1,
+        referred_by TEXT,
+        balance_available BIGINT DEFAULT 0,
+        balance_pending BIGINT DEFAULT 0,
+        total_earned BIGINT DEFAULT 0,
+        total_withdrawn BIGINT DEFAULT 0,
+        bank_name TEXT DEFAULT '',
+        bank_account TEXT DEFAULT '',
+        bank_owner TEXT DEFAULT '',
+        account_locked BOOLEAN DEFAULT FALSE,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS clicks (
+        click_id TEXT PRIMARY KEY,
+        user_id TEXT,
+        user_code TEXT,
+        platform TEXT,
+        source TEXT,
+        deal_group TEXT,
+        original_url TEXT,
+        clean_url TEXT,
+        product_id TEXT,
+        product_name TEXT,
+        affiliate_url TEXT,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS source TEXT;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS deal_group TEXT;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS product_name TEXT;
+      CREATE TABLE IF NOT EXISTS orders (
+        order_sn TEXT PRIMARY KEY,
+        platform TEXT,
+        click_id TEXT,
+        user_id TEXT,
+        user_code TEXT,
+        product_name TEXT,
+        order_amount BIGINT DEFAULT 0,
+        gross_commission BIGINT DEFAULT 0,
+        tax_amount BIGINT DEFAULT 0,
+        net_commission BIGINT DEFAULT 0,
+        user_cashback_amount BIGINT DEFAULT 0,
+        admin_share_amount BIGINT DEFAULT 0,
+        status TEXT DEFAULT 'pending',
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS webhook_receipts (
+        receipt_key TEXT PRIMARY KEY,
+        payload_hash TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS ledger (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        amount BIGINT NOT NULL,
+        ref_id TEXT UNIQUE,
+        note TEXT,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS withdrawals (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        user_code TEXT,
+        user_name TEXT,
+        user_phone TEXT,
+        amount BIGINT NOT NULL,
+        method TEXT DEFAULT 'bank',
+        bank_name TEXT,
+        bank_account TEXT,
+        bank_owner TEXT,
+        status TEXT DEFAULT 'pending',
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        processed_at TIMESTAMPTZ
+      );
+
+      CREATE OR REPLACE FUNCTION ledger_immutable() RETURNS trigger AS $$
+      BEGIN
+        RAISE EXCEPTION 'ledger is append-only: UPDATE and DELETE are forbidden';
+      END;
+      $$ LANGUAGE plpgsql;
+
+      DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'ledger_no_update') THEN
+          CREATE TRIGGER ledger_no_update
+          BEFORE UPDATE OR DELETE ON ledger
+          FOR EACH ROW EXECUTE FUNCTION ledger_immutable();
+        END IF;
+      END $$;
+
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id TEXT PRIMARY KEY,
+        admin_id TEXT,
+        admin_name TEXT,
+        action TEXT,
+        target_id TEXT,
+        details JSONB,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS notifications (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NULL,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        dedupe_key TEXT UNIQUE,
+        metadata JSONB DEFAULT '{}'::jsonb,
+        is_read BOOLEAN DEFAULT FALSE,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS notification_reads (
+        notification_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        read_at TIMESTAMPTZ DEFAULT NOW(),
+        PRIMARY KEY (notification_id, user_id)
+      );
+      CREATE TABLE IF NOT EXISTS user_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        family_id TEXT NOT NULL,
+        token_hash TEXT UNIQUE NOT NULL,
+        prev_token_hash TEXT NULL,
+        prev_grace_until TIMESTAMPTZ NULL,
+        user_agent TEXT DEFAULT '',
+        expires_at TIMESTAMPTZ NOT NULL,
+        absolute_expires_at TIMESTAMPTZ NOT NULL,
+        revoked_at TIMESTAMPTZ NULL,
+        last_used_at TIMESTAMPTZ DEFAULT NOW(),
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS user_session_token_history (
+        token_hash TEXT PRIMARY KEY,
+        family_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);
+      CREATE INDEX IF NOT EXISTS idx_user_sessions_family_id ON user_sessions(family_id);
+      CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at ON user_sessions(expires_at);
+      CREATE INDEX IF NOT EXISTS idx_user_sessions_prev_token_hash ON user_sessions(prev_token_hash) WHERE prev_token_hash IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_user_session_history_expires ON user_session_token_history(expires_at);
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        otp_hash TEXT NOT NULL,
+        attempts INT DEFAULT 0,
+        expires_at TIMESTAMPTZ NOT NULL,
+        used_at TIMESTAMPTZ NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_pwd_reset_user ON password_reset_tokens(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_pwd_reset_expires_at ON password_reset_tokens(expires_at);
+
+      -- Safe idempotent schema migrations for OCC, orders, users, withdrawals & audit_logs
+      ALTER TABLE hoantienshop_state ADD COLUMN IF NOT EXISTS version BIGINT DEFAULT 1;
+      UPDATE hoantienshop_state SET version = 1 WHERE version IS NULL;
+      ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS processed_at TIMESTAMPTZ;
+      ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+      ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+      CREATE UNIQUE INDEX IF NOT EXISTS withdrawals_user_idempotency ON withdrawals(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'withdrawals_amount_positive') THEN
+          ALTER TABLE withdrawals ADD CONSTRAINT withdrawals_amount_positive CHECK (amount > 0) NOT VALID;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_orders_user_id') THEN
+          ALTER TABLE orders ADD CONSTRAINT fk_orders_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL NOT VALID;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_clicks_user_id') THEN
+          ALTER TABLE clicks ADD CONSTRAINT fk_clicks_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL NOT VALID;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_ledger_user_id') THEN
+          ALTER TABLE ledger ADD CONSTRAINT fk_ledger_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT NOT VALID;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_withdrawals_user_id') THEN
+          ALTER TABLE withdrawals ADD CONSTRAINT fk_withdrawals_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT NOT VALID;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_notifications_user_id') THEN
+          ALTER TABLE notifications ADD CONSTRAINT fk_notifications_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE NOT VALID;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_notification_reads_user_id') THEN
+          ALTER TABLE notification_reads ADD CONSTRAINT fk_notification_reads_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE NOT VALID;
+        END IF;
+      END $$;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_by_admin_id TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS has_negative_balance BOOLEAN DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_cashback_percent NUMERIC NULL;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS total_approved_spend BIGINT DEFAULT 0;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS vip_tier TEXT DEFAULT 'bronze';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_from_leaderboard BOOLEAN DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS leaderboard_anonymous BOOLEAN DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS leaderboard_hide_amount BOOLEAN DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS lb_notify_disabled BOOLEAN DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS active_cosmetics JSONB;
+      CREATE TABLE IF NOT EXISTS user_avatars (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        data BYTEA NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_avatars_user_id ON user_avatars(user_id);
+      CREATE TABLE IF NOT EXISTS leaderboard_share_hits (
+        ref_code TEXT PRIMARY KEY,
+        clicks BIGINT NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      UPDATE orders SET platform = 'shopee' WHERE platform IS NULL OR platform = '';
+      ALTER TABLE orders ALTER COLUMN platform SET DEFAULT 'shopee';
+      ALTER TABLE orders ALTER COLUMN platform SET NOT NULL;
+      DO $$ BEGIN
+        IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='orders'::regclass AND contype='p' AND array_length(conkey,1)=1) THEN
+          ALTER TABLE orders DROP CONSTRAINT orders_pkey;
+          ALTER TABLE orders ADD PRIMARY KEY (platform, order_sn);
+        END IF;
+      END $$;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS cashback_rate NUMERIC DEFAULT 70;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS locked_cashback_rate NUMERIC;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS locked_tax_rate NUMERIC;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS has_custom_cashback BOOLEAN DEFAULT FALSE;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS claim_pending BOOLEAN DEFAULT FALSE;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS claim_verified BOOLEAN DEFAULT FALSE;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS claim_rejected BOOLEAN DEFAULT FALSE;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS claim_reject_reason TEXT;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS claimed_by_user_id TEXT;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS submitted_by_user_id TEXT;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_source TEXT;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS event_time BIGINT DEFAULT 0;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS clawback_at TIMESTAMPTZ;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS merchant TEXT;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS reject_reason TEXT;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS boost_applied_vnd BIGINT DEFAULT 0;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS last_assignment_snapshot JSONB;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_by TEXT;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_at TIMESTAMPTZ;
+
+      -- Phase 4 & P1-02 Hot Performance Indexes (Idempotent) + Drop 4 Redundant Duplicate Indexes
+      DROP INDEX IF EXISTS idx_users_phone;
+      DROP INDEX IF EXISTS idx_ledger_user_id;
+      DROP INDEX IF EXISTS idx_orders_user_id;
+      DROP INDEX IF EXISTS idx_withdrawals_user_id;
+
+      CREATE INDEX IF NOT EXISTS idx_orders_user_status_created ON orders(user_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_orders_status_updated_at ON orders(status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_orders_unassigned_created ON orders(created_at DESC) WHERE user_id IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_orders_click_id ON orders(click_id) WHERE click_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_ledger_user_created ON ledger(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_withdrawals_user_status ON withdrawals(user_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_withdrawals_active_status_created ON withdrawals(status, created_at DESC) WHERE archived_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_clicks_created_at ON clicks(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_clicks_user_created ON clicks(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_action_created ON audit_logs(action, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_notification_reads_user_id ON notification_reads(user_id);
+      CREATE INDEX IF NOT EXISTS idx_webhook_receipts_created_at ON webhook_receipts(created_at);
+
+      -- Safe non-blocking ledger.ref_id NOT NULL & constraint validation (skips gracefully if legacy data violates)
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM ledger WHERE ref_id IS NULL) THEN
+          ALTER TABLE ledger ALTER COLUMN ref_id SET NOT NULL;
+        END IF;
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END $$;
+      DO $$ BEGIN
+        ALTER TABLE withdrawals VALIDATE CONSTRAINT withdrawals_amount_positive;
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END $$;
+      DO $$ BEGIN
+        ALTER TABLE orders VALIDATE CONSTRAINT fk_orders_user_id;
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END $$;
+      DO $$ BEGIN
+        ALTER TABLE clicks VALIDATE CONSTRAINT fk_clicks_user_id;
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END $$;
+      DO $$ BEGIN
+        ALTER TABLE ledger VALIDATE CONSTRAINT fk_ledger_user_id;
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END $$;
+      DO $$ BEGIN
+        ALTER TABLE withdrawals VALIDATE CONSTRAINT fk_withdrawals_user_id;
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END $$;
+      DO $$ BEGIN
+        ALTER TABLE notifications VALIDATE CONSTRAINT fk_notifications_user_id;
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END $$;
+      DO $$ BEGIN
+        ALTER TABLE notification_reads VALIDATE CONSTRAINT fk_notification_reads_user_id;
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END $$;
+    `);
+
+    // Idempotently wrap any legacy bare SHA-256 user password hashes in scrypt-sha256$ (MED-08)
+    const legacyPwdRows = await client.query(
+      "SELECT id, password_hash FROM users WHERE password_hash IS NOT NULL AND password_hash NOT LIKE 'scrypt%'"
+    );
+    for (const row of legacyPwdRows.rows) {
+      if (isLegacySha256Hash(row.password_hash)) {
+        const wrapped = await wrapLegacySha256HashAsync(row.password_hash);
+        await client.query('UPDATE users SET password_hash = $1 WHERE id = $2', [wrapped, row.id]);
+      }
+    }
+
+    await client.query(
+      'INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING',
+      [CURRENT_SCHEMA_VERSION]
+    );
+    await client.query('COMMIT');
+    return { applied: true, version: CURRENT_SCHEMA_VERSION };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 async function initPostgresIfConfigured() {
   if (!pgPool || pgSchemaReady) return;
   if (dbInitPromise) return dbInitPromise;
 
   dbInitPromise = (async () => {
     logger.logEnter('initPostgresIfConfigured');
-    const client = await pgPool.connect();
     try {
-      await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(18471203)');
-      await client.query(`
-        CREATE TABLE IF NOT EXISTS hoantienshop_state (
-          id TEXT PRIMARY KEY,
-          payload JSONB NOT NULL,
-          version BIGINT DEFAULT 1,
-          updated_at TIMESTAMPTZ DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS users (
-          id TEXT PRIMARY KEY,
-          code TEXT UNIQUE NOT NULL,
-          name TEXT,
-          phone TEXT UNIQUE NOT NULL,
-          email TEXT,
-          password_hash TEXT NOT NULL,
-          role TEXT DEFAULT 'user',
-          token_version INT DEFAULT 1,
-          referred_by TEXT,
-          balance_available BIGINT DEFAULT 0,
-          balance_pending BIGINT DEFAULT 0,
-          total_earned BIGINT DEFAULT 0,
-          total_withdrawn BIGINT DEFAULT 0,
-          bank_name TEXT DEFAULT '',
-          bank_account TEXT DEFAULT '',
-          bank_owner TEXT DEFAULT '',
-          account_locked BOOLEAN DEFAULT FALSE,
-          created_at TIMESTAMPTZ DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS clicks (
-          click_id TEXT PRIMARY KEY,
-          user_id TEXT,
-          user_code TEXT,
-          platform TEXT,
-          source TEXT,
-          deal_group TEXT,
-          original_url TEXT,
-          clean_url TEXT,
-          product_id TEXT,
-          affiliate_url TEXT,
-          created_at TIMESTAMPTZ DEFAULT NOW()
-        );
-        ALTER TABLE clicks ADD COLUMN IF NOT EXISTS source TEXT;
-        ALTER TABLE clicks ADD COLUMN IF NOT EXISTS deal_group TEXT;
-        CREATE TABLE IF NOT EXISTS orders (
-          order_sn TEXT PRIMARY KEY,
-          platform TEXT,
-          click_id TEXT,
-          user_id TEXT,
-          user_code TEXT,
-          product_name TEXT,
-          order_amount BIGINT DEFAULT 0,
-          gross_commission BIGINT DEFAULT 0,
-          tax_amount BIGINT DEFAULT 0,
-          net_commission BIGINT DEFAULT 0,
-          user_cashback_amount BIGINT DEFAULT 0,
-          admin_share_amount BIGINT DEFAULT 0,
-          status TEXT DEFAULT 'pending',
-          created_at TIMESTAMPTZ DEFAULT NOW(),
-          updated_at TIMESTAMPTZ DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS webhook_receipts (
-          receipt_key TEXT PRIMARY KEY,
-          payload_hash TEXT NOT NULL,
-          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS ledger (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          type TEXT NOT NULL,
-          amount BIGINT NOT NULL,
-          ref_id TEXT UNIQUE,
-          note TEXT,
-          created_at TIMESTAMPTZ DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS withdrawals (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          user_code TEXT,
-          user_name TEXT,
-          user_phone TEXT,
-          amount BIGINT NOT NULL,
-          method TEXT DEFAULT 'bank',
-          bank_name TEXT,
-          bank_account TEXT,
-          bank_owner TEXT,
-          status TEXT DEFAULT 'pending',
-          created_at TIMESTAMPTZ DEFAULT NOW(),
-          processed_at TIMESTAMPTZ
-        );
-
-        CREATE OR REPLACE FUNCTION ledger_immutable() RETURNS trigger AS $$
-        BEGIN
-          RAISE EXCEPTION 'ledger is append-only: UPDATE and DELETE are forbidden';
-        END;
-        $$ LANGUAGE plpgsql;
-
-        DO $$
-        BEGIN
-          IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'ledger_no_update') THEN
-            CREATE TRIGGER ledger_no_update
-            BEFORE UPDATE OR DELETE ON ledger
-            FOR EACH ROW EXECUTE FUNCTION ledger_immutable();
-          END IF;
-        END $$;
-
-        CREATE INDEX IF NOT EXISTS idx_ledger_user_id ON ledger(user_id);
-        CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
-        CREATE INDEX IF NOT EXISTS idx_withdrawals_user_id ON withdrawals(user_id);
-
-        CREATE TABLE IF NOT EXISTS audit_logs (
-          id TEXT PRIMARY KEY,
-          admin_id TEXT,
-          admin_name TEXT,
-          action TEXT,
-          target_id TEXT,
-          details JSONB,
-          created_at TIMESTAMPTZ DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS notifications (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NULL,
-          type TEXT NOT NULL,
-          title TEXT NOT NULL,
-          message TEXT NOT NULL,
-          dedupe_key TEXT UNIQUE,
-          metadata JSONB DEFAULT '{}'::jsonb,
-          is_read BOOLEAN DEFAULT FALSE,
-          created_at TIMESTAMPTZ DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC);
-        CREATE TABLE IF NOT EXISTS notification_reads (
-          notification_id TEXT NOT NULL,
-          user_id TEXT NOT NULL,
-          read_at TIMESTAMPTZ DEFAULT NOW(),
-          PRIMARY KEY (notification_id, user_id)
-        );
-        CREATE TABLE IF NOT EXISTS user_sessions (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          family_id TEXT NOT NULL,
-          token_hash TEXT UNIQUE NOT NULL,
-          prev_token_hash TEXT NULL,
-          prev_grace_until TIMESTAMPTZ NULL,
-          user_agent TEXT DEFAULT '',
-          expires_at TIMESTAMPTZ NOT NULL,
-          absolute_expires_at TIMESTAMPTZ NOT NULL,
-          revoked_at TIMESTAMPTZ NULL,
-          last_used_at TIMESTAMPTZ DEFAULT NOW(),
-          created_at TIMESTAMPTZ DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);
-        CREATE INDEX IF NOT EXISTS idx_user_sessions_family_id ON user_sessions(family_id);
-        CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at ON user_sessions(expires_at);
-        CREATE TABLE IF NOT EXISTS password_reset_tokens (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          email TEXT NOT NULL,
-          otp_hash TEXT NOT NULL,
-          attempts INT DEFAULT 0,
-          expires_at TIMESTAMPTZ NOT NULL,
-          used_at TIMESTAMPTZ NULL,
-          created_at TIMESTAMPTZ DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS idx_pwd_reset_user ON password_reset_tokens(user_id, created_at DESC);
-
-        -- Safe idempotent schema migrations for OCC, orders, users, withdrawals & audit_logs
-        ALTER TABLE hoantienshop_state ADD COLUMN IF NOT EXISTS version BIGINT DEFAULT 1;
-        UPDATE hoantienshop_state SET version = 1 WHERE version IS NULL;
-        ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS processed_at TIMESTAMPTZ;
-        ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
-        ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
-        CREATE UNIQUE INDEX IF NOT EXISTS withdrawals_user_idempotency ON withdrawals(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
-        DO $$ BEGIN
-          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'withdrawals_amount_positive') THEN
-            ALTER TABLE withdrawals ADD CONSTRAINT withdrawals_amount_positive CHECK (amount > 0) NOT VALID;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_orders_user_id') THEN
-            ALTER TABLE orders ADD CONSTRAINT fk_orders_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL NOT VALID;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_clicks_user_id') THEN
-            ALTER TABLE clicks ADD CONSTRAINT fk_clicks_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL NOT VALID;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_ledger_user_id') THEN
-            ALTER TABLE ledger ADD CONSTRAINT fk_ledger_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT NOT VALID;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_withdrawals_user_id') THEN
-            ALTER TABLE withdrawals ADD CONSTRAINT fk_withdrawals_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT NOT VALID;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_notifications_user_id') THEN
-            ALTER TABLE notifications ADD CONSTRAINT fk_notifications_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE NOT VALID;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_notification_reads_user_id') THEN
-            ALTER TABLE notification_reads ADD CONSTRAINT fk_notification_reads_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE NOT VALID;
-          END IF;
-        END $$;
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN DEFAULT FALSE;
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_by_admin_id TEXT;
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS has_negative_balance BOOLEAN DEFAULT FALSE;
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_cashback_percent NUMERIC NULL;
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS total_approved_spend BIGINT DEFAULT 0;
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS vip_tier TEXT DEFAULT 'bronze';
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_from_leaderboard BOOLEAN DEFAULT FALSE;
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS leaderboard_anonymous BOOLEAN DEFAULT FALSE;
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS leaderboard_hide_amount BOOLEAN DEFAULT FALSE;
-        ALTER TABLE users ADD COLUMN IF NOT EXISTS lb_notify_disabled BOOLEAN DEFAULT FALSE;
-        CREATE TABLE IF NOT EXISTS user_avatars (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL,
-          mime_type TEXT NOT NULL,
-          data BYTEA NOT NULL,
-          size_bytes INTEGER NOT NULL,
-          created_at TIMESTAMPTZ DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS idx_user_avatars_user_id ON user_avatars(user_id);
-        UPDATE orders SET platform = 'shopee' WHERE platform IS NULL OR platform = '';
-        ALTER TABLE orders ALTER COLUMN platform SET DEFAULT 'shopee';
-        ALTER TABLE orders ALTER COLUMN platform SET NOT NULL;
-        DO $$ BEGIN
-          IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='orders'::regclass AND contype='p' AND array_length(conkey,1)=1) THEN
-            ALTER TABLE orders DROP CONSTRAINT orders_pkey;
-            ALTER TABLE orders ADD PRIMARY KEY (platform, order_sn);
-          END IF;
-        END $$;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS cashback_rate NUMERIC DEFAULT 70;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS locked_cashback_rate NUMERIC;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS locked_tax_rate NUMERIC;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS has_custom_cashback BOOLEAN DEFAULT FALSE;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS claim_pending BOOLEAN DEFAULT FALSE;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS claim_verified BOOLEAN DEFAULT FALSE;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS claim_rejected BOOLEAN DEFAULT FALSE;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS claim_reject_reason TEXT;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS claimed_by_user_id TEXT;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS submitted_by_user_id TEXT;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_source TEXT;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS event_time BIGINT DEFAULT 0;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS clawback_at TIMESTAMPTZ;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS merchant TEXT;
-        ALTER TABLE orders ADD COLUMN IF NOT EXISTS reject_reason TEXT;
-
-        -- Phase 4 Performance Composite Indexes (Idempotent)
-        CREATE INDEX IF NOT EXISTS idx_orders_user_status_created ON orders(user_id, status, created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_orders_status_updated_at ON orders(status, updated_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_orders_unassigned_created ON orders(created_at DESC) WHERE user_id IS NULL;
-        CREATE INDEX IF NOT EXISTS idx_ledger_user_created ON ledger(user_id, created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_withdrawals_user_status ON withdrawals(user_id, status, created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_clicks_created_at ON clicks(created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
-      `);
-
-      // Relational-authoritative state synchronization from Postgres
-      const loadedState = await loadAuthoritativeStateFromPostgres(client);
-      // Bootstrap/fallback users must exist in SQL before marking them committed.
-      const storedUsers = await client.query('SELECT id FROM users');
-      const storedUserIds = new Set(storedUsers.rows.map(row => row.id));
-      await batchSyncUsers(client, loadedState.users.filter(user => !storedUserIds.has(user.id)));
-      memoryCache = loadedState;
-      pgSchemaReady = true;
-
-      // Update hoantienshop_state snapshot (lean encrypted settings envelope)
-      const stateCheck = await client.query("SELECT version FROM hoantienshop_state WHERE id = 'main'");
-      const encryptedStateEnvelope = {
-        settings: encryptSettingsObject(loadedState.settings, getSettingsEncryptionSecret())
-      };
-      if (stateCheck.rows.length === 0) {
-        await client.query(
-          `INSERT INTO hoantienshop_state (id, payload, version, updated_at) VALUES ('main', $1, 1, NOW())`,
-          [JSON.stringify(encryptedStateEnvelope)]
-        );
-        currentDbVersion = 1;
-      } else {
-        currentDbVersion = Number(stateCheck.rows[0].version || 1);
-      }
-      pgCommittedFingerprints = capturePgFingerprints(loadedState, currentDbVersion);
-
-      await client.query('COMMIT');
-
-      // Persist authoritative state to disk cache (with encrypted settings)
+      // Fast-path read-only check (< 10ms, zero advisory/table locks on warm/migrated DBs — HIGH-06)
+      let schemaMigrated = false;
       try {
-        const dir = path.dirname(LOCAL_DB_PATH);
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        const tmpPath = `${LOCAL_DB_PATH}.tmp.${process.pid}.${Date.now()}`;
-        fs.writeFileSync(
-          tmpPath,
-          JSON.stringify({
-            ...loadedState,
-            settings: encryptedStateEnvelope.settings
-          }),
-          'utf8'
+        const migCheck = await pgPool.query(
+          'SELECT 1 FROM schema_migrations WHERE version = $1',
+          [CURRENT_SCHEMA_VERSION]
         );
-        fs.renameSync(tmpPath, LOCAL_DB_PATH);
-      } catch (_) {}
+        schemaMigrated = migCheck.rowCount === 1;
+      } catch {
+        schemaMigrated = false;
+      }
 
+      if (!schemaMigrated) {
+        await runPostgresMigrations(pgPool);
+      }
+
+      // Load state outside any DDL / advisory lock using a read-only REPEATABLE READ snapshot
+      const client = await pgPool.connect();
+      try {
+        await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const loadedState = await loadAuthoritativeStateFromPostgres(client);
+        const stateCheck = await client.query("SELECT version FROM hoantienshop_state WHERE id = 'main'");
+        const storedUsers = await client.query('SELECT id FROM users');
+        await client.query('COMMIT');
+
+        const storedUserIds = new Set(storedUsers.rows.map((row) => row.id));
+        const missingUsers = loadedState.users.filter((user) => !storedUserIds.has(user.id));
+        const needsStateRow = stateCheck.rows.length === 0;
+
+        if (missingUsers.length > 0 || needsStateRow) {
+          await client.query('BEGIN');
+          await client.query('SELECT pg_advisory_xact_lock(18471203)');
+          if (missingUsers.length > 0) {
+            await batchSyncUsers(client, missingUsers);
+          }
+          if (needsStateRow) {
+            const encryptedStateEnvelope = {
+              settings: encryptSettingsObject(loadedState.settings, getSettingsEncryptionSecret())
+            };
+            await client.query(
+              `INSERT INTO hoantienshop_state (id, payload, version, updated_at)
+               VALUES ('main', $1, 1, NOW())
+               ON CONFLICT (id) DO NOTHING`,
+              [JSON.stringify(encryptedStateEnvelope)]
+            );
+          }
+          const finalVerRes = await client.query("SELECT version FROM hoantienshop_state WHERE id = 'main'");
+          currentDbVersion = Number(finalVerRes.rows[0]?.version || 1);
+          await client.query('COMMIT');
+        } else {
+          currentDbVersion = Number(stateCheck.rows[0].version || 1);
+        }
+
+        memoryCache = loadedState;
+        pgSchemaReady = true;
+        pgCommittedFingerprints = capturePgFingerprints(loadedState, currentDbVersion);
+      } catch (innerErr) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw innerErr;
+      } finally {
+        client.release();
+      }
+
+      // Never dump PII / passwordHash snapshot to /tmp when PostgreSQL is active (HIGH-06)
       logger.logLeave('initPostgresIfConfigured', {
         status: 'ready',
+        schemaMigrated,
         usersCount: memoryCache.users.length,
         ordersCount: memoryCache.orders.length
       });
     } catch (err) {
-      await client.query('ROLLBACK').catch(() => {});
       pgSchemaReady = false;
       dbInitPromise = null; // CRITICAL: Reset promise so subsequent requests can retry
       logger.error('initPostgresIfConfigured', 'Khởi tạo Postgres thất bại', { error: err.message });
       throw err;
-    } finally {
-      client.release();
     }
   })();
 
@@ -1328,7 +1548,7 @@ async function loadAuthoritativeStateFromPostgres(client) {
   const ordersRes = await client.query('SELECT * FROM orders ORDER BY created_at DESC');
   const ledgerRes = await client.query('SELECT * FROM ledger ORDER BY created_at ASC');
   const withdrawalsRes = await client.query('SELECT * FROM withdrawals ORDER BY created_at DESC');
-  const clicksRes = await client.query("SELECT * FROM clicks WHERE created_at > NOW() - INTERVAL '30 days' ORDER BY created_at DESC");
+  const clicksRes = await client.query("SELECT * FROM clicks WHERE created_at > NOW() - INTERVAL '30 days' ORDER BY created_at DESC LIMIT 5000");
   const auditLogsRes = await client.query('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 1000');
   const stateRes = await client.query("SELECT payload, version FROM hoantienshop_state WHERE id = 'main'");
 
@@ -1429,6 +1649,7 @@ async function loadAuthoritativeStateFromPostgres(client) {
       originalUrl: row.original_url || '',
       cleanUrl: row.clean_url || '',
       productId: row.product_id || '',
+      productName: row.product_name || '',
       affiliateUrl: row.affiliate_url || '',
       createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString()
     }));
@@ -1545,7 +1766,7 @@ async function batchSyncUsers(client, users) {
     for (const u of chunk) {
       if (!u || !u.id) continue;
       valuePlaceholders.push(
-        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11}, $${pIdx + 12}, $${pIdx + 13}, $${pIdx + 14}, $${pIdx + 15}, $${pIdx + 16}, $${pIdx + 17}, $${pIdx + 18}, $${pIdx + 19}, $${pIdx + 20}, $${pIdx + 21}, $${pIdx + 22}, $${pIdx + 23}, $${pIdx + 24}, $${pIdx + 25}, $${pIdx + 26}, $${pIdx + 27}, $${pIdx + 28}, $${pIdx + 29})`
+        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11}, $${pIdx + 12}, $${pIdx + 13}, $${pIdx + 14}, $${pIdx + 15}, $${pIdx + 16}, $${pIdx + 17}, $${pIdx + 18}, $${pIdx + 19}, $${pIdx + 20}, $${pIdx + 21}, $${pIdx + 22}, $${pIdx + 23}, $${pIdx + 24}, $${pIdx + 25}, $${pIdx + 26}, $${pIdx + 27}, $${pIdx + 28}, $${pIdx + 29}::jsonb, $${pIdx + 30})`
       );
       params.push(
         u.id,
@@ -1579,9 +1800,10 @@ async function batchSyncUsers(client, users) {
         Boolean(u.leaderboardAnonymous),
         Boolean(u.leaderboardHideAmount),
         Boolean(u.lbNotifyDisabled),
+        u.activeCosmetics ? JSON.stringify(u.activeCosmetics) : null,
         u.createdAt ? new Date(u.createdAt) : new Date()
       );
-      pIdx += 30;
+      pIdx += 31;
     }
 
     if (valuePlaceholders.length === 0) continue;
@@ -1592,7 +1814,7 @@ async function batchSyncUsers(client, users) {
         referred_by, balance_available, balance_pending, total_earned,
         total_withdrawn, bank_name, bank_account, bank_owner, account_locked,
         is_deleted, deleted_at, deleted_by_admin_id, has_negative_balance, custom_cashback_percent,
-        total_approved_spend, vip_tier, avatar_url, hide_from_leaderboard, leaderboard_anonymous, leaderboard_hide_amount, lb_notify_disabled, created_at
+        total_approved_spend, vip_tier, avatar_url, hide_from_leaderboard, leaderboard_anonymous, leaderboard_hide_amount, lb_notify_disabled, active_cosmetics, created_at
       )
       VALUES ${valuePlaceholders.join(', ')}
       ON CONFLICT (id) DO UPDATE SET
@@ -1615,7 +1837,7 @@ async function batchSyncUsers(client, users) {
         is_deleted = EXCLUDED.is_deleted,
         deleted_at = EXCLUDED.deleted_at,
         deleted_by_admin_id = EXCLUDED.deleted_by_admin_id,
-        has_negative_balance = EXCLUDED.has_negative_balance,
+        has_negative_balance = ((SELECT COALESCE(SUM(l.amount), 0) FROM ledger l WHERE l.user_id = users.id) < 0),
         custom_cashback_percent = EXCLUDED.custom_cashback_percent,
         total_approved_spend = EXCLUDED.total_approved_spend,
         vip_tier = EXCLUDED.vip_tier,
@@ -1623,7 +1845,8 @@ async function batchSyncUsers(client, users) {
         hide_from_leaderboard = EXCLUDED.hide_from_leaderboard,
         leaderboard_anonymous = EXCLUDED.leaderboard_anonymous,
         leaderboard_hide_amount = EXCLUDED.leaderboard_hide_amount,
-        lb_notify_disabled = EXCLUDED.lb_notify_disabled
+        lb_notify_disabled = EXCLUDED.lb_notify_disabled,
+        active_cosmetics = EXCLUDED.active_cosmetics
     `;
     await client.query(query, params);
   }
@@ -1642,7 +1865,7 @@ async function batchSyncWithdrawals(client, withdrawals) {
     for (const w of chunk) {
       if (!w || !w.id) continue;
       valuePlaceholders.push(
-        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11}, $${pIdx + 12})`
+        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11}, $${pIdx + 12}, $${pIdx + 13}, $${pIdx + 14})`
       );
       params.push(
         w.id,
@@ -1657,9 +1880,11 @@ async function batchSyncWithdrawals(client, withdrawals) {
         w.bankOwner || '',
         w.status || 'pending',
         w.idempotencyKey || null,
-        w.createdAt ? new Date(w.createdAt) : new Date()
+        w.createdAt ? new Date(w.createdAt) : new Date(),
+        w.processedAt ? new Date(w.processedAt) : null,
+        w.archivedAt ? new Date(w.archivedAt) : null
       );
-      pIdx += 13;
+      pIdx += 15;
     }
 
     if (valuePlaceholders.length === 0) continue;
@@ -1667,7 +1892,7 @@ async function batchSyncWithdrawals(client, withdrawals) {
     const query = `
       INSERT INTO withdrawals (
         id, user_id, user_code, user_name, user_phone, amount,
-        method, bank_name, bank_account, bank_owner, status, idempotency_key, created_at
+        method, bank_name, bank_account, bank_owner, status, idempotency_key, created_at, processed_at, archived_at
       )
       VALUES ${valuePlaceholders.join(', ')}
       ON CONFLICT (id) DO UPDATE SET
@@ -1678,9 +1903,10 @@ async function batchSyncWithdrawals(client, withdrawals) {
         idempotency_key = COALESCE(withdrawals.idempotency_key, EXCLUDED.idempotency_key),
         processed_at = CASE 
           WHEN withdrawals.status IN ('paid', 'rejected') THEN withdrawals.processed_at 
-          WHEN EXCLUDED.status IN ('paid', 'rejected') THEN NOW() 
+          WHEN EXCLUDED.status IN ('paid', 'rejected') THEN COALESCE(EXCLUDED.processed_at, NOW()) 
           ELSE withdrawals.processed_at 
-        END
+        END,
+        archived_at = COALESCE(withdrawals.archived_at, EXCLUDED.archived_at)
     `;
     await client.query(query, params);
   }
@@ -1699,7 +1925,7 @@ async function batchSyncOrders(client, orders) {
     for (const o of chunk) {
       if (!o || !o.orderSn) continue;
       valuePlaceholders.push(
-        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11}, $${pIdx + 12}, $${pIdx + 13}, $${pIdx + 14}, $${pIdx + 15}, $${pIdx + 16}, $${pIdx + 17}, $${pIdx + 18}, $${pIdx + 19}, $${pIdx + 20}, $${pIdx + 21}, $${pIdx + 22}, $${pIdx + 23}, $${pIdx + 24}, $${pIdx + 25}, $${pIdx + 26}, $${pIdx + 27}, $${pIdx + 28}, $${pIdx + 29})`
+        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11}, $${pIdx + 12}, $${pIdx + 13}, $${pIdx + 14}, $${pIdx + 15}, $${pIdx + 16}, $${pIdx + 17}, $${pIdx + 18}, $${pIdx + 19}, $${pIdx + 20}, $${pIdx + 21}, $${pIdx + 22}, $${pIdx + 23}, $${pIdx + 24}, $${pIdx + 25}, $${pIdx + 26}, $${pIdx + 27},         $${pIdx + 28}, $${pIdx + 29}, $${pIdx + 30}, $${pIdx + 31}::jsonb, $${pIdx + 32}, $${pIdx + 33})`
       );
       params.push(
         o.orderSn,
@@ -1731,9 +1957,13 @@ async function batchSyncOrders(client, orders) {
         Boolean(o.claimRejected),
         o.claimRejectReason || null,
         o.merchant || null,
-        o.rejectReason || null
+        o.rejectReason || null,
+        Math.max(0, Math.round(Number(o.boostAppliedVnd || 0))),
+        o.lastAssignmentSnapshot ? JSON.stringify(o.lastAssignmentSnapshot) : null,
+        o.assignedBy || null,
+        o.assignedAt ? new Date(o.assignedAt) : null
       );
-      pIdx += 30;
+      pIdx += 34;
     }
 
     if (valuePlaceholders.length === 0) continue;
@@ -1746,7 +1976,7 @@ async function batchSyncOrders(client, orders) {
         cashback_rate, locked_cashback_rate, locked_tax_rate, has_custom_cashback,
         claim_pending, claimed_by_user_id, submitted_by_user_id, status_source,
         event_time, clawback_at, created_at, updated_at, claim_verified, claim_rejected, claim_reject_reason,
-        merchant, reject_reason
+        merchant, reject_reason, boost_applied_vnd, last_assignment_snapshot, assigned_by, assigned_at
       )
       VALUES ${valuePlaceholders.join(', ')}
       ON CONFLICT (platform, order_sn) DO UPDATE SET
@@ -1770,37 +2000,85 @@ async function batchSyncOrders(client, orders) {
           WHEN orders.user_code = 'GUEST' THEN EXCLUDED.user_code
           ELSE orders.user_code
         END,
-        gross_commission = EXCLUDED.gross_commission,
-        tax_amount = EXCLUDED.tax_amount,
-        net_commission = EXCLUDED.net_commission,
+        gross_commission = CASE
+          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.gross_commission
+          ELSE EXCLUDED.gross_commission
+        END,
+        tax_amount = CASE
+          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.tax_amount
+          ELSE EXCLUDED.tax_amount
+        END,
+        net_commission = CASE
+          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.net_commission
+          ELSE EXCLUDED.net_commission
+        END,
         user_cashback_amount = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.user_cashback_amount
+          WHEN orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.user_cashback_amount
           ELSE EXCLUDED.user_cashback_amount
         END,
-        admin_share_amount = EXCLUDED.admin_share_amount,
+        admin_share_amount = CASE
+          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.admin_share_amount
+          ELSE EXCLUDED.admin_share_amount
+        END,
         status = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.status
           WHEN orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.status
           ELSE EXCLUDED.status
         END,
-        cashback_rate = COALESCE(EXCLUDED.cashback_rate, orders.cashback_rate),
-        locked_cashback_rate = COALESCE(orders.locked_cashback_rate, EXCLUDED.locked_cashback_rate),
-        locked_tax_rate = COALESCE(orders.locked_tax_rate, EXCLUDED.locked_tax_rate),
-        has_custom_cashback = EXCLUDED.has_custom_cashback,
+        cashback_rate = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN COALESCE(EXCLUDED.cashback_rate, orders.cashback_rate)
+          WHEN orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.cashback_rate
+          ELSE COALESCE(EXCLUDED.cashback_rate, orders.cashback_rate)
+        END,
+        locked_cashback_rate = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.locked_cashback_rate
+          ELSE COALESCE(orders.locked_cashback_rate, EXCLUDED.locked_cashback_rate)
+        END,
+        locked_tax_rate = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.locked_tax_rate
+          ELSE COALESCE(orders.locked_tax_rate, EXCLUDED.locked_tax_rate)
+        END,
+        has_custom_cashback = CASE
+          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.has_custom_cashback
+          ELSE EXCLUDED.has_custom_cashback
+        END,
         claim_pending = EXCLUDED.claim_pending,
         claim_verified = EXCLUDED.claim_verified,
         claim_rejected = EXCLUDED.claim_rejected,
         claim_reject_reason = EXCLUDED.claim_reject_reason,
-        claimed_by_user_id = COALESCE(EXCLUDED.claimed_by_user_id, orders.claimed_by_user_id),
-        submitted_by_user_id = COALESCE(EXCLUDED.submitted_by_user_id, orders.submitted_by_user_id),
+        claimed_by_user_id = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.claimed_by_user_id
+          ELSE COALESCE(EXCLUDED.claimed_by_user_id, orders.claimed_by_user_id)
+        END,
+        submitted_by_user_id = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.submitted_by_user_id
+          ELSE COALESCE(orders.submitted_by_user_id, EXCLUDED.submitted_by_user_id)
+        END,
         status_source = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN 'admin'
           ELSE COALESCE(EXCLUDED.status_source, orders.status_source)
         END,
         event_time = GREATEST(COALESCE(orders.event_time, 0), COALESCE(EXCLUDED.event_time, 0)),
-        clawback_at = COALESCE(orders.clawback_at, EXCLUDED.clawback_at),
+        clawback_at = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.clawback_at
+          ELSE COALESCE(orders.clawback_at, EXCLUDED.clawback_at)
+        END,
         merchant = COALESCE(NULLIF(EXCLUDED.merchant, ''), orders.merchant),
         reject_reason = COALESCE(NULLIF(EXCLUDED.reject_reason, ''), orders.reject_reason),
+        boost_applied_vnd = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN COALESCE(EXCLUDED.boost_applied_vnd, 0)
+          ELSE GREATEST(COALESCE(orders.boost_applied_vnd, 0), COALESCE(EXCLUDED.boost_applied_vnd, 0))
+        END,
+        last_assignment_snapshot = EXCLUDED.last_assignment_snapshot,
+        assigned_by = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.assigned_by
+          ELSE COALESCE(EXCLUDED.assigned_by, orders.assigned_by)
+        END,
+        assigned_at = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.assigned_at
+          ELSE COALESCE(EXCLUDED.assigned_at, orders.assigned_at)
+        END,
         updated_at = NOW()
     `;
     await client.query(query, params);
@@ -1824,13 +2102,14 @@ async function appendClickRecords(records) {
       user_code: c.userCode || 'GUEST', platform: c.platform || 'shopee',
       source: c.source || null, deal_group: c.dealGroup || null,
       original_url: c.originalUrl || '', clean_url: c.cleanUrl || '',
-      product_id: c.productId || '', affiliate_url: c.affiliateUrl, created_at: c.createdAt }));
+      product_id: c.productId || '', product_name: String(c.productName || '').trim().slice(0, 180),
+      affiliate_url: c.affiliateUrl, created_at: c.createdAt }));
     const result = await pgPool.query(`
-      INSERT INTO clicks (click_id, user_id, user_code, platform, source, deal_group, original_url, clean_url, product_id, affiliate_url, created_at)
-      SELECT click_id, user_id, user_code, platform, source, deal_group, original_url, clean_url, product_id, affiliate_url, created_at
+      INSERT INTO clicks (click_id, user_id, user_code, platform, source, deal_group, original_url, clean_url, product_id, product_name, affiliate_url, created_at)
+      SELECT click_id, user_id, user_code, platform, source, deal_group, original_url, clean_url, product_id, product_name, affiliate_url, created_at
       FROM jsonb_to_recordset($1::jsonb) AS c(click_id text, user_id text, user_code text, platform text,
         source text, deal_group text,
-        original_url text, clean_url text, product_id text, affiliate_url text, created_at timestamptz)
+        original_url text, clean_url text, product_id text, product_name text, affiliate_url text, created_at timestamptz)
       ON CONFLICT (click_id) DO NOTHING RETURNING click_id
     `, [JSON.stringify(rows)]);
     const ids = new Set(result.rows.map(c => c.click_id));
@@ -1875,7 +2154,7 @@ async function findClickById(clickId, { forAttribution = false } = {}) {
   const click = { clickId: row.click_id, userId: row.user_id, userCode: row.user_code,
     platform: row.platform, source: row.source || null, dealGroup: row.deal_group || null,
     originalUrl: row.original_url, cleanUrl: row.clean_url,
-    productId: row.product_id, affiliateUrl: row.affiliate_url, createdAt: row.created_at };
+    productId: row.product_id, productName: row.product_name || '', affiliateUrl: row.affiliate_url, createdAt: row.created_at };
   const db = ensureDbLoaded();
   if (!db.clicks.some(c => c.clickId === clickId)) db.clicks.unshift(click);
   return click;
@@ -1894,28 +2173,31 @@ async function batchSyncClicks(client, clicks) {
     for (const c of chunk) {
       if (!c || !c.clickId) continue;
       valuePlaceholders.push(
-        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8})`
+        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11})`
       );
       params.push(
         c.clickId,
         c.userId || null,
         c.userCode || 'GUEST',
         c.platform || 'shopee',
+        c.source || null,
+        c.dealGroup || null,
         c.originalUrl || '',
         c.cleanUrl || '',
         c.productId || '',
+        String(c.productName || '').trim().slice(0, 180),
         c.affiliateUrl || '',
         c.createdAt ? new Date(c.createdAt) : new Date()
       );
-      pIdx += 9;
+      pIdx += 12;
     }
 
     if (valuePlaceholders.length === 0) continue;
 
     const query = `
       INSERT INTO clicks (
-        click_id, user_id, user_code, platform, original_url,
-        clean_url, product_id, affiliate_url, created_at
+        click_id, user_id, user_code, platform, source, deal_group, original_url,
+        clean_url, product_id, product_name, affiliate_url, created_at
       )
       VALUES ${valuePlaceholders.join(', ')}
       ON CONFLICT (click_id) DO NOTHING
@@ -1975,9 +2257,9 @@ async function persistOrderToPostgres(order, customClient = null) {
         cashback_rate, locked_cashback_rate, locked_tax_rate, has_custom_cashback,
         claim_pending, claimed_by_user_id, submitted_by_user_id, status_source,
         event_time, clawback_at, created_at, updated_at, claim_verified, claim_rejected, claim_reject_reason,
-        merchant, reject_reason
+        merchant, reject_reason, boost_applied_vnd, last_assignment_snapshot, assigned_by, assigned_at
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32::jsonb, $33, $34)
       ON CONFLICT (platform, order_sn) DO UPDATE SET
         platform = COALESCE(NULLIF(EXCLUDED.platform, ''), orders.platform),
         product_name = CASE
@@ -1999,37 +2281,85 @@ async function persistOrderToPostgres(order, customClient = null) {
           WHEN orders.user_code = 'GUEST' THEN EXCLUDED.user_code
           ELSE orders.user_code
         END,
-        gross_commission = EXCLUDED.gross_commission,
-        tax_amount = EXCLUDED.tax_amount,
-        net_commission = EXCLUDED.net_commission,
-        user_cashback_amount = CASE 
-          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.user_cashback_amount
-          ELSE EXCLUDED.user_cashback_amount 
+        gross_commission = CASE
+          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.gross_commission
+          ELSE EXCLUDED.gross_commission
         END,
-        admin_share_amount = EXCLUDED.admin_share_amount,
+        tax_amount = CASE
+          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.tax_amount
+          ELSE EXCLUDED.tax_amount
+        END,
+        net_commission = CASE
+          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.net_commission
+          ELSE EXCLUDED.net_commission
+        END,
+        user_cashback_amount = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.user_cashback_amount
+          WHEN orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.user_cashback_amount
+          ELSE EXCLUDED.user_cashback_amount
+        END,
+        admin_share_amount = CASE
+          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.admin_share_amount
+          ELSE EXCLUDED.admin_share_amount
+        END,
         status = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.status
           WHEN orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.status
           ELSE EXCLUDED.status
         END,
-        cashback_rate = COALESCE(EXCLUDED.cashback_rate, orders.cashback_rate),
-        locked_cashback_rate = COALESCE(orders.locked_cashback_rate, EXCLUDED.locked_cashback_rate),
-        locked_tax_rate = COALESCE(orders.locked_tax_rate, EXCLUDED.locked_tax_rate),
-        has_custom_cashback = EXCLUDED.has_custom_cashback,
+        cashback_rate = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN COALESCE(EXCLUDED.cashback_rate, orders.cashback_rate)
+          WHEN orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.cashback_rate
+          ELSE COALESCE(EXCLUDED.cashback_rate, orders.cashback_rate)
+        END,
+        locked_cashback_rate = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.locked_cashback_rate
+          ELSE COALESCE(orders.locked_cashback_rate, EXCLUDED.locked_cashback_rate)
+        END,
+        locked_tax_rate = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.locked_tax_rate
+          ELSE COALESCE(orders.locked_tax_rate, EXCLUDED.locked_tax_rate)
+        END,
+        has_custom_cashback = CASE
+          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.has_custom_cashback
+          ELSE EXCLUDED.has_custom_cashback
+        END,
         claim_pending = EXCLUDED.claim_pending,
         claim_verified = EXCLUDED.claim_verified,
         claim_rejected = EXCLUDED.claim_rejected,
         claim_reject_reason = EXCLUDED.claim_reject_reason,
-        claimed_by_user_id = COALESCE(EXCLUDED.claimed_by_user_id, orders.claimed_by_user_id),
-        submitted_by_user_id = COALESCE(orders.submitted_by_user_id, EXCLUDED.submitted_by_user_id),
+        claimed_by_user_id = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.claimed_by_user_id
+          ELSE COALESCE(EXCLUDED.claimed_by_user_id, orders.claimed_by_user_id)
+        END,
+        submitted_by_user_id = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.submitted_by_user_id
+          ELSE COALESCE(orders.submitted_by_user_id, EXCLUDED.submitted_by_user_id)
+        END,
         status_source = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN 'admin'
           ELSE COALESCE(EXCLUDED.status_source, orders.status_source)
         END,
         event_time = GREATEST(COALESCE(orders.event_time, 0), COALESCE(EXCLUDED.event_time, 0)),
-        clawback_at = COALESCE(orders.clawback_at, EXCLUDED.clawback_at),
+        clawback_at = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.clawback_at
+          ELSE COALESCE(orders.clawback_at, EXCLUDED.clawback_at)
+        END,
         merchant = COALESCE(NULLIF(EXCLUDED.merchant, ''), orders.merchant),
         reject_reason = COALESCE(NULLIF(EXCLUDED.reject_reason, ''), orders.reject_reason),
+        boost_applied_vnd = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN COALESCE(EXCLUDED.boost_applied_vnd, 0)
+          ELSE GREATEST(COALESCE(orders.boost_applied_vnd, 0), COALESCE(EXCLUDED.boost_applied_vnd, 0))
+        END,
+        last_assignment_snapshot = EXCLUDED.last_assignment_snapshot,
+        assigned_by = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.assigned_by
+          ELSE COALESCE(EXCLUDED.assigned_by, orders.assigned_by)
+        END,
+        assigned_at = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.assigned_at
+          ELSE COALESCE(EXCLUDED.assigned_at, orders.assigned_at)
+        END,
         updated_at = NOW()
       RETURNING *;
     `;
@@ -2063,7 +2393,11 @@ async function persistOrderToPostgres(order, customClient = null) {
       Boolean(order.claimRejected),
       order.claimRejectReason || null,
       order.merchant || null,
-      order.rejectReason || null
+      order.rejectReason || null,
+      Math.max(0, Math.round(Number(order.boostAppliedVnd || 0))),
+      order.lastAssignmentSnapshot ? JSON.stringify(order.lastAssignmentSnapshot) : null,
+      order.assignedBy || null,
+      order.assignedAt ? new Date(order.assignedAt) : null
     ];
     const res = await client.query(query, params);
     return res.rows[0];
@@ -2082,9 +2416,9 @@ async function persistUserToPostgres(user, customClient = null) {
         referred_by, balance_available, balance_pending, total_earned,
         total_withdrawn, bank_name, bank_account, bank_owner, account_locked,
         is_deleted, deleted_at, deleted_by_admin_id, has_negative_balance, custom_cashback_percent,
-        total_approved_spend, vip_tier, avatar_url, hide_from_leaderboard, leaderboard_anonymous, leaderboard_hide_amount, lb_notify_disabled, created_at
+        total_approved_spend, vip_tier, avatar_url, hide_from_leaderboard, leaderboard_anonymous, leaderboard_hide_amount, lb_notify_disabled, active_cosmetics, created_at
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30::jsonb, $31)
       ON CONFLICT (id) DO UPDATE SET
         code = EXCLUDED.code,
         name = EXCLUDED.name,
@@ -2105,7 +2439,7 @@ async function persistUserToPostgres(user, customClient = null) {
         is_deleted = EXCLUDED.is_deleted,
         deleted_at = EXCLUDED.deleted_at,
         deleted_by_admin_id = EXCLUDED.deleted_by_admin_id,
-        has_negative_balance = EXCLUDED.has_negative_balance,
+        has_negative_balance = ((SELECT COALESCE(SUM(l.amount), 0) FROM ledger l WHERE l.user_id = users.id) < 0),
         custom_cashback_percent = EXCLUDED.custom_cashback_percent,
         total_approved_spend = EXCLUDED.total_approved_spend,
         vip_tier = EXCLUDED.vip_tier,
@@ -2113,7 +2447,8 @@ async function persistUserToPostgres(user, customClient = null) {
         hide_from_leaderboard = EXCLUDED.hide_from_leaderboard,
         leaderboard_anonymous = EXCLUDED.leaderboard_anonymous,
         leaderboard_hide_amount = EXCLUDED.leaderboard_hide_amount,
-        lb_notify_disabled = EXCLUDED.lb_notify_disabled
+        lb_notify_disabled = EXCLUDED.lb_notify_disabled,
+        active_cosmetics = EXCLUDED.active_cosmetics
       RETURNING *;
     `;
     const params = [
@@ -2148,6 +2483,7 @@ async function persistUserToPostgres(user, customClient = null) {
       Boolean(user.leaderboardAnonymous),
       Boolean(user.leaderboardHideAmount),
       Boolean(user.lbNotifyDisabled),
+      user.activeCosmetics ? JSON.stringify(user.activeCosmetics) : null,
       user.createdAt ? new Date(user.createdAt) : new Date()
     ];
     const res = await client.query(query, params);
@@ -2190,9 +2526,9 @@ async function persistWithdrawalToPostgres(withdrawal, customClient = null) {
     const query = `
       INSERT INTO withdrawals (
         id, user_id, user_code, user_name, user_phone, amount,
-        method, bank_name, bank_account, bank_owner, status, idempotency_key, created_at, processed_at
+        method, bank_name, bank_account, bank_owner, status, idempotency_key, created_at, processed_at, archived_at
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
       ON CONFLICT (id) DO UPDATE SET
         status = CASE 
           WHEN withdrawals.status IN ('paid', 'rejected') THEN withdrawals.status 
@@ -2201,9 +2537,10 @@ async function persistWithdrawalToPostgres(withdrawal, customClient = null) {
         idempotency_key = COALESCE(withdrawals.idempotency_key, EXCLUDED.idempotency_key),
         processed_at = CASE 
           WHEN withdrawals.status IN ('paid', 'rejected') THEN withdrawals.processed_at 
-          WHEN EXCLUDED.status IN ('paid', 'rejected') THEN NOW() 
+          WHEN EXCLUDED.status IN ('paid', 'rejected') THEN COALESCE(EXCLUDED.processed_at, NOW()) 
           ELSE withdrawals.processed_at 
-        END
+        END,
+        archived_at = COALESCE(withdrawals.archived_at, EXCLUDED.archived_at)
       RETURNING *;
     `;
     const params = [
@@ -2220,7 +2557,8 @@ async function persistWithdrawalToPostgres(withdrawal, customClient = null) {
       withdrawal.status || 'pending',
       withdrawal.idempotencyKey || null,
       withdrawal.createdAt ? new Date(withdrawal.createdAt) : new Date(),
-      withdrawal.processedAt ? new Date(withdrawal.processedAt) : null
+      withdrawal.processedAt ? new Date(withdrawal.processedAt) : null,
+      withdrawal.archivedAt ? new Date(withdrawal.archivedAt) : null
     ];
     const res = await client.query(query, params);
     return res.rows[0];
@@ -2234,7 +2572,7 @@ async function persistWithdrawalToPostgres(withdrawal, customClient = null) {
  * Serializes batches and rejects stale versions. The caller must reload and retry
  * the complete business operation; replaying a fresh snapshot would lose its intent.
  */
-async function syncSnapshotToPostgres(data, expectedVersion = currentDbVersion, deletedOrders = []) {
+async function syncSnapshotToPostgres(data, expectedVersion = currentDbVersion, deletedOrders = [], onBeforeCommit = null) {
   if (!pgPool || !pgSchemaReady) return;
   const client = await pgPool.connect();
   try {
@@ -2249,17 +2587,37 @@ async function syncSnapshotToPostgres(data, expectedVersion = currentDbVersion, 
       throw err;
     }
 
+    const activeCtx = stateContext.getStore();
+    const ctxFp = activeCtx?.baseFingerprints;
     const baseFp =
-      pgCommittedFingerprints && pgCommittedFingerprints.version === expectedVersion
-        ? pgCommittedFingerprints
-        : null;
+      ctxFp && ctxFp.version === expectedVersion
+        ? ctxFp
+        : pgCommittedFingerprints && pgCommittedFingerprints.version === expectedVersion
+          ? pgCommittedFingerprints
+          : null;
 
-    // 1. Sync webhook receipts & delta ledger first so users balance recalculation subquery sees latest entries
+    // 1. Atomically claim & commit webhook receipts inside the same PG transaction as orders/ledger
     for (const receipt of data.webhookReceipts || []) {
-      const inserted = await client.query(`INSERT INTO webhook_receipts (receipt_key, payload_hash) VALUES ($1,$2)
-        ON CONFLICT (receipt_key) DO UPDATE SET payload_hash=webhook_receipts.payload_hash
-        RETURNING payload_hash`, [receipt.key, receipt.hash]);
-      if (inserted.rows[0].payload_hash !== receipt.hash) throw new Error('Webhook receipt payload conflict');
+      const inserted = await client.query(
+        `INSERT INTO webhook_receipts (receipt_key, payload_hash) VALUES ($1,$2)
+         ON CONFLICT (receipt_key) DO NOTHING
+         RETURNING payload_hash`,
+        [receipt.key, receipt.hash]
+      );
+      if (inserted.rowCount === 0) {
+        const existingReceipt = (
+          await client.query('SELECT payload_hash FROM webhook_receipts WHERE receipt_key=$1', [receipt.key])
+        ).rows[0];
+        if (existingReceipt && existingReceipt.payload_hash !== receipt.hash) {
+          const conflictErr = new Error('Webhook receipt payload conflict');
+          conflictErr.status = 409;
+          throw conflictErr;
+        }
+        const dupErr = new Error('Webhook event already processed concurrently');
+        dupErr.status = 409;
+        dupErr.code = 'WEBHOOK_ALREADY_PROCESSED';
+        throw dupErr;
+      }
     }
     const ledgerToSync = baseFp
       ? (data.ledger || []).filter((l) => l?.refId && !baseFp.ledgerRefs.has(l.refId))
@@ -2319,9 +2677,15 @@ async function syncSnapshotToPostgres(data, expectedVersion = currentDbVersion, 
            RETURNING version`,
           [statePayloadJson]
         );
+        if (typeof onBeforeCommit === 'function') {
+          await onBeforeCommit(client);
+        }
         currentDbVersion = Number(insertRes.rows[0]?.version || 1);
         await client.query('COMMIT');
-        pgCommittedFingerprints = capturePgFingerprints(data, currentDbVersion);
+        data.webhookReceipts = [];
+        const nextFp = capturePgFingerprints(data, currentDbVersion);
+        pgCommittedFingerprints = nextFp;
+        if (activeCtx) activeCtx.baseFingerprints = nextFp;
         return;
       }
 
@@ -2340,9 +2704,16 @@ async function syncSnapshotToPostgres(data, expectedVersion = currentDbVersion, 
       throw conflict;
     }
 
+    if (typeof onBeforeCommit === 'function') {
+      await onBeforeCommit(client);
+    }
+
     await client.query('COMMIT');
+    data.webhookReceipts = [];
     currentDbVersion = Number(updateRes.rows[0].version);
-    pgCommittedFingerprints = capturePgFingerprints(data, currentDbVersion);
+    const committedFp = capturePgFingerprints(data, currentDbVersion);
+    pgCommittedFingerprints = committedFp;
+    if (activeCtx) activeCtx.baseFingerprints = committedFp;
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
@@ -2354,7 +2725,11 @@ async function syncSnapshotToPostgres(data, expectedVersion = currentDbVersion, 
 async function reloadStateFromPostgres({ strict = false } = {}) {
   if (!pgPool) {
     const context = stateContext.getStore();
-    if (context) { Object.assign(context.data, structuredClone(memoryCache)); context.version = currentDbVersion; context.invalid = false; }
+    if (context) {
+      Object.assign(context.data, structuredClone(memoryCache));
+      context.version = currentDbVersion;
+      context.invalid = false;
+    }
     return ensureDbLoaded();
   }
   try {
@@ -2365,27 +2740,38 @@ async function reloadStateFromPostgres({ strict = false } = {}) {
       const version = await client.query("SELECT version FROM hoantienshop_state WHERE id = 'main'");
       await client.query('COMMIT');
       const loadedVer = Number(version.rows[0]?.version || 1);
-      pgCommittedFingerprints = capturePgFingerprints(fresh, loadedVer);
+      const freshFp = capturePgFingerprints(fresh, loadedVer);
+
+      // Always monotonically advance shared cache & version so subsequent requests don't full-reload endlessly (HIGH-04)
+      if (loadedVer >= currentDbVersion || !memoryCache) {
+        currentDbVersion = loadedVer;
+        pgCommittedFingerprints = freshFp;
+        const sharedCopy = {
+          ...structuredClone({ ...fresh, clicks: [] }),
+          clicks: Array.isArray(fresh.clicks) ? fresh.clicks.slice() : []
+        };
+        if (memoryCache) {
+          memoryCache.settings = sharedCopy.settings;
+          memoryCache.users = sharedCopy.users;
+          memoryCache.clicks = sharedCopy.clicks;
+          memoryCache.orders = sharedCopy.orders;
+          memoryCache.ledger = sharedCopy.ledger;
+          memoryCache.withdrawals = sharedCopy.withdrawals;
+          memoryCache.auditLogs = sharedCopy.auditLogs || [];
+        } else {
+          memoryCache = sharedCopy;
+        }
+        cacheInvalid = false;
+      }
+
       const context = stateContext.getStore();
       if (context) {
         Object.assign(context.data, fresh);
         context.version = loadedVer;
+        context.baseFingerprints = freshFp;
         context.invalid = false;
         return context.data;
       }
-      currentDbVersion = loadedVer;
-      if (memoryCache) {
-        memoryCache.settings = fresh.settings;
-        memoryCache.users = fresh.users;
-        memoryCache.clicks = fresh.clicks;
-        memoryCache.orders = fresh.orders;
-        memoryCache.ledger = fresh.ledger;
-        memoryCache.withdrawals = fresh.withdrawals;
-        memoryCache.auditLogs = fresh.auditLogs || [];
-      } else {
-        memoryCache = fresh;
-      }
-      cacheInvalid = false;
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       throw err;
@@ -2478,6 +2864,8 @@ async function revokeSessionFamily(familyId, nowMs = Date.now()) {
   ]);
 }
 
+const memorySessionTokenHistory = new Map(); // tokenHash -> { familyId, userId, expiresAt }
+
 async function rotateRefreshSession(rawToken, { nowMs = Date.now(), userAgent = '' } = {}) {
   if (!rawToken || typeof rawToken !== 'string') return { ok: false, reason: 'MISSING' };
   const presentedHash = hashRefreshToken(rawToken);
@@ -2493,7 +2881,15 @@ async function rotateRefreshSession(rawToken, { nowMs = Date.now(), userAgent = 
         break;
       }
     }
-    if (!session) return { ok: false, reason: 'NOT_FOUND' };
+    if (!session) {
+      // Detect N-2+ ancestor refresh token reuse and revoke entire session family (HIGH-14)
+      const hist = memorySessionTokenHistory.get(presentedHash);
+      if (hist && hist.expiresAt > nowMs) {
+        await revokeSessionFamily(hist.familyId, nowMs);
+        return { ok: false, reason: 'REUSE_DETECTED' };
+      }
+      return { ok: false, reason: 'NOT_FOUND' };
+    }
     if (session.revokedAt) return { ok: false, reason: 'REVOKED' };
     if (nowMs >= session.absoluteExpiresAt || nowMs >= session.expiresAt) {
       session.revokedAt = nowMs;
@@ -2523,6 +2919,13 @@ async function rotateRefreshSession(rawToken, { nowMs = Date.now(), userAgent = 
     const nextRawToken = crypto.randomBytes(48).toString('base64url');
     const nextHash = hashRefreshToken(nextRawToken);
     const nextExpiresAt = Math.min(session.absoluteExpiresAt, nowMs + policy.idleTtlSec * 1000);
+    if (session.prevTokenHash) {
+      memorySessionTokenHistory.set(session.prevTokenHash, {
+        familyId: session.familyId,
+        userId: session.userId,
+        expiresAt: session.absoluteExpiresAt
+      });
+    }
     session.prevTokenHash = session.tokenHash;
     session.prevGraceUntil = nowMs + REFRESH_MULTI_TAB_GRACE_MS;
     session.tokenHash = nextHash;
@@ -2543,12 +2946,31 @@ async function rotateRefreshSession(rawToken, { nowMs = Date.now(), userAgent = 
   const client = await pgPool.connect();
   try {
     await client.query('BEGIN');
-    const foundRes = await client.query(
-      'SELECT * FROM user_sessions WHERE token_hash = $1 OR prev_token_hash = $1 LIMIT 1 FOR UPDATE',
+    // Two separate index-backed lookups avoid OR sequential scan + full-table FOR UPDATE lock (HIGH-14)
+    let foundRes = await client.query(
+      'SELECT * FROM user_sessions WHERE token_hash = $1 LIMIT 1 FOR UPDATE',
       [presentedHash]
     );
+    if (foundRes.rows.length === 0) {
+      foundRes = await client.query(
+        'SELECT * FROM user_sessions WHERE prev_token_hash = $1 LIMIT 1 FOR UPDATE',
+        [presentedHash]
+      );
+    }
     session = mapPgSessionRow(foundRes.rows[0]);
     if (!session) {
+      const histRes = await client.query(
+        'SELECT family_id, expires_at FROM user_session_token_history WHERE token_hash = $1 LIMIT 1',
+        [presentedHash]
+      );
+      if (histRes.rows.length > 0 && new Date(histRes.rows[0].expires_at).getTime() > nowMs) {
+        await client.query(
+          'UPDATE user_sessions SET revoked_at = COALESCE(revoked_at, $2) WHERE family_id = $1',
+          [histRes.rows[0].family_id, new Date(nowMs)]
+        );
+        await client.query('COMMIT');
+        return { ok: false, reason: 'REUSE_DETECTED' };
+      }
       await client.query('ROLLBACK');
       return { ok: false, reason: 'NOT_FOUND' };
     }
@@ -2604,6 +3026,15 @@ async function rotateRefreshSession(rawToken, { nowMs = Date.now(), userAgent = 
     const nextExpiresAt = Math.min(session.absoluteExpiresAt, nowMs + policy.idleTtlSec * 1000);
     const graceUntil = nowMs + REFRESH_MULTI_TAB_GRACE_MS;
 
+    if (session.prevTokenHash) {
+      await client.query(
+        `INSERT INTO user_session_token_history (token_hash, family_id, user_id, expires_at)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (token_hash) DO NOTHING`,
+        [session.prevTokenHash, session.familyId, session.userId, new Date(session.absoluteExpiresAt)]
+      );
+    }
+
     await client.query(
       `UPDATE user_sessions
        SET prev_token_hash = token_hash,
@@ -2646,10 +3077,17 @@ async function revokeSessionByRefreshToken(rawToken, nowMs = Date.now()) {
     }
     return found;
   }
-  const res = await pgPool.query(
-    'UPDATE user_sessions SET revoked_at = COALESCE(revoked_at, $2) WHERE token_hash = $1 OR prev_token_hash = $1',
+  // Index-backed two-step revocation avoids OR sequential scan on user_sessions (HIGH-14)
+  let res = await pgPool.query(
+    'UPDATE user_sessions SET revoked_at = COALESCE(revoked_at, $2) WHERE token_hash = $1',
     [presentedHash, new Date(nowMs)]
   );
+  if (res.rowCount === 0) {
+    res = await pgPool.query(
+      'UPDATE user_sessions SET revoked_at = COALESCE(revoked_at, $2) WHERE prev_token_hash = $1',
+      [presentedHash, new Date(nowMs)]
+    );
+  }
   return res.rowCount > 0;
 }
 
@@ -2837,6 +3275,11 @@ async function pruneExpiredAuthRecords({
         prunedOtps++;
       }
     }
+    for (const [tokHash, rec] of memorySessionTokenHistory.entries()) {
+      if (rec.expiresAt < nowMs) {
+        memorySessionTokenHistory.delete(tokHash);
+      }
+    }
     logger.logLeave('pruneExpiredAuthRecords', { mode: 'memory', prunedSessions, prunedOtps });
     return { prunedSessions, prunedOtps };
   }
@@ -2848,6 +3291,7 @@ async function pruneExpiredAuthRecords({
         OR (revoked_at IS NOT NULL AND revoked_at < $1)`,
     [new Date(sessionCutoffMs)]
   );
+  await pgPool.query('DELETE FROM user_session_token_history WHERE expires_at < $1', [new Date(nowMs)]).catch(() => {});
   const otpRes = await pgPool.query(
     `DELETE FROM password_reset_tokens
      WHERE created_at < $1
@@ -2964,7 +3408,7 @@ function recalculateUserWallet(userId, { persist = false } = {}) {
     const expectedApprovedAmt = (ord.status === 'approved' && cashbackAmt > 0) ? cashbackAmt : 0;
 
     if (ord.status === 'pending') {
-      pending += cashbackAmt;
+      pending += Math.max(0, cashbackAmt);
     }
 
     const existingEntries = ledgerByOrderSn.get(key) || [];
@@ -2997,13 +3441,18 @@ function recalculateUserWallet(userId, { persist = false } = {}) {
       entries.reduce((sum, e) => sum + (Number.isFinite(Number(e.amount)) ? Number(e.amount) : 0), 0)
     );
     if (netCredited > 0) {
+      let displayOrphanSn = orphanSn;
+      try {
+        const parsedKey = JSON.parse(orphanSn);
+        if (Array.isArray(parsedKey) && parsedKey[1]) displayOrphanSn = String(parsedKey[1]);
+      } catch (_) {}
       const revokeRefId = orderLedgerRef(orphanSn, user.id, entries.length + 1);
       const revEntry = appendLedgerEntry(
         user.id,
         'order_revocation',
         -netCredited,
         revokeRefId,
-        `Thu hồi hoàn tiền từ đơn hàng đã xóa #${orphanSn} (-${netCredited.toLocaleString('vi-VN')} đ)`
+        `Thu hồi hoàn tiền từ đơn hàng đã xóa #${displayOrphanSn} (-${netCredited.toLocaleString('vi-VN')} đ)`
       );
       if (revEntry) {
         entries.push(revEntry);
@@ -3068,19 +3517,50 @@ function recalculateUserWallet(userId, { persist = false } = {}) {
 
   // 3.5. Reconcile referral bounties (10.000đ when an invited friend completes their 1st approved order)
   const bountyAmount = Math.max(0, Math.round(Number(db.settings.referralBountyAmount ?? 10000)));
-  if (bountyAmount > 0 && user.code) {
+  if (user.code) {
     const refereeUsers = db.users.filter(
       (u) => u.referredBy && String(u.referredBy).toUpperCase() === userCodeUpper && u.id !== user.id
     );
+    const activeRefereeIds = new Set(refereeUsers.map((r) => r.id));
 
-    for (const referee of refereeUsers) {
-      const refereeOrders = db.orders.filter(
-        (o) =>
-          (o.userId === referee.id ||
-            (!o.userId && o.userCode && String(o.userCode).toUpperCase() === String(referee.code).toUpperCase())) &&
-          o.status === 'approved'
-      );
-      const hasApprovedOrder = refereeOrders.length > 0;
+    // Also inspect any orphaned ref_bounty_* ledger entries for referees no longer linked to this referrer
+    const orphanRefereeIds = new Set();
+    for (const e of userLedger) {
+      const refId = String(e.refId || '');
+      let extractedId = null;
+      if (refId.startsWith('ref_bounty_revoke_')) {
+        extractedId = refId.slice('ref_bounty_revoke_'.length);
+      } else if (refId.startsWith('ref_bounty_adj_')) {
+        const rest = refId.slice('ref_bounty_adj_'.length);
+        const lastSep = rest.lastIndexOf('_');
+        extractedId = lastSep > 0 ? rest.slice(0, lastSep) : null;
+      } else if (refId.startsWith('ref_bounty_')) {
+        extractedId = refId.slice('ref_bounty_'.length);
+      }
+      if (extractedId && !activeRefereeIds.has(extractedId)) {
+        orphanRefereeIds.add(extractedId);
+      }
+    }
+
+    const reconcileTargets = [
+      ...refereeUsers.map((referee) => ({ referee, isLinked: true })),
+      ...[...orphanRefereeIds].map((orphanId) => ({
+        referee: db.users.find((u) => u.id === orphanId) || { id: orphanId, code: orphanId, phone: '' },
+        isLinked: false
+      }))
+    ];
+
+    for (const { referee, isLinked } of reconcileTargets) {
+      const refereeOrders = isLinked
+        ? db.orders.filter(
+            (o) =>
+              (o.userId === referee.id ||
+                (!o.userId && o.userCode && String(o.userCode).toUpperCase() === String(referee.code).toUpperCase())) &&
+              o.status === 'approved' &&
+              !o.clawbackAt
+          )
+        : [];
+      const hasApprovedOrder = isLinked && refereeOrders.length > 0;
       const bountyRefId = `ref_bounty_${referee.id}`;
       const revokeRefId = `ref_bounty_revoke_${referee.id}`;
 
@@ -3093,7 +3573,11 @@ function recalculateUserWallet(userId, { persist = false } = {}) {
       const currentBountySum = Math.round(
         bountyEntries.reduce((sum, e) => sum + (Number.isFinite(Number(e.amount)) ? Number(e.amount) : 0), 0)
       );
-      const expectedBountyAmt = hasApprovedOrder ? bountyAmount : 0;
+      // An already-paid bounty is frozen at the amount that was granted; a later change of
+      // `referralBountyAmount` only applies to friends who have not been rewarded yet.
+      const expectedBountyAmt = hasApprovedOrder
+        ? (currentBountySum > 0 ? currentBountySum : bountyAmount)
+        : 0;
       const bountyDelta = expectedBountyAmt - currentBountySum;
 
       if (bountyDelta !== 0) {
@@ -3181,10 +3665,18 @@ function recalculateUserWallet(userId, { persist = false } = {}) {
     nextTierIdx > prevTierIdx &&
     tierUpgradeListener
   ) {
-    try {
-      tierUpgradeListener(user, nextTier);
-    } catch (err) {
-      logger.warning('recalculateUserWallet', 'Tier upgrade listener error', { error: err.message });
+    const activeCtx = stateContext.getStore();
+    if (activeCtx && Array.isArray(activeCtx.pendingTierUpgrades)) {
+      const dedupeKey = `${user.id}:${nextTier.code}`;
+      if (!activeCtx.pendingTierUpgrades.some((it) => `${it.user.id}:${it.nextTier.code}` === dedupeKey)) {
+        activeCtx.pendingTierUpgrades.push({ user: { ...user }, nextTier });
+      }
+    } else {
+      try {
+        tierUpgradeListener(user, nextTier);
+      } catch (err) {
+        logger.warning('recalculateUserWallet', 'Tier upgrade listener error', { error: err.message });
+      }
     }
   }
 
@@ -3224,7 +3716,7 @@ async function executeAtomicWithdrawal({
     if (!user) {
       throw new Error('Không tìm thấy tài khoản người dùng.');
     }
-    if (user.accountLocked) {
+    if (user.accountLocked || user.isDeleted) {
       throw new Error('Tài khoản đang bị tạm khóa đối soát. Vui lòng liên hệ hỗ trợ.');
     }
 
@@ -3304,8 +3796,6 @@ async function executeAtomicWithdrawal({
       const client = await pgPool.connect();
       try {
         await client.query('BEGIN');
-        // All direct financial writes participate in snapshot concurrency control.
-        await client.query("UPDATE hoantienshop_state SET version = version + 1 WHERE id = 'main'");
 
         // Upsert user to ensure row exists for locking
         await client.query(
@@ -3316,13 +3806,14 @@ async function executeAtomicWithdrawal({
         );
 
         const uRes = await client.query(
-          'SELECT id, account_locked FROM users WHERE id = $1 FOR UPDATE',
+          'SELECT id, account_locked, is_deleted FROM users WHERE id = $1 FOR UPDATE',
           [user.id]
         );
-        if (uRes.rows.length > 0 && uRes.rows[0].account_locked) {
+        if (uRes.rows.length > 0 && (uRes.rows[0].account_locked || uRes.rows[0].is_deleted)) {
           throw new Error('Tài khoản đang bị tạm khóa đối soát.');
         }
 
+        // Check idempotency BEFORE locking hoantienshop_state so replays don't contend on global version (MED-04)
         if (cleanIdempotencyKey) {
           const replay = await client.query('SELECT * FROM withdrawals WHERE user_id = $1 AND idempotency_key = $2 LIMIT 1', [user.id, cleanIdempotencyKey]);
           if (replay.rows.length) {
@@ -3330,10 +3821,15 @@ async function executeAtomicWithdrawal({
             if (Number(row.amount) !== numAmount || row.bank_account !== cleanBankAccount || row.bank_name !== cleanBankName || row.bank_owner !== cleanBankOwner) {
               throw new Error('Idempotency key đã được sử dụng cho yêu cầu khác.');
             }
+            const { withdrawalFromRow } = require('../repositories/withdrawalRepository');
             await client.query('ROLLBACK');
-            return { withdrawal: { id: row.id, userId: row.user_id, amount: Number(row.amount), status: row.status, bankName: row.bank_name, bankAccount: row.bank_account, bankOwner: row.bank_owner, idempotencyKey: row.idempotency_key, createdAt: row.created_at }, user: sanitizeUser(user), idempotent: true };
+            const latestReplayUser = ensureDbLoaded().users.find((u) => u.id === user.id) || user;
+            return { withdrawal: withdrawalFromRow(row), user: sanitizeUser(latestReplayUser), idempotent: true };
           }
         }
+
+        // All direct financial writes participate in snapshot concurrency control.
+        await client.query("UPDATE hoantienshop_state SET version = version + 1 WHERE id = 'main'");
         const sumRes = await client.query(
           'SELECT COALESCE(SUM(amount), 0) AS ledger_sum FROM ledger WHERE user_id = $1',
           [user.id]
@@ -3419,12 +3915,13 @@ async function executeAtomicWithdrawal({
       await saveDb(db);
     }
 
+    const freshUser = ensureDbLoaded().users.find((u) => u.id === user.id) || user;
     logger.logLeave('executeAtomicWithdrawal', {
       wdId,
       amount: numAmount,
-      remainingBalance: user.balanceAvailable
+      remainingBalance: freshUser.balanceAvailable
     });
-    return { withdrawal, user: sanitizeUser(user) };
+    return { withdrawal, user: sanitizeUser(freshUser) };
   });
 }
 
@@ -3440,11 +3937,20 @@ async function archiveWithdrawal(id, adminUser = {}) {
     return result;
   }
   const db = ensureDbLoaded();
-  const wd = db.withdrawals.find(w => w.id === id);
-  if (!wd) { const error = new Error('Không tìm thấy lệnh rút.'); error.status = 404; throw error; }
-  return withUserLock(wd.userId, async () => {
+  const wdPreview = db.withdrawals.find((w) => w.id === id);
+  if (!wdPreview) { const error = new Error('Không tìm thấy lệnh rút.'); error.status = 404; throw error; }
+  return withUserLock(wdPreview.userId, async () => {
+    const wd = db.withdrawals.find((w) => w.id === id);
+    if (!wd) { const error = new Error('Không tìm thấy lệnh rút.'); error.status = 404; throw error; }
     if (wd.status === 'paid') { const error = new Error('Không thể lưu trữ lệnh đã chi trả.'); error.status = 409; throw error; }
     if (wd.archivedAt) return wd;
+    const hasDebitEntry = (db.ledger || []).some((e) => e.userId === wd.userId && e.refId === `withdraw_debit_${wd.id}`);
+    if (wd.status === 'pending' && !hasDebitEntry) {
+      logger.warning('archiveWithdrawal', 'Lưu trữ lệnh rút không tìm thấy bút toán debit trước đó (bỏ qua hoàn tiền)', {
+        wdId: wd.id,
+        userId: wd.userId
+      });
+    }
     wd.status = 'rejected';
     wd.processedAt = wd.processedAt || new Date().toISOString();
     wd.archivedAt = new Date().toISOString();
@@ -3463,14 +3969,20 @@ async function settleWithdrawal(id, status, adminUser = {}) {
     return result;
   }
   const db = ensureDbLoaded();
-  const wd = db.withdrawals.find(w => w.id === id);
-  if (!wd || !['paid', 'rejected'].includes(status)) {
+  const wdPreview = db.withdrawals.find((w) => w.id === id);
+  if (!wdPreview || !['paid', 'rejected'].includes(status)) {
     const error = new Error('Lệnh rút tiền hoặc trạng thái không hợp lệ.');
-    error.status = wd ? 400 : 404;
+    error.status = wdPreview ? 400 : 404;
     throw error;
   }
-  if (status === 'rejected') return refundWithdrawal(db, wd, adminUser);
-  return withUserLock(wd.userId, async () => {
+  if (status === 'rejected') return refundWithdrawal(db, wdPreview, adminUser);
+  return withUserLock(wdPreview.userId, async () => {
+    const wd = db.withdrawals.find((w) => w.id === id);
+    if (!wd) {
+      const error = new Error('Không tìm thấy lệnh rút tiền.');
+      error.status = 404;
+      throw error;
+    }
     if (wd.status === 'paid') return wd;
     if (wd.status !== 'pending') {
       const error = new Error('Lệnh rút tiền đã xử lý, không thể đổi trạng thái.');
@@ -3484,6 +3996,82 @@ async function settleWithdrawal(id, status, adminUser = {}) {
     await saveDb(db);
     return wd;
   });
+}
+
+/**
+ * Row-level non-financial user field update (profile, avatar, leaderboard privacy, cosmetics).
+ * In PostgreSQL mode executes a direct `UPDATE users SET ... WHERE id = $1` without acquiring
+ * the global `hoantienshop_state` FOR UPDATE snapshot lock or incrementing global state version.
+ * Falls back to `saveDb(db)` in local JSON / test mode.
+ */
+const DIRECT_USER_FIELD_COLUMNS = {
+  name: 'name',
+  email: 'email',
+  bankName: 'bank_name',
+  bankAccount: 'bank_account',
+  bankOwner: 'bank_owner',
+  avatarUrl: 'avatar_url',
+  hideFromLeaderboard: 'hide_from_leaderboard',
+  leaderboardAnonymous: 'leaderboard_anonymous',
+  leaderboardHideAmount: 'leaderboard_hide_amount',
+  lbNotifyDisabled: 'lb_notify_disabled',
+  activeCosmetics: 'active_cosmetics'
+};
+
+async function updateUserFieldsDirect(userId, patch = {}) {
+  const db = ensureDbLoaded();
+  const user = db.users.find((u) => u.id === userId && !u.isDeleted);
+  if (!user) {
+    const err = new Error('Không tìm thấy tài khoản.');
+    err.status = 404;
+    throw err;
+  }
+
+  const entries = Object.entries(patch).filter(
+    ([key, val]) => Object.prototype.hasOwnProperty.call(DIRECT_USER_FIELD_COLUMNS, key) && val !== undefined
+  );
+  if (entries.length === 0) return user;
+
+  if (pgPool && pgSchemaReady) {
+    const sets = [];
+    const params = [];
+    for (const [key, val] of entries) {
+      const col = DIRECT_USER_FIELD_COLUMNS[key];
+      params.push(key === 'activeCosmetics' ? (val ? JSON.stringify(val) : null) : val);
+      sets.push(`${col} = $${params.length}`);
+    }
+    params.push(userId);
+    const res = await pgPool.query(
+      `UPDATE users SET ${sets.join(', ')} WHERE id = $${params.length} AND COALESCE(is_deleted, FALSE) = FALSE RETURNING *`,
+      params
+    );
+    if (res.rowCount === 0) {
+      const err = new Error('Không tìm thấy tài khoản.');
+      err.status = 404;
+      throw err;
+    }
+    const updatedUser = mapUserRow(res.rows[0]);
+    Object.assign(user, updatedUser);
+    if (memoryCache && Array.isArray(memoryCache.users)) {
+      const sharedUser = memoryCache.users.find((u) => u.id === userId);
+      if (sharedUser) Object.assign(sharedUser, updatedUser);
+    }
+    const serialized = JSON.stringify(updatedUser);
+    if (pgCommittedFingerprints?.users) {
+      pgCommittedFingerprints.users.set(userId, serialized);
+    }
+    const activeCtx = stateContext.getStore();
+    if (activeCtx?.baseFingerprints?.users) {
+      activeCtx.baseFingerprints.users.set(userId, serialized);
+    }
+    return user;
+  }
+
+  for (const [key, val] of entries) {
+    user[key] = val;
+  }
+  await saveDb(db);
+  return user;
 }
 
 async function refundWithdrawal(db, wd, adminUser = {}) {
@@ -3564,15 +4152,17 @@ function auditLedgerIntegrity({ autoRepair = false } = {}) {
   const mismatches = [];
   const negativeUsers = [];
 
-  for (const u of db.users) {
-    const sum = db.ledger
-      .filter((e) => e.userId === u.id)
-      .reduce((acc, e) => {
-        const a = Number(e.amount);
-        return acc + (Number.isFinite(a) ? a : 0);
-      }, 0);
+  // Single-pass O(L + U) aggregation instead of O(U * L) nested filter (MED-02)
+  const ledgerSumByUser = new Map();
+  for (const e of db.ledger || []) {
+    if (!e || !e.userId) continue;
+    const a = Number(e.amount);
+    if (!Number.isFinite(a)) continue;
+    ledgerSumByUser.set(e.userId, (ledgerSumByUser.get(e.userId) || 0) + a);
+  }
 
-    const roundedSum = Math.round(sum);
+  for (const u of db.users) {
+    const roundedSum = Math.round(ledgerSumByUser.get(u.id) || 0);
     const storedBal = Math.round(Number(u.balanceAvailable || 0));
 
     if (roundedSum !== storedBal) {
@@ -3599,12 +4189,6 @@ function auditLedgerIntegrity({ autoRepair = false } = {}) {
     }
   }
 
-  if (autoRepair && mismatches.length > 0) {
-    saveDb(db).catch((err) => {
-      logger.error('auditLedgerIntegrity', 'Lỗi lưu tự động sửa số dư', { error: err.message });
-    });
-  }
-
   const report = {
     ok: mismatches.length === 0,
     mismatchCount: mismatches.length,
@@ -3623,16 +4207,16 @@ function auditLedgerIntegrity({ autoRepair = false } = {}) {
 }
 
 /**
- * Fast wallet recalculation with Map index and single save at completion.
+ * Fast wallet recalculation with Map index. Callers must explicitly `await saveDb(db)` (no fire-and-forget writes).
  */
-function recalculateAllWallets({ persist = true } = {}) {
+function recalculateAllWallets({ persist = false } = {}) {
   const db = ensureDbLoaded();
 
   for (const u of db.users) {
     recalculateUserWallet(u.id, { persist: false });
   }
 
-  if (persist) {
+  if (persist && !pgPool) {
     saveDb(db).catch((err) => {
       logger.warning('recalculateAllWallets', 'Lỗi lưu dữ liệu', { error: err.message });
     });
@@ -3700,13 +4284,13 @@ function getCurrentDbVersion() {
   return stateContext.getStore()?.version ?? currentDbVersion;
 }
 
-function getDatabaseStatus() {
-  const audit = auditLedgerIntegrity({ autoRepair: false });
+function getDatabaseStatus({ includeAudit = true } = {}) {
+  const audit = includeAudit ? auditLedgerIntegrity({ autoRepair: false }) : null;
   return {
     mode: pgPool ? 'postgres' : IS_VERCEL ? 'ephemeral_tmp' : 'local_json',
     isPersistentOnCloud: Boolean(pgPool && pgSchemaReady),
     version: currentDbVersion,
-    ledgerAudit: audit
+    ...(audit ? { ledgerAudit: audit } : {})
   };
 }
 
@@ -3826,10 +4410,16 @@ module.exports = {
   ensureDbLoaded,
   saveDb,
   initPostgresIfConfigured,
+  runPostgresMigrations,
+  CURRENT_SCHEMA_VERSION,
   hashPassword,
   verifyPassword,
   hashPasswordAsync,
   verifyPasswordAsync,
+  isLegacySha256Hash,
+  wrapLegacySha256Hash,
+  wrapLegacySha256HashAsync,
+  upgradeLegacyPasswordHashes,
   calculateCommissionSplit,
   appendLedgerEntry,
   recalculateUserWallet,
@@ -3857,6 +4447,7 @@ module.exports = {
   getCurrentDbVersion,
   persistOrderToPostgres,
   persistUserToPostgres,
+  updateUserFieldsDirect,
   persistLedgerToPostgres,
   persistWithdrawalToPostgres,
   inspectTestArtifacts,
