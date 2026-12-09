@@ -50,13 +50,13 @@
 | `public/adminAnalytics.js` | **Lazy-load** toàn bộ Dashboard LiLa Analytics Admin (tách từ `app.js`, hiển thị thêm tỷ lệ click WebView / TikTok WebView, chỉ tải khi Admin vào quản trị) | Tải qua `ensureAdminAssetsLoaded()` trong `public/app.js` & cache trong `sw.js` `LAZY_ADMIN_PATHS` |
 | `public/faq.js` | **Lazy-load** Trung tâm trợ giúp 29 FAQ (`role="tab"`/`aria-selected`, tìm kiếm không dấu, ~31 KB chỉ tải khi mở `#guide`) | Tải qua `ensureFaqLoaded()` trong `public/app.js` & cache trong `sw.js` |
 | `public/styles.css` | Toàn bộ design tokens (`:root`, chuẩn hóa `--z-*`) và style Desktop/Mobile (nút `.ord-copy-sn-btn` 36×36px) | Giữ nguyên CRLF cho phần đầu file; `tests/test_tiktok_compare.js` kiểm tra marker class |
-| `public/sw.js` | Service Worker PWA (`lila-pwa-v86`, SWR cho shell & lazy assets, offline fallback, `SKIP_WAITING`) | Phải tăng `CACHE_NAME` mỗi lần phát hành UI mới; `tests/pwa-startup.e2e.js` & `test_security_audit_remediation.js` kiểm tra file này |
+| `public/sw.js` | Service Worker PWA (`lila-pwa-v87`, SWR cho shell & lazy assets, offline fallback, `SKIP_WAITING`) | Phải tăng `CACHE_NAME` mỗi lần phát hành UI mới; `tests/pwa-startup.e2e.js` & `test_security_audit_remediation.js` kiểm tra file này |
 | `public/adminMobile.css` & `public/adminMobile.js` | Lazy-load tối ưu Admin trên Mobile (cards gọn, copy STK qua `copyText`, null-guard đầy đủ) | Chỉ tải khi tài khoản `admin` đăng nhập |
 | `public/adminSettingsHub.js` | Lazy-load giao diện Cài đặt Admin dạng Hub (tìm kiếm cấu hình, thanh lưu cố định) | Chỉ tải khi tài khoản `admin` đăng nhập |
 | `public/sessionManager.js` | Quản lý phiên đa tab (`navigator.locks` + `BroadcastChannel` + `localStorage` mutex fallback, proactive refresh) | Tải ở shell chính |
 | `public/loyaltyRewards.js` | Quản lý cấu hình & chốt thưởng Bảng Xếp Hạng V2 + thẻ quyền lợi User | Tải ở shell chính |
 | `public/analytics.js` | First-party traffic & outbound click tracker (drain theo chunk 20 event khi `pagehide`/`visibilitychange`) | Tải ở shell chính |
-| `public/csvImport.js` | Lazy-load nhập báo cáo CSV Shopee/AccessTrade phía Admin (hỗ trợ gộp đơn nhiều sản phẩm) | Kiểm tra bằng `npm run test:csv:browser` |
+| `public/csvImport.js` | Lazy-load nhập báo cáo CSV/TSV Shopee & AccessTrade (Báo cáo chuyển đổi / Đơn hàng — tự gộp SP chính + `_bonus`, nhân số lượng, hỗ trợ dán trực tiếp bảng) | Kiểm tra bằng `npm run test:csv:browser` |
 | `public/tiktokReply.js` | Lazy-load công cụ hỗ trợ trả lời/xử lý TikTok phía Admin | — |
 | `public/selectPopup.css` & `public/selectPopup.js` | Popup chọn tùy biến thân thiện mobile thay `<select>` mặc định (`window.enhanceAppSelects`) | — |
 | `public/shibaCompanion.css` & `public/shibaCompanion.js` | Linh vật Shiba tương tác mép dưới màn hình (tự tránh nút Zalo & sheet overlay) | — |

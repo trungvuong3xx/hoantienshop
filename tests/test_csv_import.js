@@ -126,7 +126,65 @@ async function run() {
   assert.throws(() => csv.parse(buildCsv([giftItem, { ...mainItem, 'Tổng hoa hồng sản phẩm(₫)': '0' }]), 'AffiliateCommissionReport_202612050707.csv'), /khác nhau/);
   assert.throws(() => csv.parse(buildCsv([giftItem, { ...mainItem, 'Item id': giftItem['Item id'], 'ID Model': giftItem['ID Model'], 'Tên Item': giftItem['Tên Item'] }]), 'AffiliateCommissionReport_202612050707.csv'), /khác nhau/);
 
-  console.log('PASS: exact 48-column schema, money, BOM, quotes/newlines, Shopee multi-item, duplicate items and invalid/conflicting rows');
+  // Real AccessTrade Conversion Report (Vietnamese CSV — 3 orders, 6 rows: main + _bonus, Quantity=2)
+  const atVnCsv = [
+    'Thời gian mua,Transaction ID,Mã đơn,Advertiser,Mã sản phẩm,Mã danh mục,Sản phẩm,Đường dẫn sản phẩm,Số lượng,Trạng thái,Giá trị,Hoa hồng,UTM Source',
+    '2026/12/09 13:47:42,tiktok_cps_500214954_587679021439157324_1736755429718000706_bonus,587679021439157324,tiktok_cps,1736755429718000706_bonus,bonus,-,-,1,Chờ duyệt,"11,819","6,825",dda3f43b9306ec8d',
+    '2026/12/09 13:47:42,tiktok_cps_500214955_587679021439157324_1736755429718000706,587679021439157324,tiktok_cps,1736755429718000706,None,-,-,1,Chờ duyệt,"78,799",0,dda3f43b9306ec8d',
+    '2026/12/09 13:45:41,tiktok_cps_500215050_587679062753051724_1732909274610500940_bonus,587679062753051724,tiktok_cps,1732909274610500940_bonus,bonus,-,-,1,Chờ duyệt,"13,000","7,508",f3151e885a8ab8c8',
+    '2026/12/09 13:45:41,tiktok_cps_500215051_587679062753051724_1732909274610500940,587679062753051724,tiktok_cps,1732909274610500940,267950956613,-,-,2,Chờ duyệt,"65,000",0,f3151e885a8ab8c8',
+    '2026/12/09 08:45:34,tiktok_cps_500011462_587673430258648140_1736070303334827433_bonus,587673430258648140,tiktok_cps,1736070303334827433_bonus,bonus,-,-,1,Tạm duyệt,"11,616","6,708",b63df8712e7f2eb6',
+    '2026/12/09 08:45:34,tiktok_cps_500011466_587673430258648140_1736070303334827433,587673430258648140,tiktok_cps,1736070303334827433,606869398595,-,-,1,Đã duyệt,"232,320",0,b63df8712e7f2eb6'
+  ].join('\r\n');
+  const atVnParsed = csv.parse(atVnCsv, 'conversion_report_20261209.csv');
+  assert.equal(atVnParsed.sourceRows, 6);
+  assert.equal(atVnParsed.rows.length, 3);
+  assert.equal(atVnParsed.duplicateRows, 3);
+  assert.equal(atVnParsed.totalEstComm, 6825 + 7508 + 6708);
+  const atOrd1 = atVnParsed.rows.find(r => r.orderSn === '587679021439157324');
+  assert.equal(atOrd1.platform, 'tiktok');
+  assert.equal(atOrd1.merchant, 'tiktok_cps');
+  assert.equal(atOrd1.orderAmount, 90618);
+  assert.equal(atOrd1.totalCommission, 6825);
+  assert.equal(atOrd1.userCode, 'dda3f43b9306ec8d');
+  assert.equal(atOrd1.productName, '');
+  assert.equal(atOrd1.eventTime, null);
+  assert.equal(atOrd1.purchaseTime, Date.parse('2026-12-09T13:47:42+07:00'));
+
+  const atOrd2 = atVnParsed.rows.find(r => r.orderSn === '587679062753051724');
+  assert.equal(atOrd2.orderAmount, 143000, 'Unit price 65,000 * qty 2 + bonus 13,000 must equal 143,000');
+  assert.equal(atOrd2.totalCommission, 7508);
+
+  const atOrd3 = atVnParsed.rows.find(r => r.orderSn === '587673430258648140');
+  assert.equal(atOrd3.status, 'pending', 'Mixed pending + approved items must stay pending');
+  assert.equal(atOrd3.orderAmount, 243936);
+  assert.equal(atOrd3.totalCommission, 6708);
+
+  // AccessTrade English TSV (copy-pasted directly from table UI) + Order Report format
+  const atEnTsv = [
+    ['Sales time', 'Transaction ID', 'Order ID', 'Advertiser', 'Product ID', 'Product Name', 'Quantity', 'Status', 'Value', 'Commission', 'UTM Source'].join('\t'),
+    ['2026-12-09 13:45:41', 'tiktok_cps_500215050', '587679062753051724', 'tiktok_cps', '1732909274610500940_bonus', '-', '1', 'Pending', '13,000', '7,508', 'f3151e885a8ab8c8'].join('\t'),
+    ['2026-12-09 13:45:41', 'tiktok_cps_500215051', '587679062753051724', 'tiktok_cps', '1732909274610500940', 'Sản phẩm "VIP"', '2', 'Pending', '65,000', '0', 'f3151e885a8ab8c8'].join('\t')
+  ].join('\n');
+  const atTsvParsed = csv.parse(atEnTsv, 'pasted_conversions.tsv');
+  assert.equal(atTsvParsed.rows.length, 1);
+  assert.equal(atTsvParsed.rows[0].orderAmount, 143000);
+  assert.equal(atTsvParsed.rows[0].totalCommission, 7508);
+  assert.equal(atTsvParsed.rows[0].productName, 'Sản phẩm "VIP"');
+
+  // AccessTrade Order Report CSV (single row per order with Order value — must NOT multiply by quantity)
+  const atOrderCsv = [
+    'Sales time,Order ID,Status,Order value,Commission,Advertiser,UTM Source',
+    '2026-12-09 08:45:34,587673430258648140,Pending,"243,936","6,708",tiktok_cps,b63df8712e7f2eb6'
+  ].join('\n');
+  const atOrderParsed = csv.parse(atOrderCsv);
+  assert.equal(atOrderParsed.rows.length, 1);
+  assert.equal(atOrderParsed.rows[0].platform, 'tiktok');
+  assert.equal(atOrderParsed.rows[0].merchant, 'tiktok_cps');
+  assert.equal(atOrderParsed.rows[0].orderAmount, 243936);
+  assert.equal(atOrderParsed.rows[0].totalCommission, 6708);
+
+  console.log('PASS: exact 48-column Shopee schema + AccessTrade VN/EN Conversion/Order CSV & TSV paste');
 
   const d = require('../src/services/dbService');
   await d.initPostgresIfConfigured();
@@ -193,7 +251,55 @@ async function run() {
     after = await read(); assert.equal(after.ledger.length, ledgerCount);
     assert.equal(after.db.orders.filter(o => o.orderSn === canonical.orderSn).length, 1);
     assert.ok(after.db.auditLogs.some(a => a.action === 'import_orders'));
-    console.log('PASS: HTTP import pending/approved/cancelled, repeat, stale replay, adjustment to zero, auth and durable ledger');
+
+    // HTTP Import of AccessTrade Conversion CSV (3 orders: 2 new + 1 updating existing 0đ Postback order!)
+    const liveDb = d.ensureDbLoaded();
+    liveDb.clicks.push(
+      { clickId: 'b63df8712e7f2eb6', userId: 'csv-user', userCode: 'CSVUSER', platform: 'tiktok', productName: 'HUNFSOW Mặt Nạ B5 HA', affiliateUrl: 'https://go.isclix.com/t1', createdAt: new Date().toISOString() },
+      { clickId: 'dda3f43b9306ec8d', userId: 'csv-user', userCode: 'CSVUSER', platform: 'tiktok', productName: 'SP TikTok 1', affiliateUrl: 'https://go.isclix.com/t2', createdAt: new Date().toISOString() },
+      { clickId: 'f3151e885a8ab8c8', userId: 'csv-user', userCode: 'CSVUSER', platform: 'tiktok', productName: 'SP TikTok 2', affiliateUrl: 'https://go.isclix.com/t3', createdAt: new Date().toISOString() }
+    );
+    liveDb.orders.unshift({
+      id: 'ord2:WyJ0aWt0b2siLCI1ODc2NzM0MzAyNTg2NDgxNDAiXQ',
+      orderSn: '587673430258648140',
+      platform: 'tiktok',
+      merchant: null,
+      clickId: 'b63df8712e7f2eb6',
+      userId: 'csv-user',
+      userCode: 'CSVUSER',
+      productName: 'HUNFSOW Mặt Nạ B5 HA',
+      orderAmount: 243936,
+      grossCommission: 0,
+      taxAmount: 0,
+      netCommission: 0,
+      totalCommission: 0,
+      cashbackRate: 70,
+      lockedCashbackRate: 70,
+      lockedTaxRate: 10,
+      userCashbackAmount: 0,
+      adminShareAmount: 0,
+      status: 'pending',
+      eventTime: Date.parse('2026-12-09T08:45:34+07:00'),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+    await d.saveDb(liveDb);
+    const atImportRes = await post(atVnParsed.rows);
+    assert.equal(atImportRes.status, 200);
+    assert.equal(atImportRes.body.importedCount, 3, 'All 3 AccessTrade Conversion CSV orders must import cleanly');
+    assert.deepEqual(atImportRes.body.errors, []);
+    const afterAt = await read();
+    const updated0 = afterAt.db.orders.find(o => o.orderSn === '587673430258648140');
+    assert.equal(updated0.grossCommission, 6708, 'Existing 0đ Postback order must update to 6,708đ via AccessTrade CSV');
+    assert.equal(updated0.merchant, 'tiktok_cps');
+    assert.equal(updated0.productName, 'HUNFSOW Mặt Nạ B5 HA', 'Blank "-" product in CSV must preserve real productName');
+    const created2 = afterAt.db.orders.find(o => o.orderSn === '587679062753051724');
+    assert.equal(created2.orderAmount, 143000);
+    assert.equal(created2.grossCommission, 7508);
+    assert.equal(created2.userId, 'csv-user');
+    assert.equal(created2.productName, 'SP TikTok 2', 'New order with "-" product in CSV must enrich from clickRecord');
+
+    console.log('PASS: HTTP import pending/approved/cancelled, repeat, stale replay, adjustment to zero, AccessTrade CSV, auth and durable ledger');
   } finally {
     await new Promise(resolve => server.close(resolve));
     if (d.getPgPool()) await d.getPgPool().end();

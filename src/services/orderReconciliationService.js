@@ -41,8 +41,9 @@ function parseAccessTradeTimestamp(val) {
   if (!val) return 0;
   if (typeof val === 'string') {
     const str = val.trim();
-    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(str)) {
-      const parsedVn = new Date(`${str.replace(' ', 'T')}+07:00`).getTime();
+    if (/^\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(str)) {
+      const normalized = str.replace(/\//g, '-').replace(' ', 'T');
+      const parsedVn = new Date(`${normalized}+07:00`).getTime();
       if (Number.isFinite(parsedVn) && parsedVn > 0) return Math.trunc(parsedVn);
     }
   }

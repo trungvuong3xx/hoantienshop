@@ -553,6 +553,11 @@ async function fetchAccessTradePageWithRetry(urlStr, cleanKey, deadline, options
   }
 }
 
+// AccessTrade /v1/order-list and /v1/transactions store sales_time in Vietnam time (UTC+7)
+// and may evaluate the `until` filter against VN wall-clock time. Adding an +8h buffer
+// (+7h VN offset + 1h clock skew) eliminates the 7-hour blind spot for recent orders.
+const ACCESSTRADE_UNTIL_BUFFER_MS = 8 * 60 * 60 * 1000;
+
 function formatAccessTradeIso(date) {
   return new Date(date).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
@@ -569,10 +574,11 @@ async function fetchAccessTradeOrders(apiKey, days = 30, options = {}) {
 
   const now = new Date();
   const since = new Date(now.getTime() - Number(days || 30) * 24 * 60 * 60 * 1000);
+  const until = new Date(now.getTime() + ACCESSTRADE_UNTIL_BUFFER_MS);
   // Official order-list API: page starts at 1, limit <= 300, total is explicit.
   const url = new URL('https://api.accesstrade.vn/v1/order-list');
   url.searchParams.set('since', formatAccessTradeIso(since));
-  url.searchParams.set('until', formatAccessTradeIso(now));
+  url.searchParams.set('until', formatAccessTradeIso(until));
   url.searchParams.set('limit', '300');
   const rows = [];
   const seen = new Set();
@@ -752,9 +758,10 @@ async function fetchAccessTradeTransactions(apiKey, days = 30, options = {}) {
 
   const now = new Date();
   const since = new Date(now.getTime() - Number(days || 30) * 24 * 60 * 60 * 1000);
+  const until = new Date(now.getTime() + ACCESSTRADE_UNTIL_BUFFER_MS);
   const url = new URL('https://api.accesstrade.vn/v1/transactions');
   url.searchParams.set('since', formatAccessTradeIso(since));
-  url.searchParams.set('until', formatAccessTradeIso(now));
+  url.searchParams.set('until', formatAccessTradeIso(until));
   url.searchParams.set('limit', '300');
 
   const rawRows = [];

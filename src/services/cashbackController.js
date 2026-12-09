@@ -1029,6 +1029,12 @@ async function applyAccessTradeAutoSyncRows(db, rows, affectedUsers) {
       const prev = db.orders.find((o) => sameOrder(o, orderSn, platform));
       if (prev?.userId) affectedUsers.add(prev.userId);
       if (prev?.userCode) affectedUsers.add(prev.userCode);
+      const latestAtEventTime = Math.max(
+        parseAccessTradeTimestamp(row.update_time),
+        parseAccessTradeTimestamp(row.log_time),
+        parseAccessTradeTimestamp(row.confirmed_time),
+        parseAccessTradeTimestamp(row.sales_time)
+      ) || null;
       const syncedOrd = upsertNetworkOrder(db, {
         orderSn,
         rawSubId,
@@ -1037,7 +1043,7 @@ async function applyAccessTradeAutoSyncRows(db, rows, affectedUsers) {
         status,
         platform,
         productName,
-        eventTime: parseAccessTradeTimestamp(row.update_time || row.log_time || row.confirmed_time) || null,
+        eventTime: latestAtEventTime,
         purchaseTime: parseAccessTradeTimestamp(row.sales_time) || null,
         merchant: row.merchant || null,
         rejectReason: row.reason_rejected || row.reason_reject || null
@@ -4947,7 +4953,8 @@ function registerCashbackRoutes(app) {
           !['shopee', 'tiktok'].includes(row.platform) ||
           !['pending', 'approved', 'cancelled'].includes(row.status) ||
           ![row.totalCommission, row.orderAmount].every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER / 100) ||
-          (row.eventTime != null && (!Number.isSafeInteger(row.eventTime) || row.eventTime <= 0))) {
+          (row.eventTime != null && (!Number.isSafeInteger(row.eventTime) || row.eventTime <= 0)) ||
+          (row.purchaseTime != null && (!Number.isSafeInteger(row.purchaseTime) || row.purchaseTime <= 0))) {
         return res.status(400).json({ error: 'Dữ liệu nhập không hợp lệ: kiểm tra mã đơn, sàn, trạng thái, số tiền và thời điểm báo cáo.' });
       }
       const key = JSON.stringify([row.platform, row.orderSn.toUpperCase()]);
@@ -5004,7 +5011,10 @@ function registerCashbackRoutes(app) {
           status: normalizeNetworkStatus(r.status),
           platform: r.platform,
           productName: r.productName,
-          eventTime: r.eventTime
+          eventTime: r.eventTime,
+          purchaseTime: r.purchaseTime || null,
+          merchant: r.merchant ? String(r.merchant).trim().slice(0, 100) : null,
+          rejectReason: r.rejectReason ? String(r.rejectReason).trim().slice(0, 500) : null
         });
         if (syncedOrd?.userId) affectedUsers.add(syncedOrd.userId);
         if (syncedOrd?.userCode) affectedUsers.add(syncedOrd.userCode);

@@ -65,12 +65,12 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link id="webFont" media="print" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <noscript><link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" /></noscript>
-  <link rel="stylesheet" href="/styles.css?v=2.9.60" />
+  <link rel="stylesheet" href="/styles.css?v=2.9.61" />
   <link rel="stylesheet" href="/selectPopup.css?v=6" />
   <script src="/analytics.js?v=1.0.5" defer></script>
   <script src="/loyaltyRewards.js?v=2.0.2" defer></script>
   <script src="/sessionManager.js?v=1.0.3" defer></script>
-  <script src="/app.js?v=2.9.59" defer></script>
+  <script src="/app.js?v=2.9.60" defer></script>
   <script src="/selectPopup.js?v=5" defer></script>
 </head>
 <body>
@@ -1668,9 +1668,17 @@
                 </button>
                 <label class="btn btn-outline btn-sm" style="cursor:pointer;">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                  <span>Nhập CSV Báo Cáo (Shopee / AccessTrade)</span>
-                  <input type="file" id="admCsvInput" accept=".csv" aria-label="Chọn tệp CSV đơn hàng để đối soát" style="display:none;" />
+                  <span>Nhập CSV / Chuyển đổi (Shopee / AccessTrade)</span>
+                  <input type="file" id="admCsvInput" accept=".csv,.tsv,.txt" aria-label="Chọn tệp CSV đơn hàng để đối soát" style="display:none;" />
                 </label>
+              </div>
+              <div class="adm-paste-csv-box">
+                <label for="admPasteCsvInput">Hoặc dán trực tiếp bảng Chuyển đổi / CSV (Shopee / AccessTrade)</label>
+                <textarea id="admPasteCsvInput" rows="3" placeholder="Dán nội dung file CSV hoặc copy nguyên bảng Báo cáo chuyển đổi từ AccessTrade (kèm dòng tiêu đề)..."></textarea>
+                <div class="adm-paste-csv-actions">
+                  <button type="button" class="btn btn-outline btn-sm" id="admPasteCsvBtn">Phân tích &amp; Nhập bảng đã dán</button>
+                  <small>Hỗ trợ file Shopee (.csv) và AccessTrade (Báo cáo chuyển đổi / Đơn hàng — tự gộp dòng SP chính + _bonus &amp; nhân số lượng).</small>
+                </div>
               </div>
             </div>
           </div>
@@ -1682,10 +1690,16 @@
               <h3>Danh Sách Đơn Hàng &amp; Đối Soát</h3>
               <p class="panel-sub-inline">Theo dõi đơn hàng, duyệt tiền hoàn hoặc chỉnh sửa thông tin đối soát.</p>
             </div>
-            <button type="button" class="btn btn-outline btn-sm btn-icon-svg" id="admOrderExportCsvBtn" title="Xuất danh sách đơn hàng theo bộ lọc hiện tại ra file CSV chuẩn Excel">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span>Xuất CSV</span>
-            </button>
+            <div class="ord-header-actions">
+              <label for="admCsvInput" class="btn btn-primary btn-sm btn-icon-svg" style="cursor:pointer;" title="Nhập file CSV/TSV báo cáo đơn hàng Shopee hoặc báo cáo chuyển đổi AccessTrade">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span>Nhập file chuyển đổi</span>
+              </label>
+              <button type="button" class="btn btn-outline btn-sm btn-icon-svg" id="admOrderExportCsvBtn" title="Xuất danh sách đơn hàng theo bộ lọc hiện tại ra file CSV chuẩn Excel">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>Xuất CSV</span>
+              </button>
+            </div>
           </div>
 
           <div class="ord-status-chips" id="admOrderStatusChips" role="tablist" aria-label="Lọc nhanh trạng thái đơn hàng">

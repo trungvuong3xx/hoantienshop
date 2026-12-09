@@ -586,7 +586,7 @@ function ensureAdminAssetsLoaded() {
 
   adminAssetsPromise = Promise.all([
     loadStyle('/adminMobile.css?v=9'),
-    loadScript('/csvImport.js?v=2.3.4'),
+    loadScript('/csvImport.js?v=2.3.5'),
     loadScript('/tiktokReply.js?v=2'),
     loadScript('/adminMobile.js?v=6'),
     loadScript('/adminSettingsHub.js?v=3'),
@@ -6603,41 +6603,52 @@ function showCsvImportReport(message, errors = []) {
   }
 }
 
-on('admCsvInput', 'change', async (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
-  if (isCsvImporting) { showToast('Đang nhập CSV. Vui lòng chờ hoàn tất.'); return; }
-
-  const MAX_CSV_SIZE = 2 * 1024 * 1024; // Enforce 2MB client-side limit
-  if (file.size > MAX_CSV_SIZE) {
-    showToast('Kích thước file CSV vượt quá giới hạn 2MB.');
-    e.target.value = '';
-    return;
+async function processAdminCsvImportText(text, filename = '', triggerEl = null) {
+  if (isCsvImporting) {
+    showToast('Đang nhập dữ liệu đối soát. Vui lòng chờ hoàn tất.');
+    return false;
   }
 
+  const MAX_CSV_CHARS = 2 * 1024 * 1024;
+  if (String(text || '').length > MAX_CSV_CHARS) {
+    showToast('Kích thước dữ liệu CSV vượt quá giới hạn 2MB.');
+    return false;
+  }
+
+  const csvFileInput = document.getElementById('admCsvInput');
   let totalImported = 0;
   let confirmedRows = 0;
   let totalRows = 0;
   let activeBatchSize = 0;
   let phase = 'read';
   const allChunkErrors = [];
+  let succeeded = false;
   try {
     isCsvImporting = true;
-    e.target.disabled = true;
+    if (csvFileInput) csvFileInput.disabled = true;
+    if (triggerEl && triggerEl !== csvFileInput) triggerEl.disabled = true;
     await ensureAdminAssetsLoaded();
-    const text = await file.text();
-    const { rows, totalEstComm, duplicateRows, sourceRows } = window.CashbackCsv.parse(text, file.name);
+    const { rows, totalEstComm, duplicateRows, sourceRows } = window.CashbackCsv.parse(text, filename);
 
     if (rows.length === 0) {
       showToast('Không tìm thấy dòng dữ liệu đơn hàng hợp lệ nào trong file CSV.');
-      return;
+      return false;
     }
 
-    const confirmMsg = `• Số đơn hợp lệ: ${rows.length}\n• Số dòng nguồn: ${sourceRows}\n• Số dòng cùng đơn đã gộp: ${duplicateRows}\n• Tổng hoa hồng ước tính: ${fmtVnd(
+    const tiktokCount = rows.filter((r) => r.platform === 'tiktok').length;
+    const shopeeCount = rows.length - tiktokCount;
+    const platSummary =
+      tiktokCount > 0 && shopeeCount > 0
+        ? `Shopee: ${shopeeCount} · TikTok: ${tiktokCount}`
+        : tiktokCount > 0
+        ? `TikTok / AccessTrade (${tiktokCount})`
+        : `Shopee (${shopeeCount})`;
+
+    const confirmMsg = `• Số đơn hợp lệ: ${rows.length} (${platSummary})\n• Số dòng nguồn: ${sourceRows}\n• Số dòng cùng đơn đã gộp: ${duplicateRows}\n• Tổng hoa hồng ước tính: ${fmtVnd(
       totalEstComm
     )}\n\nBạn có muốn tiếp tục nhập và cập nhật ví khách hàng không?`;
     const confirmed = await askUserConfirm(confirmMsg, 'Xác Nhận Nhập CSV Đối Soát');
-    if (!confirmed) return;
+    if (!confirmed) return false;
     totalRows = rows.length;
     phase = 'import';
 
@@ -6666,6 +6677,7 @@ on('admCsvInput', 'change', async (e) => {
     }
 
     phase = 'refresh';
+    succeeded = totalImported > 0;
     showCsvImportReport(`Đã xử lý ${confirmedRows}/${totalRows} đơn: ${totalImported} đơn được server xác nhận nhập, ${allChunkErrors.length} lỗi đối soát.`, allChunkErrors);
 
     if (totalImported === 0) {
@@ -6678,6 +6690,7 @@ on('admCsvInput', 'change', async (e) => {
       showToast(`Đã nhập & đối soát thành công ${totalImported} đơn hàng!`);
       await loadAdminDashboard();
     }
+    return succeeded;
   } catch (err) {
     let message;
     if (phase === 'read') message = `Không thể đọc hoặc kiểm tra CSV: ${err.message}`;
@@ -6685,10 +6698,42 @@ on('admCsvInput', 'change', async (e) => {
     else message = `Nhập CSV bị gián đoạn. Đã xác nhận nhập ${totalImported} đơn; ${allChunkErrors.length} lỗi đối soát; ${activeBatchSize} đơn ở lô hiện tại chưa rõ kết quả; ${Math.max(0, totalRows - confirmedRows - activeBatchSize)} đơn chưa gửi. Giữ nguyên nội dung và tên file rồi chọn lại để đối soát; không coi lô mất phản hồi là đã thất bại. ${err.message}`;
     showCsvImportReport(message, allChunkErrors);
     showToast(phase === 'import' ? 'Nhập CSV bị gián đoạn. Xem chi tiết trong bảng kết quả nhập.' : message);
+    return false;
   } finally {
     isCsvImporting = false;
-    e.target.disabled = false;
+    if (csvFileInput) csvFileInput.disabled = false;
+    if (triggerEl && triggerEl !== csvFileInput) triggerEl.disabled = false;
+  }
+}
+
+on('admCsvInput', 'change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const MAX_CSV_SIZE = 2 * 1024 * 1024; // Enforce 2MB client-side limit
+  if (file.size > MAX_CSV_SIZE) {
+    showToast('Kích thước file CSV vượt quá giới hạn 2MB.');
     e.target.value = '';
+    return;
+  }
+  try {
+    const text = await file.text();
+    await processAdminCsvImportText(text, file.name, e.target);
+  } finally {
+    e.target.value = '';
+  }
+});
+
+on('admPasteCsvBtn', 'click', async (e) => {
+  const textarea = document.getElementById('admPasteCsvInput');
+  const text = String(textarea?.value || '').trim();
+  if (!text) {
+    showToast('Vui lòng dán nội dung CSV hoặc bảng chuyển đổi (bao gồm dòng tiêu đề).');
+    textarea?.focus();
+    return;
+  }
+  const ok = await processAdminCsvImportText(text, 'pasted_conversions.tsv', e.currentTarget);
+  if (ok && textarea) {
+    textarea.value = '';
   }
 });
 

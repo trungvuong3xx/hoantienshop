@@ -1,4 +1,4 @@
-/* Shared CSV reader: used by the browser and executable regression tests. */
+/* Shared CSV/TSV reader: used by the browser and executable regression tests. */
 (function (root, factory) {
   const api = factory();
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
@@ -6,11 +6,25 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
   const key = value => String(value || '').normalize('NFC').toLowerCase().replace(/\s+/g, '');
+  const PLACEHOLDER_RE = /^(-|–|—|none|n\/a|null|undefined)$/i;
+  const cleanCell = value => {
+    const s = String(value ?? '').trim();
+    return PLACEHOLDER_RE.test(s) ? '' : s;
+  };
+
+  function detectDelimiter(headerLine) {
+    const tabs = (headerLine.match(/\t/g) || []).length;
+    const semis = (headerLine.match(/;/g) || []).length;
+    const commas = (headerLine.match(/,/g) || []).length;
+    if (tabs > 0 && tabs >= commas && tabs >= semis) return '\t';
+    if (semis > commas) return ';';
+    return ',';
+  }
 
   function readRecords(text) {
-    text = String(text).replace(/^\uFEFF/, '');
-    const header = text.split(/\r?\n/, 1)[0];
-    const delimiter = (header.match(/;/g) || []).length > (header.match(/,/g) || []).length ? ';' : ',';
+    text = String(text).replace(/^\uFEFF/, '').replace(/^(?:\r?\n)+/, '');
+    const header = text.split(/\r?\n/, 1)[0] || '';
+    const delimiter = detectDelimiter(header);
     const records = []; let row = [], cell = '', quoted = false, closed = false;
     const pushCell = () => { row.push(cell.trim()); cell = ''; closed = false; };
     const pushRow = () => { pushCell(); if (row.some(v => v !== '')) records.push(row); row = []; };
@@ -24,6 +38,7 @@
       else if (c === '\r' || c === '\n') { pushRow(); if (c === '\r' && text[i + 1] === '\n') i++; }
       else if (c === '"' && cell.trim() === '' && !closed) { cell = ''; quoted = true; }
       else if (closed && /\s/.test(c)) continue;
+      else if (delimiter === '\t' && c === '"') { cell += c; }
       else if (closed || c === '"') throw new Error('CSV có dấu nháy không hợp lệ.');
       else cell += c;
     }
@@ -91,9 +106,28 @@
   function statusOf(value) {
     const status = String(value || '').trim().toLowerCase();
     if (['1', 'hoàn thành', 'đã hoàn thành', 'completed', 'approved', 'đã duyệt', 'đã thanh toán'].includes(status)) return 'approved';
-    if (['2', '-1', 'đã hủy', 'đã huỷ', 'hủy', 'huỷ', 'cancelled', 'canceled', 'rejected'].includes(status)) return 'cancelled';
-    if (['0', 'pending', 'unpaid', 'chờ duyệt', 'đang chờ', 'đang chờ xử lý', 'chưa thanh toán', 'đang xử lý', 'đang giao', 'đang giao hàng'].includes(status)) return 'pending';
+    if (['2', '-1', 'đã hủy', 'đã huỷ', 'bị hủy', 'bị huỷ', 'hủy', 'huỷ', 'từ chối', 'không hợp lệ', 'cancelled', 'canceled', 'rejected', 'refunded'].includes(status)) return 'cancelled';
+    if (['0', 'pending', 'unpaid', 'chờ duyệt', 'tạm duyệt', 'tạm giữ', 'pre-approved', 'pre_approved', 'đang chờ', 'đang chờ xử lý', 'đang kiểm duyệt', 'chưa thanh toán', 'đang xử lý', 'đang giao', 'đang giao hàng'].includes(status)) return 'pending';
     throw new Error('Trạng thái CSV chưa được hỗ trợ: ' + (status || '(trống)'));
+  }
+
+  function parseSalesTime(raw) {
+    const s = cleanCell(raw);
+    if (!s) return null;
+    // YYYY/MM/DD HH:mm:ss or YYYY-MM-DD HH:mm:ss (AccessTrade VN time UTC+7)
+    const ymd = /^(\d{4})[-/](\d{2})[-/](\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/.exec(s);
+    if (ymd) {
+      const t = Date.parse(`${ymd[1]}-${ymd[2]}-${ymd[3]}T${ymd[4]}:${ymd[5]}:${ymd[6]}+07:00`);
+      return Number.isFinite(t) && t > 0 ? Math.trunc(t) : null;
+    }
+    // DD/MM/YYYY HH:mm:ss (VN locale export)
+    const dmy = /^(\d{2})[-/](\d{2})[-/](\d{4})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+    if (dmy) {
+      const t = Date.parse(`${dmy[3]}-${dmy[2]}-${dmy[1]}T${dmy[4]}:${dmy[5]}:${dmy[6] || '00'}+07:00`);
+      return Number.isFinite(t) && t > 0 ? Math.trunc(t) : null;
+    }
+    const parsed = Date.parse(s);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : null;
   }
 
   function reportTime(filename) {
@@ -113,15 +147,19 @@
     if (new Set(headers).size !== headers.length) throw new Error('CSV có tiêu đề cột trùng nhau.');
     const index = aliases => aliases.map(key).map(k => headers.indexOf(k)).find(i => i >= 0);
     const columns = {
-      orderSn: index(['ID đơn hàng', 'Mã đơn hàng', 'order id', 'order_id', 'conversion_id', 'transaction_id', 'orderSn']),
+      orderSn: index(['ID đơn hàng', 'Mã đơn hàng', 'Mã đơn', 'order id', 'order_id', 'orderSn', 'conversion_id', 'transaction_id']),
+      txId: index(['Transaction ID', 'transaction_id', 'Mã chuyển đổi', 'conversion_id']),
       status: index(['Trạng thái đặt hàng', 'Trạng thái đơn hàng', 'order status', 'status', 'trạng thái']),
-      commission: index(['Tổng hoa hồng đơn hàng(₫)', 'total commission', 'pub_commission', 'hoa hồng', 'reward']),
-      amount: index(['Giá trị đơn hàng (₫)', 'billing', 'total_amount', 'order amount']),
-      attribution: index(['Sub_id1', 'sub id 1', 'sub_id', 'sub1', 'utm_source']),
-      platform: index(['merchant', 'chiến dịch', 'platform']),
-      product: index(['Tên Item', 'productName', 'product_name']),
-      itemId: index(['Item id', 'item_id']),
+      commission: index(['Tổng hoa hồng đơn hàng(₫)', 'total commission', 'pub_commission', 'hoa hồng', 'commission', 'hoa hồng (vnđ)', 'hoa hồng (₫)', 'hoa hồng publisher', 'reward']),
+      amount: index(['Giá trị đơn hàng (₫)', 'Giá trị đơn hàng', 'order value', 'billing', 'total_amount', 'order amount', 'Giá trị chuyển đổi', 'Giá trị', 'value', 'product_price']),
+      quantity: index(['Số lượng', 'quantity', 'qty']),
+      attribution: index(['Sub_id1', 'sub id 1', 'sub_id', 'sub1', 'UTM Source', 'utm_source']),
+      platform: index(['Advertiser', 'merchant', 'chiến dịch', 'nhà cung cấp', 'platform']),
+      product: index(['Tên Item', 'Sản phẩm', 'Tên sản phẩm', 'Product Name', 'productName', 'product_name']),
+      itemId: index(['Item id', 'item_id', 'Mã sản phẩm', 'Product ID', 'product_id']),
       modelId: index(['ID Model', 'model_id']),
+      salesTime: index(['Thời gian mua', 'Sales time', 'sales_time', 'Thời gian đặt hàng']),
+      rejectReason: index(['Lý do bị hủy', 'Lý do hủy', 'Rejection reason', 'reason_rejected']),
       itemCommission: index(['Tổng hoa hồng sản phẩm(₫)', 'total item commission']),
       itemStatus: index(['Trạng thái sản phẩm liên kết']),
       mcnFee: index(['Phí quản lý MCN(₫)'])
@@ -130,31 +168,71 @@
     const groups = new Map(); let duplicateRows = 0;
     const eventTime = reportTime(filename);
     const isShopeeSchema = eventTime !== null || (columns.itemStatus !== undefined && columns.mcnFee !== undefined);
+    const isAccessTradeSchema = !isShopeeSchema && (
+      columns.txId !== undefined ||
+      headers.includes('advertiser') ||
+      headers.includes('utmsource') ||
+      headers.includes('utm_source') ||
+      headers.includes('mãsảnphẩm') ||
+      headers.includes('productid')
+    );
+    const isAccessTradeConversion = isAccessTradeSchema && (columns.txId !== undefined || columns.itemId !== undefined);
+    const amountHeaderKey = headers[columns.amount] || '';
+    const isUnitPriceAmount = isAccessTradeConversion && columns.quantity !== undefined &&
+      ['giátrị', 'value', 'product_price', 'giátrịchuyểnđổi'].includes(amountHeaderKey);
     const moneyOpts = { dotIsDecimal: inferDotDecimalMode(records, [columns.commission, columns.amount, columns.itemCommission, columns.mcnFee], isShopeeSchema) };
     for (let i = 1; i < records.length; i++) {
       const cells = records[i];
       if (cells.length !== headers.length) throw new Error(`Dòng ${i + 1}: số cột không khớp tiêu đề.`);
-      const val = field => cells[columns[field]] || '';
+      const val = field => (columns[field] !== undefined ? (cells[columns[field]] || '') : '');
       try {
         const orderSn = val('orderSn').toUpperCase();
         if (orderSn.length < 2 || orderSn.length > 64 || !/^[A-Z0-9_.-]+$/.test(orderSn)) throw new Error('Mã đơn không hợp lệ.');
         const status = statusOf(val('status'));
         if (columns.itemStatus !== undefined && statusOf(val('itemStatus')) !== status) throw new Error('Trạng thái đơn và sản phẩm khác nhau; cần đối soát riêng.');
         if (columns.mcnFee !== undefined && money(val('mcnFee'), 'Phí quản lý MCN', moneyOpts) !== 0) throw new Error('Đơn có phí MCN; cần xác nhận cơ sở chia hoa hồng trước khi nhập.');
-        const merchant = val('platform').toLowerCase();
-        const rawOrderCommission = money(val('commission'), 'Tổng hoa hồng đơn hàng', moneyOpts);
-        const rawOrderAmount = money(val('amount'), 'Giá trị đơn hàng', moneyOpts);
+        const rawMerchant = cleanCell(val('platform'));
+        const merchantLower = rawMerchant.toLowerCase();
+        const rawTxId = cleanCell(val('txId'));
+        const inferredPlatform =
+          merchantLower.includes('tiktok') || (isAccessTradeSchema && rawTxId.toLowerCase().startsWith('tiktok_cps_'))
+            ? 'tiktok'
+            : 'shopee';
+        const resolvedMerchant = rawMerchant || (inferredPlatform === 'tiktok' && isAccessTradeSchema ? 'tiktok_cps' : null);
+
+        const rawCommStr = val('commission');
+        const rawOrderCommission = isAccessTradeSchema && PLACEHOLDER_RE.test(String(rawCommStr || '').trim())
+          ? 0
+          : money(rawCommStr, 'Tổng hoa hồng đơn hàng', moneyOpts);
+        const rawUnitAmount = money(val('amount'), 'Giá trị đơn hàng', moneyOpts);
+        let qty = 1;
+        if (isUnitPriceAmount) {
+          const rawQtyStr = cleanCell(val('quantity'));
+          if (rawQtyStr) {
+            const parsedQty = Number(rawQtyStr.replace(/,/g, ''));
+            if (!Number.isFinite(parsedQty) || parsedQty <= 0 || !Number.isInteger(parsedQty)) {
+              throw new Error('Số lượng không hợp lệ.');
+            }
+            qty = parsedQty;
+          }
+        }
+        const rawOrderAmount = rawUnitAmount * qty;
         const rawItemCommission = columns.itemCommission !== undefined && val('itemCommission') !== ''
           ? money(val('itemCommission'), 'Tổng hoa hồng sản phẩm', moneyOpts)
           : null;
-        const itemIdentity = `${val('itemId')}|${val('modelId')}`;
-        const productName = val('product').slice(0, 150);
+        const itemIdentity = `${cleanCell(val('itemId'))}|${cleanCell(val('modelId'))}`;
+        const productName = cleanCell(val('product')).slice(0, 150);
+        const userCode = cleanCell(val('attribution')) || 'GUEST';
+        const purchaseTime = parseSalesTime(val('salesTime'));
+        const rejectReason = cleanCell(val('rejectReason')).slice(0, 500) || null;
         const entry = {
           lineNo: i + 1,
           orderSn,
+          txId: rawTxId && rawTxId.toUpperCase() !== orderSn ? rawTxId : '',
           status,
-          platform: merchant.includes('tiktok') ? 'tiktok' : 'shopee',
-          userCode: val('attribution') || 'GUEST',
+          platform: inferredPlatform,
+          merchant: resolvedMerchant,
+          userCode,
           rawOrderCommission,
           rawOrderAmount,
           rawItemCommission,
@@ -162,8 +240,10 @@
           orderAmount: Math.round(rawOrderAmount),
           productName,
           itemIdentity,
-          signature: `${itemIdentity}|${rawOrderAmount}|${rawOrderCommission}|${rawItemCommission ?? ''}|${productName}`,
-          eventTime
+          signature: `${rawTxId || itemIdentity}|${rawOrderAmount}|${rawOrderCommission}|${rawItemCommission ?? ''}|${productName}`,
+          eventTime,
+          purchaseTime,
+          rejectReason
         };
         const groupKey = JSON.stringify([entry.platform, orderSn]);
         if (!groups.has(groupKey)) groups.set(groupKey, []);
@@ -171,24 +251,106 @@
       } catch (error) { throw new Error(`Dòng ${i + 1}: ${error.message}`); }
     }
 
+    const buildOutputRow = (base, overrides = {}) => {
+      const out = {
+        orderSn: base.orderSn,
+        status: overrides.status ?? base.status,
+        platform: base.platform,
+        userCode: overrides.userCode ?? base.userCode,
+        totalCommission: overrides.totalCommission ?? base.totalCommission,
+        orderAmount: overrides.orderAmount ?? base.orderAmount,
+        productName: overrides.productName ?? base.productName,
+        eventTime: base.eventTime
+      };
+      const purchaseTime = overrides.purchaseTime !== undefined ? overrides.purchaseTime : base.purchaseTime;
+      if (purchaseTime) out.purchaseTime = purchaseTime;
+      const merchant = overrides.merchant !== undefined ? overrides.merchant : base.merchant;
+      if (merchant) out.merchant = merchant;
+      const rejectReason = overrides.rejectReason !== undefined ? overrides.rejectReason : base.rejectReason;
+      if (rejectReason) out.rejectReason = rejectReason;
+      return out;
+    };
+
     const rows = [];
     for (const entries of groups.values()) {
       const first = entries[0];
       if (entries.length === 1) {
-        rows.push({
-          orderSn: first.orderSn,
-          status: first.status,
-          platform: first.platform,
-          userCode: first.userCode,
-          totalCommission: first.totalCommission,
-          orderAmount: first.orderAmount,
-          productName: first.productName,
-          eventTime: first.eventTime
-        });
+        rows.push(buildOutputRow(first));
         continue;
       }
 
       const conflictMsg = 'Các dòng cùng mã đơn có trạng thái, chủ đơn hoặc tổng tiền khác nhau; không thể tự gộp.';
+
+      // AccessTrade Conversion Report: multiple transactions (e.g., main SKU + _bonus) share 1 order_id.
+      // Deduplicate identical transactions and sum per-transaction billing & commission like webhook/API sync.
+      if (isAccessTradeConversion) {
+        const uniqueTx = [];
+        const seenTxKeys = new Set();
+        let resolvedUserCode = 'GUEST';
+        for (const e of entries) {
+          if (e.userCode && e.userCode !== 'GUEST') {
+            if (resolvedUserCode !== 'GUEST' && resolvedUserCode !== e.userCode) {
+              throw new Error(`Dòng ${e.lineNo}: ${conflictMsg}`);
+            }
+            resolvedUserCode = e.userCode;
+          }
+          const dedupKey = e.txId ? `tx:${e.txId}` : `sig:${e.signature}`;
+          if (seenTxKeys.has(dedupKey)) {
+            duplicateRows++;
+            continue;
+          }
+          seenTxKeys.add(dedupKey);
+          uniqueTx.push(e);
+        }
+
+        const hasPending = uniqueTx.some(e => e.status === 'pending');
+        const hasApproved = uniqueTx.some(e => e.status === 'approved');
+        const aggStatus = hasPending ? 'pending' : hasApproved ? 'approved' : 'cancelled';
+
+        let aggAmount = 0;
+        let aggComm = 0;
+        for (const e of uniqueTx) {
+          if (aggStatus === 'approved') {
+            if (e.status === 'approved') {
+              aggAmount += e.rawOrderAmount;
+              aggComm += e.rawOrderCommission;
+            }
+          } else if (aggStatus === 'pending') {
+            if (e.status !== 'cancelled') {
+              aggAmount += e.rawOrderAmount;
+              aggComm += e.rawOrderCommission;
+            }
+          } else {
+            aggAmount += e.rawOrderAmount;
+          }
+        }
+
+        const bestProductEntry = uniqueTx.reduce((best, e) => {
+          if (!e.productName) return best;
+          if (!best || !best.productName) return e;
+          return e.rawOrderAmount > best.rawOrderAmount ? e : best;
+        }, first);
+        const earliestPurchase = uniqueTx.reduce((min, e) => {
+          if (!e.purchaseTime) return min;
+          return min === null || e.purchaseTime < min ? e.purchaseTime : min;
+        }, null);
+        const resolvedMerchant = uniqueTx.find(e => e.merchant)?.merchant || first.merchant || null;
+        const resolvedReject = uniqueTx.find(e => e.rejectReason)?.rejectReason || null;
+
+        duplicateRows += Math.max(0, uniqueTx.length - 1);
+        rows.push(buildOutputRow(first, {
+          status: aggStatus,
+          userCode: resolvedUserCode,
+          totalCommission: aggStatus === 'cancelled' ? 0 : Math.round(aggComm),
+          orderAmount: Math.round(aggAmount),
+          productName: bestProductEntry.productName || '',
+          purchaseTime: earliestPurchase,
+          merchant: resolvedMerchant,
+          rejectReason: resolvedReject
+        }));
+        continue;
+      }
+
       const uniqueEntries = [];
       const seenSignatures = new Set();
       for (const e of entries) {
@@ -204,17 +366,7 @@
       }
 
       if (uniqueEntries.length === 1) {
-        const only = uniqueEntries[0];
-        rows.push({
-          orderSn: only.orderSn,
-          status: only.status,
-          platform: only.platform,
-          userCode: only.userCode,
-          totalCommission: only.totalCommission,
-          orderAmount: only.orderAmount,
-          productName: only.productName,
-          eventTime: only.eventTime
-        });
+        rows.push(buildOutputRow(uniqueEntries[0]));
         continue;
       }
 
@@ -227,16 +379,7 @@
       // Case 1: Repeated order-level totals across rows (same commission and amount on every row)
       if (allSameComm && allSameAmt && (nonZeroOrdComms.length === uniqueEntries.length || !isShopeeSchema || !hasDistinctItems)) {
         duplicateRows += uniqueEntries.length - 1;
-        rows.push({
-          orderSn: first.orderSn,
-          status: first.status,
-          platform: first.platform,
-          userCode: first.userCode,
-          totalCommission: first.totalCommission,
-          orderAmount: first.orderAmount,
-          productName: first.productName,
-          eventTime: first.eventTime
-        });
+        rows.push(buildOutputRow(first));
         continue;
       }
 
@@ -270,18 +413,13 @@
       }, first);
 
       duplicateRows += uniqueEntries.length - 1;
-      rows.push({
-        orderSn: first.orderSn,
-        status: first.status,
-        platform: first.platform,
-        userCode: first.userCode,
+      rows.push(buildOutputRow(first, {
         totalCommission: Math.round(orderCommRaw),
         orderAmount: totalOrderAmount,
-        productName: bestProductEntry.productName,
-        eventTime: first.eventTime
-      });
+        productName: bestProductEntry.productName
+      }));
     }
     return { rows, sourceRows: records.length - 1, duplicateRows, totalEstComm: rows.reduce((sum, r) => sum + r.totalCommission, 0) };
   }
-  return { parse, readRecords, money, reportTime };
+  return { parse, readRecords, money, reportTime, parseSalesTime };
 });

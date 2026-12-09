@@ -151,7 +151,8 @@ function registerWebhookCronRoutes(app, deps) {
     '-'
   ]);
   const ACCESSTRADE_CAMPAIGN_MERCHANTS = {
-    '6648523843406889655': 'tiktok_cps'
+    '6648523843406889655': 'tiktok_cps',
+    '3501': 'tiktok_cps'
   };
 
   function sanitizeWebhookString(raw, disallowedSet = DISALLOWED_GENERIC_LITERALS) {
@@ -384,6 +385,17 @@ function registerWebhookCronRoutes(app, deps) {
               effectiveStatus = agg.status;
               effectiveAmount = agg.orderAmount;
               effectiveCommission = agg.grossCommission;
+              // Never let a stale pending reward=0 postback clobber a positive commission
+              // that was already reconciled from AccessTrade /v1/order-list.
+              if (
+                effectiveStatus === 'pending' &&
+                itemStatus === 'pending' &&
+                effectiveCommission === 0 &&
+                latestExisting?.status === 'pending' &&
+                Number(latestExisting.grossCommission || 0) > 0
+              ) {
+                effectiveCommission = Math.round(Number(latestExisting.grossCommission || 0));
+              }
             }
 
             order = upsertNetworkOrder(db, {

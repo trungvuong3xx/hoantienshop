@@ -294,6 +294,11 @@ async function run() {
       'Naive AccessTrade ISO time must parse as UTC+7'
     );
     assert.strictEqual(
+      parseAccessTradeTimestamp('2026/12/09 08:45:34'),
+      Date.parse('2026-12-09T01:45:34Z'),
+      'Slash-delimited AccessTrade sales_time must parse as UTC+7'
+    );
+    assert.strictEqual(
       parseAccessTradeTimestamp('2026-12-05T04:12:22Z'),
       Date.parse('2026-12-05T04:12:22Z'),
       'Explicit Z timestamp must stay UTC'
@@ -310,6 +315,7 @@ async function run() {
     // 6. AccessTrade API: ISO format (no ms) & /v1/transactions grouping
     // ------------------------------------------------------------
     let capturedOrderListUrl = '';
+    const beforeFetchMs = Date.now();
     await fetchAccessTradeOrders('test_key', 7, {
       fetchFn: async (u) => {
         capturedOrderListUrl = String(u);
@@ -319,6 +325,42 @@ async function run() {
     const parsedUrl = new URL(capturedOrderListUrl);
     assert.ok(!/\.\d{3}Z$/.test(parsedUrl.searchParams.get('since') || ''), 'since must not have .xxx ms');
     assert.ok(!/\.\d{3}Z$/.test(parsedUrl.searchParams.get('until') || ''), 'until must not have .xxx ms');
+    const untilMs = Date.parse(parsedUrl.searchParams.get('until') || '');
+    assert.ok(
+      untilMs >= beforeFetchMs + 7 * 3600 * 1000,
+      'until must include +8h VN timezone buffer to prevent 7h blind spot (BUG-030)'
+    );
+
+    // 6B. BUG-030: campaign_id=3501 maps to tiktok_cps & stale pending reward=0 postback does not wipe synced commission
+    const sn3501 = `587673430258_${suffix}`.toUpperCase();
+    const pb3501Res = await fetch(
+      `${base}/api/webhooks/accesstrade?token=${encodeURIComponent(process.env.POSTBACK_TOKEN)}` +
+      `&order_id=${sn3501}&transaction_id=500011466&utm_source=${encodeURIComponent(clickId)}` +
+      `&reward=0.0&product_price=232320.0&quantity=1&status=0&campaign_id=3501&product_id=1736070303334827433&sales_time=${encodeURIComponent('2026-12-09 08:45:34')}`
+    );
+    assert.strictEqual(pb3501Res.status, 200);
+    const ord3501 = ensureDbLoaded().orders.find((o) => o.orderSn === sn3501);
+    assert.strictEqual(ord3501.merchant, 'tiktok_cps', 'campaign_id=3501 must resolve merchant=tiktok_cps');
+    // Simulate /v1/order-list updating grossCommission to 6708
+    upsertNetworkOrder(ensureDbLoaded(), {
+      orderSn: sn3501,
+      rawSubId: clickId,
+      grossCommission: 6708,
+      orderAmount: 243936,
+      status: 'pending',
+      platform: 'tiktok',
+      eventTime: Date.parse('2026-12-09T12:59:28+07:00'),
+      merchant: 'tiktok_cps'
+    });
+    // Now a delayed bonus pending postback arrives with stale reward=0.0 -> must NOT clobber 6708 back to 0!
+    const pb3501BonusRes = await fetch(
+      `${base}/api/webhooks/accesstrade?token=${encodeURIComponent(process.env.POSTBACK_TOKEN)}` +
+      `&order_id=${sn3501}&transaction_id=500011462&utm_source=${encodeURIComponent(clickId)}` +
+      `&reward=0.0&product_price=11616.0&quantity=1&status=0&campaign_id=3501&product_id=1736070303334827433_bonus&sales_time=${encodeURIComponent('2026-12-09 08:45:34')}`
+    );
+    assert.strictEqual(pb3501BonusRes.status, 200);
+    const ord3501After = ensureDbLoaded().orders.find((o) => o.orderSn === sn3501);
+    assert.strictEqual(ord3501After.grossCommission, 6708, 'Stale reward=0 pending postback must not clobber synced commission 6708');
 
     assert.strictEqual(typeof fetchAccessTradeTransactions, 'function', 'fetchAccessTradeTransactions must be exported');
     const txGrouped = await fetchAccessTradeTransactions('test_key', 7, {
