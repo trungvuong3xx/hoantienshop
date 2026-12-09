@@ -145,7 +145,13 @@
     setDelta('anDeltaVisitors', d.uniqueVisitorsPct, `${k.newVisitors ?? 0} mới / ${k.returningVisitors ?? 0} quay lại`);
     setDelta('anDeltaPageViews', d.pageViewsPct, `${k.avgPagesPerSession ?? 0} trang/phiên`);
     setDelta('anDeltaSessions', d.sessionsPct);
-    setDelta('anDeltaClicks', d.validClicksPct);
+    const wvParts = [];
+    if (Number(k.tiktokWebViewClicks || 0) > 0) {
+      wvParts.push(`TikTok WebView: ${k.tiktokWebViewClicks}/${k.tiktokClicks ?? 0}`);
+    } else if (Number(k.webViewClicks || 0) > 0) {
+      wvParts.push(`${k.webViewClicks} từ WebView`);
+    }
+    setDelta('anDeltaClicks', d.validClicksPct, wvParts.join(' • '));
 
     const list = data.sources || [];
     if (sourcesStrip) {

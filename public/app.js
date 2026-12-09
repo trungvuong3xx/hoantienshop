@@ -590,7 +590,7 @@ function ensureAdminAssetsLoaded() {
     loadScript('/tiktokReply.js?v=2'),
     loadScript('/adminMobile.js?v=6'),
     loadScript('/adminSettingsHub.js?v=3'),
-    loadScript('/adminAnalytics.js?v=1')
+    loadScript('/adminAnalytics.js?v=2')
   ]).then(() => true);
 
   return adminAssetsPromise;
@@ -1884,14 +1884,21 @@ function renderRecentClicksList() {
         : c.productId
         ? `<span class="recent-click-product is-fallback">Mã sản phẩm: ${escapeHtml(c.productId)}</span>`
         : '';
+      const ticketBtnHtml =
+        c.platform === 'tiktok' && c.stage === 'clicked'
+          ? `<button type="button" class="recent-click-claim-btn" data-copy-tiktok-ticket="${escapeHtml(c.clickId)}" data-ticket-product="${escapeHtml(c.productName || c.productId || '')}" data-ticket-time="${escapeHtml(c.createdAt || '')}" title="Sao chép mẫu gửi tra soát đơn TikTok thiếu sau 24–48h">Mẫu tra soát</button>`
+          : '';
       return `<li class="recent-click-item">
         <div class="recent-click-top"><span class="platform-pill ${c.platform === 'tiktok' ? 'tiktok' : 'shopee'}">${plat}</span><span class="recent-click-time">${escapeHtml(formatClickTimeAgo(c.createdAt))}</span></div>
         ${productHtml}
         <span class="recent-click-stage ${stage.cls}">${stage.text}</span>
-        <button type="button" class="recent-click-code-btn" data-copy-click-id="${escapeHtml(c.clickId)}" title="Bấm để sao chép mã lượt bấm">
-          <code class="recent-click-code">${escapeHtml(c.clickId)}</code>
-          <span class="recent-click-copy-tag">Sao chép</span>
-        </button>
+        <div class="recent-click-actions">
+          <button type="button" class="recent-click-code-btn" data-copy-click-id="${escapeHtml(c.clickId)}" title="Bấm để sao chép mã lượt bấm">
+            <code class="recent-click-code">${escapeHtml(c.clickId)}</code>
+            <span class="recent-click-copy-tag">Sao chép</span>
+          </button>
+          ${ticketBtnHtml}
+        </div>
       </li>`;
     })
     .join('')}</ul>${toggleBtnHtml}`;
@@ -1918,6 +1925,27 @@ document.getElementById('recentClicksBody')?.addEventListener('click', (e) => {
   if (toggleBtn) {
     recentClicksState.expanded = !recentClicksState.expanded;
     renderRecentClicksList();
+    return;
+  }
+  const ticketBtn = e.target?.closest?.('[data-copy-tiktok-ticket]');
+  if (ticketBtn) {
+    const clickId = ticketBtn.getAttribute('data-copy-tiktok-ticket') || '';
+    const prod = ticketBtn.getAttribute('data-ticket-product') || '';
+    const createdAt = ticketBtn.getAttribute('data-ticket-time') || '';
+    const timeLabel = createdAt ? new Date(createdAt).toLocaleString('vi-VN') : '';
+    const userCode = currentUser?.code || '';
+    const tpl = [
+      '[TRA SOÁT ĐƠN TIKTOK THIẾU]',
+      `- Mã tài khoản: ${userCode || '(điền mã TV)'}`,
+      `- Mã lượt bấm (clickId): ${clickId}`,
+      `- Sản phẩm: ${prod || '(điền tên SP)'}`,
+      `- Thời gian bấm link: ${timeLabel || '(điền giờ bấm)'}`,
+      '- Mã đơn TikTok: (điền mã đơn 18 số)',
+      '- Ảnh chụp chi tiết đơn hàng: (đính kèm khi gửi Zalo CSKH)'
+    ].join('\n');
+    if (typeof copyText === 'function') {
+      void copyText(tpl, 'Đã chép mẫu tra soát! Hãy gửi kèm Mã đơn + ảnh đơn qua Zalo CSKH.');
+    }
     return;
   }
   const copyBtn = e.target?.closest?.('[data-copy-click-id]');
@@ -2346,6 +2374,8 @@ async function handleGetCashbackLink(rawOptions) {
 
           const safeThumbUrl = safeHttpsUrl(item.imageUrl);
           const safeAffUrl = safeAppOrWebUrl(item.affiliateUrl);
+          const safeOpenAffUrl = safeAppOrWebUrl(item.openAffiliateUrl || item.fullAffiliateUrl || item.affiliateUrl);
+          const isZeroCommTikTok = Boolean(isTikTok && item.estimatedCashback <= 0 && item.hasZeroCommission);
 
           const thumbHtml = safeThumbUrl
             ? `<img src="${safeThumbUrl}" alt="Sản phẩm" class="product-thumb" referrerpolicy="no-referrer" />`
@@ -2362,6 +2392,10 @@ async function handleGetCashbackLink(rawOptions) {
                    <span class="cp-cashback-label">Hoàn tối đa</span>
                    <strong class="cp-cashback-value">+ ${fmtVnd(item.estimatedCashback)}</strong>
                  </div>`
+              : isZeroCommTikTok
+              ? `<div class="cp-cashback-strip is-zero-comm">
+                   <strong class="cp-cashback-value is-zero-comm-text">Sản phẩm này hiện có hoa hồng 0đ</strong>
+                 </div>`
               : `<div class="cp-cashback-strip">
                    <span class="cp-cashback-label">Trạng thái hoàn tiền</span>
                    <strong class="cp-cashback-value">Có hoàn tiền</strong>
@@ -2375,15 +2409,17 @@ async function handleGetCashbackLink(rawOptions) {
               ? 'Sản phẩm Shopee'
               : 'Sản phẩm TikTok Shop';
 
-          const ctaButtonHtml = safeAffUrl
-            ? `<a href="${safeAffUrl}" target="_blank" rel="noopener" class="btn ${isAuthenticated ? 'btn-cta' : 'btn-cta is-guest-cta'} btn-open-aff btn-icon-svg">
+          const ctaButtonHtml = safeOpenAffUrl
+            ? `<a href="${safeOpenAffUrl}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" class="btn ${isAuthenticated ? 'btn-cta' : 'btn-cta is-guest-cta'} btn-open-aff btn-icon-svg">
                  ${UI_ICONS.shoppingCart}
                  <span>${isAuthenticated ? `${openAppBtnText} (Mua ngay)` : `Tiếp tục mở ${isShopee ? 'Shopee' : isTikTok ? 'TikTok' : 'app'} (Không hoàn tiền)`}</span>
                </a>`
             : `<div style="color:#dc2626;font-size:13px;padding:8px 0;">Không thể tạo liên kết mở app cho sản phẩm này.</div>`;
 
           const topStatusBadgeHtml = isAuthenticated
-            ? `<span class="valid-badge inline-icon-row">${UI_ICONS.checkCircle}<span>Sẵn sàng mua nhận hoàn tiền</span></span>`
+            ? isZeroCommTikTok
+              ? `<span class="valid-badge is-zero-comm-badge inline-icon-row">${UI_ICONS.alertTriangle}<span>Hoa hồng 0đ</span></span>`
+              : `<span class="valid-badge inline-icon-row">${UI_ICONS.checkCircle}<span>Sẵn sàng mua nhận hoàn tiền</span></span>`
             : `<span class="valid-badge is-guest-warning inline-icon-row">${UI_ICONS.alertTriangle}<span>Chưa đăng nhập — Không tính hoàn</span></span>`;
 
           const webviewHintHtml =
@@ -2474,7 +2510,8 @@ async function handleGetCashbackLink(rawOptions) {
       void loadCrossPlatformComparison(targetPlatform, {
         productName: rawPrimaryTitle,
         price: Number(primaryItem.price || 0),
-        estimatedCashback: Number(primaryItem.estimatedCashback || 0)
+        estimatedCashback: Number(primaryItem.estimatedCashback || 0),
+        hasZeroCommission: Boolean(primaryItem.hasZeroCommission)
       });
     } else {
       resetTikTokComparison();
@@ -2500,6 +2537,25 @@ let tiktokCompareAbortController = null;
 let tiktokCompareRenderSeq = 0;
 const inFlightTikTokCompareLinks = new Set();
 const createdTikTokCompareLinks = new Map();
+const AFFILIATE_LINK_CACHE_TTL_MS = 15 * 60 * 1000;
+
+function preOpenSafeAffiliateTab() {
+  if (typeof window === 'undefined' || isInAppWebView()) return null;
+  try {
+    const win = window.open('', '_blank');
+    if (win) {
+      try { win.opener = null; } catch (_) {}
+    }
+    return win || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function getSafeGoPath(rawGoUrl) {
+  const s = String(rawGoUrl || '').trim();
+  return /^\/go\/[A-Za-z0-9_-]{4,64}$/.test(s) ? s : '';
+}
 
 const TIKTOK_COMPARE_DISCLAIMER =
   'Giá và tiền hoàn được tính theo giá bán công khai và hoa hồng dự kiến tại thời điểm tra cứu. Chưa bao gồm voucher cá nhân, mã giảm giá riêng hoặc ưu đãi trong tài khoản của bạn. Tiền hoàn thực tế phụ thuộc vào điều kiện ghi nhận đơn hàng và đối soát của nền tảng.';
@@ -2615,6 +2671,31 @@ function renderTikTokComparisonResults(data, sourceItem, targetPlatform = 'tikto
 
   const best = data?.bestComparison || null;
   const bestId = best?.bestTikTokProductId || best?.bestProductId || items[0]?.productId || items[0]?.itemId || '';
+  const sourceHasZeroComm = Boolean(sourceItem?.hasZeroCommission);
+  const hasShopeeCashbackMatch =
+    ui.isShopee && items.some((p) => Number(p.estimatedCashback || 0) > 0);
+  const isShopeeFavorable = Boolean(
+    ui.isShopee &&
+    (
+      (sourceHasZeroComm && hasShopeeCashbackMatch) ||
+      (best && (
+        best.status === 'shopee_cheaper' ||
+        best.status === 'target_cheaper' ||
+        best.status === 'similar' ||
+        best.status === 'same'
+      ))
+    )
+  );
+  const shopeeSwitchBannerHtml = isShopeeFavorable
+    ? `<div class="tt-compare-shopee-switch-banner ${sourceHasZeroComm ? 'is-zero-source' : ''}">
+         ${UI_ICONS.checkCircle}
+         <span>${
+           sourceHasZeroComm
+             ? 'Gợi ý chuyển sang <strong>Shopee</strong> — có hoàn tiền &amp; tỷ lệ ghi nhận đơn ổn định hơn'
+             : 'Gợi ý: Mua bên <strong>Shopee</strong> tỷ lệ ghi nhận đơn cao &amp; ổn định hơn'
+         }</span>
+       </div>`
+    : '';
 
   const formatCompareTime = (isoStr) => {
     if (!isoStr) return '';
@@ -2686,8 +2767,10 @@ function renderTikTokComparisonResults(data, sourceItem, targetPlatform = 'tikto
         : fmtVnd(prod.price);
       const cashbackText = prod.estimatedCashback > 0 ? `+ ${fmtVnd(prod.estimatedCashback)}` : '0đ';
 
+      const isShopeeSwitchPick = Boolean(isShopeeFavorable && bestId === pid);
+
       return `
-        <div class="tt-compare-card ${isBestDeal ? 'is-best-deal' : ''}" data-tt-product-id="${escapeHtml(pid)}">
+        <div class="tt-compare-card ${isBestDeal ? 'is-best-deal' : ''} ${isShopeeSwitchPick ? 'is-shopee-switch-pick' : ''}" data-tt-product-id="${escapeHtml(pid)}">
           <div class="tt-compare-card-top">
             ${thumbHtml}
             <div class="tt-compare-meta">
@@ -2740,6 +2823,7 @@ function renderTikTokComparisonResults(data, sourceItem, targetPlatform = 'tikto
       <div class="tt-compare-header-top">
         <span class="tt-compare-plat-pill is-${ui.badgeClass}">${ui.platformIcon}<span>${ui.platformName}</span></span>
       </div>
+      ${shopeeSwitchBannerHtml}
     </div>
     <div class="tt-compare-grid">${cardsHtml}</div>
     <p class="tt-compare-disclaimer">
@@ -2788,12 +2872,20 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
 
   const sessionKey = `${targetPlatform}:${cleanId}:${authToken ? currentUser?.id || 'auth' : 'guest'}`;
 
-  // Reuse already-generated affiliate link for the same product & auth state in this session
-  const cachedAffUrl = createdTikTokCompareLinks.get(sessionKey);
+  // Reuse already-generated affiliate link for the same product & auth state within 15-min TTL
+  const cachedEntry = createdTikTokCompareLinks.get(sessionKey);
+  const cachedAffUrl =
+    cachedEntry && Date.now() - Number(cachedEntry.createdAt || 0) < AFFILIATE_LINK_CACHE_TTL_MS
+      ? cachedEntry.url
+      : '';
+  if (cachedEntry && !cachedAffUrl) {
+    createdTikTokCompareLinks.delete(sessionKey);
+  }
   if (cachedAffUrl) {
     const rawCached = safeAppOrWebUrl(cachedAffUrl, true);
-    if (rawCached) {
-      window.open(rawCached, '_blank', 'noopener');
+    const cachedOpenTarget = getSafeGoPath(cachedEntry?.goUrl) || rawCached;
+    if (cachedOpenTarget) {
+      window.open(cachedOpenTarget, '_blank', 'noopener,noreferrer');
       showToast(`Đang mở sản phẩm ${ui.platformName} qua link hoàn tiền!`);
       return;
     }
@@ -2805,6 +2897,7 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
   btnEl.disabled = true;
   btnEl.textContent = 'Đang tạo link hoàn tiền...';
   if (feedbackEl) feedbackEl.innerHTML = '';
+  const preWin = preOpenSafeAffiliateTab();
 
   try {
     const reqBody = ui.isShopee
@@ -2829,16 +2922,38 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
     });
 
     const rawAffUrl = safeAppOrWebUrl(res?.affiliateUrl, true);
+    const rawOpenAffUrl = safeAppOrWebUrl(res?.openAffiliateUrl, true) || rawAffUrl;
+    const safeGoPath = getSafeGoPath(res?.goUrl);
     if (!res?.ok || !rawAffUrl) {
       throw new Error(res?.error || `Không thể tạo link Affiliate ${ui.platformName} hợp lệ.`);
     }
 
-    createdTikTokCompareLinks.set(sessionKey, rawAffUrl);
+    createdTikTokCompareLinks.set(sessionKey, {
+      url: rawOpenAffUrl,
+      goUrl: safeGoPath,
+      createdAt: Date.now()
+    });
     if (capturedSeq !== tiktokCompareRenderSeq) {
+      if (preWin && !preWin.closed) {
+        try { preWin.close(); } catch (_) {}
+      }
       return;
     }
 
-    const opened = window.open(rawAffUrl, '_blank', 'noopener');
+    const openTargetUrl = safeGoPath || rawOpenAffUrl;
+    let opened = false;
+    if (preWin && !preWin.closed) {
+      try {
+        preWin.location.replace(openTargetUrl);
+        opened = true;
+      } catch (_) {
+        opened = false;
+      }
+    }
+    if (!opened) {
+      opened = Boolean(window.open(openTargetUrl, '_blank', 'noopener,noreferrer'));
+    }
+    const safeOpenUrlHtml = escapeHtml(openTargetUrl);
     const safeAffUrlHtml = escapeHtml(rawAffUrl);
     const guestHintHtml =
       res.isLoggedIn === false
@@ -2848,7 +2963,7 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
     if (feedbackEl) {
       feedbackEl.innerHTML = `
         <div class="tt-compare-ready-links ${!opened ? 'is-highlight' : ''}">
-          <a href="${safeAffUrlHtml}" target="_blank" rel="noopener" class="tt-compare-open-now">${ui.openNowText}</a>
+          <a href="${safeOpenUrlHtml}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" class="tt-compare-open-now">${ui.openNowText}</a>
           <button type="button" class="tt-compare-copy-btn" data-copy="${safeAffUrlHtml}" data-copy-msg="${ui.copyMsg}">Sao chép</button>
         </div>
         ${guestHintHtml}
@@ -2861,6 +2976,9 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
       showToast(`Đã tạo link ${ui.platformName}! Bấm "${ui.openNowText}" để mở ngay.`);
     }
   } catch (err) {
+    if (preWin && !preWin.closed) {
+      try { preWin.close(); } catch (_) {}
+    }
     if (capturedSeq !== tiktokCompareRenderSeq) {
       return;
     }
@@ -10140,11 +10258,19 @@ renderRecentConvertedLinks();
 
     const sessionKey = `${uid}:${authToken ? currentUser?.id || 'auth' : 'guest'}`;
 
-    const cachedUrl = createdDealLinks.get(sessionKey);
+    const cachedDealEntry = createdDealLinks.get(sessionKey);
+    const cachedUrl =
+      cachedDealEntry && Date.now() - Number(cachedDealEntry.createdAt || 0) < AFFILIATE_LINK_CACHE_TTL_MS
+        ? cachedDealEntry.url
+        : '';
+    if (cachedDealEntry && !cachedUrl) {
+      createdDealLinks.delete(sessionKey);
+    }
     if (cachedUrl) {
       const rawCached = safeAppOrWebUrl(cachedUrl, true);
-      if (rawCached) {
-        window.open(rawCached, '_blank', 'noopener');
+      const cachedOpenTarget = getSafeGoPath(cachedDealEntry?.goUrl) || rawCached;
+      if (cachedOpenTarget) {
+        window.open(cachedOpenTarget, '_blank', 'noopener,noreferrer');
         showToast(`Đang mở sản phẩm ${platName} qua link hoàn tiền!`);
         return;
       }
@@ -10155,6 +10281,7 @@ renderRecentConvertedLinks();
     btnEl.disabled = true;
     btnEl.textContent = 'Đang tạo link...';
     if (feedbackEl) feedbackEl.innerHTML = '';
+    const preWin = preOpenSafeAffiliateTab();
 
     try {
       const body = isShopee
@@ -10180,13 +10307,31 @@ renderRecentConvertedLinks();
       });
 
       const rawUrl = safeAppOrWebUrl(res?.affiliateUrl, true);
+      const rawOpenUrl = safeAppOrWebUrl(res?.openAffiliateUrl, true) || rawUrl;
+      const safeGoPath = getSafeGoPath(res?.goUrl);
       if (!res?.ok || !rawUrl) {
         throw new Error(res?.error || `Không thể tạo link hoàn tiền ${platName}.`);
       }
 
-      createdDealLinks.set(sessionKey, rawUrl);
-      const opened = window.open(rawUrl, '_blank', 'noopener');
-      const safeUrlHtml = escapeHtml(rawUrl);
+      createdDealLinks.set(sessionKey, {
+        url: rawOpenUrl,
+        goUrl: safeGoPath,
+        createdAt: Date.now()
+      });
+      const openTargetUrl = safeGoPath || rawOpenUrl;
+      let opened = false;
+      if (preWin && !preWin.closed) {
+        try {
+          preWin.location.replace(openTargetUrl);
+          opened = true;
+        } catch (_) {
+          opened = false;
+        }
+      }
+      if (!opened) {
+        opened = Boolean(window.open(openTargetUrl, '_blank', 'noopener,noreferrer'));
+      }
+      const safeUrlHtml = escapeHtml(openTargetUrl);
       const guestNote =
         res.isLoggedIn === false
           ? '<div class="hd-guest-note">⚠️ Chưa đăng nhập — <button type="button" class="inline-link" data-open-auth="login">Đăng nhập</button> để được hoàn tiền.</div>'
@@ -10194,7 +10339,7 @@ renderRecentConvertedLinks();
 
       if (feedbackEl) {
         feedbackEl.innerHTML = `
-          <a href="${safeUrlHtml}" target="_blank" rel="noopener" class="hd-open-now ${!opened ? 'is-highlight' : ''}">Mở ${platName} ngay</a>
+          <a href="${safeUrlHtml}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" class="hd-open-now ${!opened ? 'is-highlight' : ''}">Mở ${platName} ngay</a>
           ${guestNote}
         `;
       }
@@ -10204,6 +10349,9 @@ renderRecentConvertedLinks();
           : `Đã tạo link! Bấm "Mở ${platName} ngay" bên dưới.`
       );
     } catch (err) {
+      if (preWin && !preWin.closed) {
+        try { preWin.close(); } catch (_) {}
+      }
       const msg = err?.message || `Không thể tạo link ${platName} lúc này.`;
       if (feedbackEl) feedbackEl.innerHTML = `<div class="hd-err-note">${escapeHtml(msg)}</div>`;
       showToast(msg);

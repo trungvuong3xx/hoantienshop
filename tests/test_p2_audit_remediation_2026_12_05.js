@@ -455,8 +455,8 @@ async function run() {
   assert.ok(indexHtml.includes('<noscript><link href="https://fonts.googleapis.com'), 'index.html must provide noscript font fallback');
   assert.ok(faqJs.includes('role="tab"') && faqJs.includes('aria-selected='), 'faq.js category pills must use role=tab + aria-selected');
   assert.ok(!appJs.includes('api.qrserver.com'), 'app.js must generate Referral QR offline without api.qrserver.com');
-  assert.ok(appJs.includes("loadScript('/adminAnalytics.js?v=1')"), 'app.js must lazy-load adminAnalytics.js');
-  assert.ok(appJs.includes("'/faq.js?v=1.0.1'"), 'app.js must lazy-load faq.js');
+  assert.ok(/loadScript\(['"]\/adminAnalytics\.js\?v=\d+['"]\)/.test(appJs), 'app.js must lazy-load adminAnalytics.js');
+  assert.ok(/['"]\/faq\.js\?v=[\d.]+['"]/.test(appJs), 'app.js must lazy-load faq.js');
   assert.ok(appJs.lastIndexOf('initBoot()') > appJs.lastIndexOf('lastNotifSyncAt'), 'initBoot() must be invoked at bottom of app.js');
 
   // Verify zero unlabeled visible inputs in index.html
@@ -479,8 +479,9 @@ async function run() {
   assert.ok(manifest.icons.every((ic) => ic.purpose !== 'any maskable'), 'Manifest must separate any and maskable purposes');
   assert.ok(manifest.icons.some((ic) => ic.purpose === 'any') && manifest.icons.some((ic) => ic.purpose === 'maskable'));
 
-  // PWA v85 exact SHELL_ASSETS parity
-  assert.ok(swJs.includes("CACHE_NAME = 'lila-pwa-v85'"), 'sw.js must be bumped to lila-pwa-v85');
+  // PWA v85+ exact SHELL_ASSETS parity
+  const swVerMatch = swJs.match(/CACHE_NAME\s*=\s*['"]lila-pwa-v(\d+)['"]/);
+  assert.ok(swVerMatch && Number(swVerMatch[1]) >= 85, 'sw.js must be bumped to >= lila-pwa-v85');
   assert.ok(swJs.includes("'/adminAnalytics.js'") && swJs.includes("'/faq.js'") && swJs.includes("'/leaderboardShare.js'"));
   const htmlAssets = [...indexHtml.matchAll(/(?:href|src)="(\/[^"]+\?v=[^"]+)"/g)].map((m) => m[1]);
   for (const asset of htmlAssets) {

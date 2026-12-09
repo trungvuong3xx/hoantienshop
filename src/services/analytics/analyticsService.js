@@ -171,12 +171,16 @@ function parseUserAgentInfo(uaStr = '') {
   if (/Zalo/i.test(ua)) browser = 'Zalo WebView';
   else if (/FBAN|FBAV|FB_IAB/i.test(ua)) browser = 'Facebook WebView';
   else if (/BytedanceWebview|musical_ly|TikTok/i.test(ua)) browser = 'TikTok WebView';
+  else if (/Instagram/i.test(ua)) browser = 'Instagram WebView';
+  else if (/\bLine\//i.test(ua)) browser = 'Line WebView';
+  else if (/MicroMessenger/i.test(ua)) browser = 'WeChat WebView';
   else if (/Edg\//i.test(ua)) browser = 'Edge';
   else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
   else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
   else if (/Firefox\//i.test(ua)) browser = 'Firefox';
 
-  return { isBot, deviceType, os, browser };
+  const isInAppWebView = /WebView/i.test(browser);
+  return { isBot, deviceType, os, browser, isInAppWebView };
 }
 
 /**
@@ -817,7 +821,9 @@ async function _computeAnalyticsOverview(opts) {
           COUNT(*) FILTER (WHERE ae.event_type IN ('affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE)::int AS affiliate_clicks,
           COUNT(*) FILTER (WHERE ae.event_type = 'affiliate_outbound_click' AND ae.is_valid = TRUE)::int AS outbound_clicks,
           COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE AND ae.platform = 'shopee')::int AS shopee_clicks,
-          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE AND ae.platform = 'tiktok')::int AS tiktok_clicks
+          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE AND ae.platform = 'tiktok')::int AS tiktok_clicks,
+          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE AND COALESCE(s.browser, '') ILIKE '%WebView%')::int AS webview_clicks,
+          COUNT(*) FILTER (WHERE ae.event_type IN ('product_click', 'affiliate_click', 'affiliate_link_created') AND ae.is_valid = TRUE AND ae.platform = 'tiktok' AND COALESCE(s.browser, '') ILIKE '%WebView%')::int AS tiktok_webview_clicks
         FROM analytics_events ae
         ${evJoin}
         WHERE ${evWhere}`,
@@ -918,7 +924,9 @@ async function _computeAnalyticsOverview(opts) {
         affiliateClicks: e.affiliate_clicks || 0,
         outboundClicks: e.outbound_clicks || 0,
         shopeeClicks: e.shopee_clicks || 0,
-        tiktokClicks: e.tiktok_clicks || 0
+        tiktokClicks: e.tiktok_clicks || 0,
+        webViewClicks: e.webview_clicks || 0,
+        tiktokWebViewClicks: e.tiktok_webview_clicks || 0
       },
       deltas: {
         uniqueVisitorsPct: calcDeltaPct(uniqueVisitors, ps.unique_visitors || 0),
@@ -982,6 +990,13 @@ async function _computeAnalyticsOverview(opts) {
     srcMap.set(s.trafficSource, cur);
   }
 
+  const isWebViewClick = (ev) => {
+    const sess = memSessions.get(ev.sessionId);
+    return Boolean(sess && !sess.isBot && /WebView/i.test(String(sess.browser || '')));
+  };
+  const webViewClicks = validClicks.filter(isWebViewClick).length;
+  const tiktokWebViewClicks = validClicks.filter((e) => e.platform === 'tiktok' && isWebViewClick(e)).length;
+
   return {
     range: opts.range,
     rangeDays: opts.rangeDays,
@@ -995,7 +1010,9 @@ async function _computeAnalyticsOverview(opts) {
       validClicks: validClicks.length,
       affiliateClicks: validClicks.filter((e) => e.eventType === 'affiliate_click').length,
       shopeeClicks: validClicks.filter((e) => e.platform === 'shopee').length,
-      tiktokClicks: validClicks.filter((e) => e.platform === 'tiktok').length
+      tiktokClicks: validClicks.filter((e) => e.platform === 'tiktok').length,
+      webViewClicks,
+      tiktokWebViewClicks
     },
     sources: [...srcMap.values()]
       .map((x) => ({ source: x.source, visitors: x.visitors.size, sessions: x.sessions, clicks: x.clicks }))

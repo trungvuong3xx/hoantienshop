@@ -3066,11 +3066,24 @@ function registerCashbackRoutes(app) {
         } else {
           item.estimatedCashback = 0;
         }
+        item.hasZeroCommission = Boolean(
+          item.platform === 'tiktok' &&
+          item.hasMeta !== false &&
+          Number(item.commission || 0) <= 0 &&
+          Number(item.commissionRate || 0) <= 0
+        );
 
         if (item.status === 'success' && item.clickId) {
           if (!Array.isArray(db.clicks)) {
             db.clicks = [];
           }
+          // For TikTok, skip the redundant shorten.asia redirect hop when opening the app directly
+          const directOpenUrl =
+            item.platform === 'tiktok'
+              ? (item.fullAffiliateUrl || item.affiliateUrl)
+              : item.affiliateUrl;
+          item.openAffiliateUrl = directOpenUrl;
+          item.goUrl = `/go/${encodeURIComponent(item.clickId)}`;
           const clickRecord = {
             clickId: item.clickId,
             userId: authUser ? authUser.id : null,
@@ -3081,7 +3094,7 @@ function registerCashbackRoutes(app) {
             cleanUrl: item.cleanUrl,
             productId: item.productId || null,
             productName: String(item.productName || '').trim().slice(0, 180),
-            affiliateUrl: item.affiliateUrl,
+            affiliateUrl: directOpenUrl,
             createdAt: new Date().toISOString()
           };
           newClicks.push(clickRecord);
@@ -3248,6 +3261,7 @@ function registerCashbackRoutes(app) {
         subId: clickId
       });
 
+      const directTikTokUrl = atRes.fullAffiliateUrl || atRes.affiliateUrl;
       const clickRecord = {
         clickId,
         userId: authUser ? authUser.id : null,
@@ -3266,7 +3280,7 @@ function registerCashbackRoutes(app) {
           verified?.title ||
           ''
         ).trim().slice(0, 180),
-        affiliateUrl: atRes.affiliateUrl,
+        affiliateUrl: directTikTokUrl,
         createdAt: new Date().toISOString()
       };
       await appendClickRecords([clickRecord]);
@@ -3291,6 +3305,8 @@ function registerCashbackRoutes(app) {
         productId: atRes.productId || cleanProductId,
         clickId,
         affiliateUrl: atRes.affiliateUrl,
+        openAffiliateUrl: directTikTokUrl,
+        goUrl: `/go/${encodeURIComponent(clickId)}`,
         isLoggedIn: Boolean(authUser)
       });
     } catch (err) {
@@ -3500,6 +3516,7 @@ function registerCashbackRoutes(app) {
         productId: cleanItemId,
         clickId,
         affiliateUrl: conv.affiliateUrl,
+        goUrl: `/go/${encodeURIComponent(clickId)}`,
         isLoggedIn: Boolean(authUser)
       });
     } catch (err) {

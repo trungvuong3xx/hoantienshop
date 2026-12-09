@@ -83,6 +83,7 @@ async function processSingleUrl(originalUrl, config = {}) {
         price: conv.price || 0,
         commissionRate: conv.commissionRate || 0,
         commission: conv.commission || 0,
+        hasMeta: Boolean(conv.hasMeta),
         affiliateUrl: conv.affiliateUrl,
         fullAffiliateUrl: conv.fullAffiliateUrl,
         usedMethod: conv.usedMethod,

@@ -1,8 +1,8 @@
 // Service Worker for LiLa PWA
-const CACHE_NAME = 'lila-pwa-v85';
+const CACHE_NAME = 'lila-pwa-v86';
 const OFFLINE_URL = '/offline.html';
 // Lean customer shell assets; admin & secondary assets are lazy-loaded and cached on demand.
-const SHELL_ASSETS = ["/","/styles.css?v=2.9.59","/selectPopup.css?v=6","/analytics.js?v=1.0.4","/loyaltyRewards.js?v=2.0.2","/sessionManager.js?v=1.0.3","/app.js?v=2.9.58","/selectPopup.js?v=5"];
+const SHELL_ASSETS = ["/","/styles.css?v=2.9.60","/selectPopup.css?v=6","/analytics.js?v=1.0.5","/loyaltyRewards.js?v=2.0.2","/sessionManager.js?v=1.0.3","/app.js?v=2.9.59","/selectPopup.js?v=5"];
 const OFFLINE_ASSETS = ['/offline.js', '/icon.svg'];
 const LAZY_ADMIN_PATHS = ['/adminMobile.css', '/csvImport.js', '/tiktokReply.js', '/adminMobile.js', '/adminSettingsHub.js', '/adminAnalytics.js', '/faq.js', '/leaderboardShare.js'];
 

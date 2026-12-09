@@ -1,0 +1,69 @@
+name: Scheduled Order Reconciliation Sync (4h)
+
+on:
+  schedule:
+    # Run every 4 hours (offset at :15 to avoid Vercel 03:00 UTC daily cron overlap)
+    - cron: '15 */4 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sync-orders-cron
+  cancel-in-progress: false
+
+jobs:
+  sync-orders:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger Production Order Sync
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          PRODUCTION_SYNC_URL: ${{ vars.PRODUCTION_SYNC_URL || 'https://hoantiensan.online/api/cron/sync-shopee' }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "::error::Missing required GitHub Actions secret CRON_SECRET."
+            exit 1
+          fi
+
+          node -e '
+          (async () => {
+            const url = process.env.PRODUCTION_SYNC_URL || "https://hoantiensan.online/api/cron/sync-shopee";
+            const secret = process.env.CRON_SECRET;
+            for (let attempt = 1; attempt <= 2; attempt++) {
+              const res = await fetch(url, {
+                method: "GET",
+                headers: {
+                  Authorization: `Bearer ${secret}`,
+                  Accept: "application/json"
+                },
+                signal: AbortSignal.timeout(28000)
+              });
+              const text = await res.text();
+              let json = null;
+              try { json = JSON.parse(text); } catch (_) {}
+              if (res.ok && json && json.status === "ok") {
+                console.log(JSON.stringify({
+                  attempt,
+                  httpStatus: res.status,
+                  status: json.status,
+                  shopeeSynced: json.shopeeSynced ?? 0,
+                  accesstradeSynced: json.accesstradeSynced ?? 0,
+                  accesstradeFetched: json.accesstradeFetched ?? null,
+                  accesstradeSkipped: json.accesstradeSkipped ?? 0,
+                  errors: json.errors || [],
+                  lastAutoSyncAt: json.lastAutoSyncAt || null
+                }, null, 2));
+                process.exit(0);
+              }
+              console.error(`Attempt ${attempt} failed with HTTP ${res.status}:`, json?.error || text.slice(0, 300));
+              if (attempt < 2 && (res.status === 429 || res.status >= 500)) {
+                await new Promise((r) => setTimeout(r, 5000));
+                continue;
+              }
+              process.exit(1);
+            }
+          })().catch((err) => {
+            console.error("Sync request failed:", err?.message || err);
+            process.exit(1);
+          });
+          '

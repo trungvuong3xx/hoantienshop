@@ -14695,3 +14695,70 @@ details.faq-accordion[open] p {
 .adm-an-subtab {
   min-height: 36px;
 }
+
+/* TikTok Zero-Commission Notice, Shopee Switch Recommendation & Missing-Order Ticket Helpers */
+.cp-cashback-strip.is-zero-comm {
+  background: var(--warning-soft, #fffbeb);
+  border: 1px solid #fde68a;
+  justify-content: center;
+}
+.cp-cashback-value.is-zero-comm-text {
+  color: #92400e;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.valid-badge.is-zero-comm-badge {
+  background: var(--warning-soft, #fffbeb);
+  color: #92400e;
+  border: 1px solid #fde68a;
+}
+.tt-compare-shopee-switch-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  color: #9a3412;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.tt-compare-shopee-switch-banner.is-zero-source {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+.tt-compare-card.is-shopee-switch-pick {
+  border-color: var(--shopee, #ee4d2d);
+  box-shadow: 0 4px 14px rgba(238, 77, 45, 0.12);
+}
+.orders-tiktok-claim-tip {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.recent-click-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.recent-click-claim-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid #fed7aa;
+  background: #fff7ed;
+  color: #c2410c;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.recent-click-claim-btn:hover,
+.recent-click-claim-btn:focus-visible {
+  background: #ffedd5;
+}

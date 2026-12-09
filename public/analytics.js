@@ -56,6 +56,10 @@
     const isPwa =
       window.matchMedia?.('(display-mode: standalone)')?.matches ||
       window.navigator?.standalone === true;
+    const isInAppWebView =
+      /\b(Zalo|FBAN|FBAV|FB_IAB|Instagram|Line|MicroMessenger|BytedanceWebview|musical_ly|TikTok)\b/i.test(
+        navigator?.userAgent || ''
+      );
 
     return {
       referrerHost,
@@ -63,7 +67,8 @@
       utmMedium: (params.get('utm_medium') || '').trim().slice(0, 60),
       utmCampaign: (params.get('utm_campaign') || '').trim().slice(0, 80),
       refCode: (params.get('ref') || '').trim().slice(0, 40),
-      isPwa: Boolean(isPwa)
+      isPwa: Boolean(isPwa),
+      isInAppWebView: Boolean(isInAppWebView)
     };
   }
 

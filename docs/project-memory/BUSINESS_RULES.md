@@ -46,9 +46,10 @@
   * Sử dụng **AccessTrade TikTok Shop API v2** (`/v2/tiktokshop_product_feeds/create_link`), truyền đồng thời `sub1 = clickId` và `utm_source = clickId`.
   * **Chặn link Video/Nội dung:** Nếu khách dán link Video/Livestream TikTok, hệ thống từ chối và hướng dẫn lấy link trang chi tiết sản phẩm.
   * **Không fallback sang deeplink mù** khi API v2 lỗi (`054665f`) và từ chối link trả về nếu `aff_url` thiếu `subId` (chống mất đơn).
+  * **Cứng hóa link & chống rớt đơn (`lila-pwa-v86`):** Mở app TikTok dùng trực tiếp `fullAffiliateUrl` (`go.isclix.com`, bỏ hop trung gian `shorten.asia`, chỉ giữ link ngắn cho ô sao chép); toàn bộ nút/link mở sàn gắn `rel="noopener noreferrer" referrerpolicy="no-referrer"` + `/go/:clickId` (`Referrer-Policy: no-referrer`), mở tab đồng bộ chống chặn popup iOS và cache link tối đa 15 phút; sản phẩm có metadata thực tế nhưng hoa hồng `0đ` (`hasZeroCommission`) hiển thị rõ **`Sản phẩm này hiện có hoa hồng 0đ`**; giao diện Đơn hàng nhắc mốc đồng bộ `6–48h` + nút **Mẫu tra soát** 1 chạm cho lượt bấm TikTok chờ đơn.
   * **Nhận đơn 2 lớp:**
     1. Real-time qua AccessTrade Postback (`GET/POST /api/webhooks/accesstrade?token=...&order_id={order_id}&transaction_id={transaction_id}&utm_source={utm_source}&reward={reward}&product_price={product_price}&quantity={quantity}&status={status}&campaign_id={campaign_id}&product_id={product_id}&sales_time={sales_time}`) xác thực bằng `POSTBACK_TOKEN`, tự cộng dồn nhiều transaction (SP chính + bonus) cùng `order_id` qua `network_items` (JSONB). Ping test có `{order_id}` trả `200 { status: 'ok', testPing: true }` không ghi DB.
-    2. Đồng bộ bù qua AccessTrade Publisher API (`/v1/order-list`, 30 ngày gần nhất) qua Cron / nút Sync Admin.
+    2. Đồng bộ bù qua AccessTrade Publisher API (`/v1/order-list`, 30 ngày gần nhất) qua Vercel Cron (`0 3 * * *` UTC), GitHub Actions Cron mỗi 4 giờ (`sync-orders-cron.yml`, `15 */4 * * *`) hoặc nút Sync Admin.
 
 ## 4. So sánh giá 2 chiều Shopee $\leftrightarrow$ TikTok Shop
 * **Kiến trúc:** Facade `src/services/tiktokCompareService.js` $\rightarrow$ Động cơ module `src/services/compare/*`.
@@ -58,6 +59,7 @@
   * **Brand Gate:** Nếu sản phẩm nguồn có tên thương hiệu đặc trưng (`Greenfinger`, `Bebegrow`, `La Roche Posay`...), ứng viên phải khớp thương hiệu.
   * Không trả về `productLink` thô hay `grossCommission` / biên lợi nhuận nội bộ ra public frontend (`f90f086`).
   * Nhãn so sánh thống nhất: **`TikTok Shop rẻ hơn Xđ`**, **`Shopee rẻ hơn Xđ`**, **`Giá tương đương`** (`2c4192a`).
+  * **Gợi ý chuyển sang Shopee (chiều TikTok $\rightarrow$ Shopee):** Khi sản phẩm TikTok nguồn có hoa hồng `0đ` (và Shopee có hoàn tiền) hoặc Shopee rẻ/tương đương, hiển thị banner gợi ý chuyển sang Shopee & làm nổi bật thẻ Shopee tốt nhất.
 
 ## 5. Giới thiệu bạn bè (Referral)
 * Thưởng cố định đơn đầu mặc định: `referralBountyAmount = 10.000đ` (cấu hình trong Admin `0–1.000.000đ`).
