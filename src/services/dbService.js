@@ -1080,7 +1080,7 @@ async function withUserLock(userId, fn, { syncCache = false } = {}) {
   }
 }
 
-const CURRENT_SCHEMA_VERSION = '2026_12_05_p2_v1';
+const CURRENT_SCHEMA_VERSION = '2026_12_09_accesstrade_v1';
 
 /**
  * Runs idempotent PostgreSQL schema & index migrations under a single advisory lock.
@@ -1364,6 +1364,7 @@ async function runPostgresMigrations(pool = pgPool) {
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS reject_reason TEXT;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS boost_applied_vnd BIGINT DEFAULT 0;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS last_assignment_snapshot JSONB;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS network_items JSONB;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_by TEXT;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_at TIMESTAMPTZ;
 
@@ -1925,7 +1926,7 @@ async function batchSyncOrders(client, orders) {
     for (const o of chunk) {
       if (!o || !o.orderSn) continue;
       valuePlaceholders.push(
-        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11}, $${pIdx + 12}, $${pIdx + 13}, $${pIdx + 14}, $${pIdx + 15}, $${pIdx + 16}, $${pIdx + 17}, $${pIdx + 18}, $${pIdx + 19}, $${pIdx + 20}, $${pIdx + 21}, $${pIdx + 22}, $${pIdx + 23}, $${pIdx + 24}, $${pIdx + 25}, $${pIdx + 26}, $${pIdx + 27},         $${pIdx + 28}, $${pIdx + 29}, $${pIdx + 30}, $${pIdx + 31}::jsonb, $${pIdx + 32}, $${pIdx + 33})`
+        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11}, $${pIdx + 12}, $${pIdx + 13}, $${pIdx + 14}, $${pIdx + 15}, $${pIdx + 16}, $${pIdx + 17}, $${pIdx + 18}, $${pIdx + 19}, $${pIdx + 20}, $${pIdx + 21}, $${pIdx + 22}, $${pIdx + 23}, $${pIdx + 24}, $${pIdx + 25}, $${pIdx + 26}, $${pIdx + 27}, $${pIdx + 28}, $${pIdx + 29}, $${pIdx + 30}, $${pIdx + 31}::jsonb, $${pIdx + 32}, $${pIdx + 33}, $${pIdx + 34}::jsonb)`
       );
       params.push(
         o.orderSn,
@@ -1961,9 +1962,10 @@ async function batchSyncOrders(client, orders) {
         Math.max(0, Math.round(Number(o.boostAppliedVnd || 0))),
         o.lastAssignmentSnapshot ? JSON.stringify(o.lastAssignmentSnapshot) : null,
         o.assignedBy || null,
-        o.assignedAt ? new Date(o.assignedAt) : null
+        o.assignedAt ? new Date(o.assignedAt) : null,
+        o.networkItems && typeof o.networkItems === 'object' ? JSON.stringify(o.networkItems) : null
       );
-      pIdx += 34;
+      pIdx += 35;
     }
 
     if (valuePlaceholders.length === 0) continue;
@@ -1976,13 +1978,22 @@ async function batchSyncOrders(client, orders) {
         cashback_rate, locked_cashback_rate, locked_tax_rate, has_custom_cashback,
         claim_pending, claimed_by_user_id, submitted_by_user_id, status_source,
         event_time, clawback_at, created_at, updated_at, claim_verified, claim_rejected, claim_reject_reason,
-        merchant, reject_reason, boost_applied_vnd, last_assignment_snapshot, assigned_by, assigned_at
+        merchant, reject_reason, boost_applied_vnd, last_assignment_snapshot, assigned_by, assigned_at, network_items
       )
       VALUES ${valuePlaceholders.join(', ')}
       ON CONFLICT (platform, order_sn) DO UPDATE SET
         platform = COALESCE(NULLIF(EXCLUDED.platform, ''), orders.platform),
+        click_id = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN COALESCE(NULLIF(EXCLUDED.click_id, ''), orders.click_id)
+          WHEN (orders.click_id IS NULL OR orders.click_id = '' OR LOWER(orders.click_id) IN ('sub1', 'utm_source', 'sub_id', 'clickid', 'guest'))
+            AND EXCLUDED.click_id IS NOT NULL AND EXCLUDED.click_id <> '' THEN EXCLUDED.click_id
+          WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND EXCLUDED.click_id IS NOT NULL AND EXCLUDED.click_id <> '' THEN EXCLUDED.click_id
+          ELSE orders.click_id
+        END,
         product_name = CASE
           WHEN EXCLUDED.status_source = 'admin' AND EXCLUDED.product_name IS NOT NULL THEN EXCLUDED.product_name
+          WHEN (orders.product_name IS NULL OR orders.product_name = '' OR orders.product_name LIKE 'Đơn %')
+            AND EXCLUDED.product_name IS NOT NULL AND EXCLUDED.product_name <> '' AND EXCLUDED.product_name NOT LIKE 'Đơn %' THEN EXCLUDED.product_name
           WHEN (orders.product_name IS NULL OR orders.product_name = '') AND EXCLUDED.product_name <> '' THEN EXCLUDED.product_name
           ELSE orders.product_name
         END,
@@ -1997,7 +2008,9 @@ async function batchSyncOrders(client, orders) {
         END,
         user_code = CASE
           WHEN EXCLUDED.status_source = 'admin' AND EXCLUDED.user_code IS NOT NULL AND EXCLUDED.user_code <> '' THEN EXCLUDED.user_code
-          WHEN orders.user_code = 'GUEST' THEN EXCLUDED.user_code
+          WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND EXCLUDED.user_code IS NOT NULL AND EXCLUDED.user_code <> '' THEN EXCLUDED.user_code
+          WHEN orders.user_id IS NULL AND (orders.user_code IS NULL OR orders.user_code = '' OR UPPER(orders.user_code) IN ('GUEST', 'SUB1', 'UTM_SOURCE', 'SUB_ID', 'CLICKID'))
+            AND EXCLUDED.user_code IS NOT NULL AND EXCLUDED.user_code <> '' THEN EXCLUDED.user_code
           ELSE orders.user_code
         END,
         gross_commission = CASE
@@ -2033,6 +2046,8 @@ async function batchSyncOrders(client, orders) {
         END,
         locked_cashback_rate = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.locked_cashback_rate
+          WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE)
+            THEN COALESCE(EXCLUDED.locked_cashback_rate, orders.locked_cashback_rate)
           ELSE COALESCE(orders.locked_cashback_rate, EXCLUDED.locked_cashback_rate)
         END,
         locked_tax_rate = CASE
@@ -2064,13 +2079,18 @@ async function batchSyncOrders(client, orders) {
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.clawback_at
           ELSE COALESCE(orders.clawback_at, EXCLUDED.clawback_at)
         END,
-        merchant = COALESCE(NULLIF(EXCLUDED.merchant, ''), orders.merchant),
+        merchant = CASE
+          WHEN EXCLUDED.merchant IS NOT NULL AND EXCLUDED.merchant <> '' AND LOWER(EXCLUDED.merchant) NOT IN ('merchant', 'platform', 'campaign_id')
+            THEN EXCLUDED.merchant
+          ELSE orders.merchant
+        END,
         reject_reason = COALESCE(NULLIF(EXCLUDED.reject_reason, ''), orders.reject_reason),
         boost_applied_vnd = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN COALESCE(EXCLUDED.boost_applied_vnd, 0)
           ELSE GREATEST(COALESCE(orders.boost_applied_vnd, 0), COALESCE(EXCLUDED.boost_applied_vnd, 0))
         END,
         last_assignment_snapshot = EXCLUDED.last_assignment_snapshot,
+        network_items = COALESCE(EXCLUDED.network_items, orders.network_items),
         assigned_by = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.assigned_by
           ELSE COALESCE(EXCLUDED.assigned_by, orders.assigned_by)
@@ -2257,13 +2277,22 @@ async function persistOrderToPostgres(order, customClient = null) {
         cashback_rate, locked_cashback_rate, locked_tax_rate, has_custom_cashback,
         claim_pending, claimed_by_user_id, submitted_by_user_id, status_source,
         event_time, clawback_at, created_at, updated_at, claim_verified, claim_rejected, claim_reject_reason,
-        merchant, reject_reason, boost_applied_vnd, last_assignment_snapshot, assigned_by, assigned_at
+        merchant, reject_reason, boost_applied_vnd, last_assignment_snapshot, assigned_by, assigned_at, network_items
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32::jsonb, $33, $34)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32::jsonb, $33, $34, $35::jsonb)
       ON CONFLICT (platform, order_sn) DO UPDATE SET
         platform = COALESCE(NULLIF(EXCLUDED.platform, ''), orders.platform),
+        click_id = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN COALESCE(NULLIF(EXCLUDED.click_id, ''), orders.click_id)
+          WHEN (orders.click_id IS NULL OR orders.click_id = '' OR LOWER(orders.click_id) IN ('sub1', 'utm_source', 'sub_id', 'clickid', 'guest'))
+            AND EXCLUDED.click_id IS NOT NULL AND EXCLUDED.click_id <> '' THEN EXCLUDED.click_id
+          WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND EXCLUDED.click_id IS NOT NULL AND EXCLUDED.click_id <> '' THEN EXCLUDED.click_id
+          ELSE orders.click_id
+        END,
         product_name = CASE
           WHEN EXCLUDED.status_source = 'admin' AND EXCLUDED.product_name IS NOT NULL THEN EXCLUDED.product_name
+          WHEN (orders.product_name IS NULL OR orders.product_name = '' OR orders.product_name LIKE 'Đơn %')
+            AND EXCLUDED.product_name IS NOT NULL AND EXCLUDED.product_name <> '' AND EXCLUDED.product_name NOT LIKE 'Đơn %' THEN EXCLUDED.product_name
           WHEN (orders.product_name IS NULL OR orders.product_name = '') AND EXCLUDED.product_name <> '' THEN EXCLUDED.product_name
           ELSE orders.product_name
         END,
@@ -2278,7 +2307,9 @@ async function persistOrderToPostgres(order, customClient = null) {
         END,
         user_code = CASE
           WHEN EXCLUDED.status_source = 'admin' AND EXCLUDED.user_code IS NOT NULL AND EXCLUDED.user_code <> '' THEN EXCLUDED.user_code
-          WHEN orders.user_code = 'GUEST' THEN EXCLUDED.user_code
+          WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND EXCLUDED.user_code IS NOT NULL AND EXCLUDED.user_code <> '' THEN EXCLUDED.user_code
+          WHEN orders.user_id IS NULL AND (orders.user_code IS NULL OR orders.user_code = '' OR UPPER(orders.user_code) IN ('GUEST', 'SUB1', 'UTM_SOURCE', 'SUB_ID', 'CLICKID'))
+            AND EXCLUDED.user_code IS NOT NULL AND EXCLUDED.user_code <> '' THEN EXCLUDED.user_code
           ELSE orders.user_code
         END,
         gross_commission = CASE
@@ -2314,6 +2345,8 @@ async function persistOrderToPostgres(order, customClient = null) {
         END,
         locked_cashback_rate = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.locked_cashback_rate
+          WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE)
+            THEN COALESCE(EXCLUDED.locked_cashback_rate, orders.locked_cashback_rate)
           ELSE COALESCE(orders.locked_cashback_rate, EXCLUDED.locked_cashback_rate)
         END,
         locked_tax_rate = CASE
@@ -2345,13 +2378,18 @@ async function persistOrderToPostgres(order, customClient = null) {
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.clawback_at
           ELSE COALESCE(orders.clawback_at, EXCLUDED.clawback_at)
         END,
-        merchant = COALESCE(NULLIF(EXCLUDED.merchant, ''), orders.merchant),
+        merchant = CASE
+          WHEN EXCLUDED.merchant IS NOT NULL AND EXCLUDED.merchant <> '' AND LOWER(EXCLUDED.merchant) NOT IN ('merchant', 'platform', 'campaign_id')
+            THEN EXCLUDED.merchant
+          ELSE orders.merchant
+        END,
         reject_reason = COALESCE(NULLIF(EXCLUDED.reject_reason, ''), orders.reject_reason),
         boost_applied_vnd = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN COALESCE(EXCLUDED.boost_applied_vnd, 0)
           ELSE GREATEST(COALESCE(orders.boost_applied_vnd, 0), COALESCE(EXCLUDED.boost_applied_vnd, 0))
         END,
         last_assignment_snapshot = EXCLUDED.last_assignment_snapshot,
+        network_items = COALESCE(EXCLUDED.network_items, orders.network_items),
         assigned_by = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.assigned_by
           ELSE COALESCE(EXCLUDED.assigned_by, orders.assigned_by)
@@ -2397,7 +2435,8 @@ async function persistOrderToPostgres(order, customClient = null) {
       Math.max(0, Math.round(Number(order.boostAppliedVnd || 0))),
       order.lastAssignmentSnapshot ? JSON.stringify(order.lastAssignmentSnapshot) : null,
       order.assignedBy || null,
-      order.assignedAt ? new Date(order.assignedAt) : null
+      order.assignedAt ? new Date(order.assignedAt) : null,
+      order.networkItems && typeof order.networkItems === 'object' ? JSON.stringify(order.networkItems) : null
     ];
     const res = await client.query(query, params);
     return res.rows[0];

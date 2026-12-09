@@ -1,9 +1,16 @@
 # CHANGELOG — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-12-05
+> **Cập nhật lần cuối:** 2026-12-09
 > Ghi nhận các mốc nâng cấp quan trọng đã triển khai trên nhánh `main`.
 
 ---
+
+## 2026-12-09
+* **Khắc phục triệt để lỗi Postback AccessTrade & Đồng bộ đơn TikTok Shop (`BUG-029`):**
+  * **Chuẩn hóa URL Postback AccessTrade (`webhookSecurityService.js`, `adminSettingsRoutes.js`, `cashbackController.js`):** Bổ sung `buildAccessTradePostbackUrl()` dùng đúng 10 macro chính thức từ bảng *Param Description* của AccessTrade (`order_id`, `transaction_id`, `utm_source`, `reward`, `product_price`, `quantity`, `status`, `campaign_id`, `product_id`, `sales_time`), loại bỏ 4 macro không được hỗ trợ (`{sub1}`, `{pub_commission}`, `{billing}`, `{merchant}`).
+  * **Cộng dồn Multi-Transaction Postback (`webhookCronRoutes.js`, `orderReconciliationService.js`):** Nâng cấp `handleAccessTradePostback` lọc chuỗi macro rác (`sub1`/`merchant`/`pub_commission`/`billing`), tính giá trị đơn từ `product_price * quantity`, phân tích `sales_time` theo múi giờ Việt Nam `UTC+7` (`parseAccessTradeTimestamp`), lưu & cộng dồn các dòng sản phẩm/bonus theo `transaction_id` vào `orders.network_items` (JSONB) kèm retry OCC `STATE_CONFLICT` khi 2 Postback tới gần như đồng thời.
+  * **Đồng bộ API & Khôi phục đơn lỗi (`tiktokService.js`, `cashbackController.js`, `orderMapper.js`, `dbService.js`):** Chuẩn hóa ISO `since`/`until` không milliseconds ở `fetchAccessTradeOrders`, bổ sung `fetchAccessTradeTransactions` (`/v1/transactions`) gom theo `order_id` để bổ trợ & làm giàu dữ liệu cho `runAutoSyncAll`; sửa `upsertNetworkOrder` không chặn cập nhật `pending -> pending` bởi `updatedAt` khi đơn chưa có `eventTime`, làm giàu `productName` từ `clickRecord`, ghi đè chuỗi placeholder và tính lại tỷ lệ VIP khi gắn khách lần đầu; nâng `CURRENT_SCHEMA_VERSION = '2026_12_09_accesstrade_v1'` thêm `orders.network_items JSONB` và vá SQL `ON CONFLICT DO UPDATE` (bổ sung `click_id`, `user_code`, `product_name`, `merchant`, `locked_cashback_rate`, `network_items`).
+  * **Kiểm thử:** Thêm `tests/test_accesstrade_postback_sync_2026_12_09.js` (7/7 PASS); xác minh `npm run lint` (**0 lỗi**) và `npm test` **52/52 PASS (100%)**.
 
 ## 2026-12-05
 * **Triển khai toàn bộ Gói P2 (`P2-01` → `P2-04`) từ Ultimate Full Project Audit (`lila-pwa-v85`, `BUG-028`):**

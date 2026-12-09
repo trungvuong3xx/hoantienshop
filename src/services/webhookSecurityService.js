@@ -54,6 +54,25 @@ function getConfiguredAccessTradeGetToken(db) {
 }
 
 /**
+ * Build the official AccessTrade Postback URL using only supported macros from
+ * AccessTrade's Param Description table (order_id, transaction_id, utm_source,
+ * reward, product_price, quantity, status, campaign_id, product_id, sales_time).
+ */
+function buildAccessTradePostbackUrl(proto, host, tokenValue, { rawPlaceholder = false } = {}) {
+  const safeProto = String(proto || 'https').trim() || 'https';
+  const safeHost = String(host || 'hoantiensan.online').trim() || 'hoantiensan.online';
+  const tokenPart = rawPlaceholder
+    ? '{SECRET_POSTBACK_TOKEN}'
+    : encodeURIComponent(String(tokenValue || ''));
+  return (
+    `${safeProto}://${safeHost}/api/webhooks/accesstrade?token=${tokenPart}` +
+    '&order_id={order_id}&transaction_id={transaction_id}&utm_source={utm_source}' +
+    '&reward={reward}&product_price={product_price}&quantity={quantity}' +
+    '&status={status}&campaign_id={campaign_id}&product_id={product_id}&sales_time={sales_time}'
+  );
+}
+
+/**
  * Authenticate incoming webhook/postback requests via HMAC-SHA256 signature, header token,
  * or GET-only AccessTrade query macro token with timestamp anti-replay enforcement.
  */
@@ -192,5 +211,6 @@ module.exports = {
   isSafeWebhookTokenValue,
   getConfiguredPostbackToken,
   getConfiguredAccessTradeGetToken,
+  buildAccessTradePostbackUrl,
   verifyWebhookRequest
 };

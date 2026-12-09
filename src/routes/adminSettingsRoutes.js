@@ -24,7 +24,8 @@ const {
 const { resolveMailConfig } = require('../services/mailService');
 const {
   getConfiguredPostbackToken,
-  getConfiguredAccessTradeGetToken
+  getConfiguredAccessTradeGetToken,
+  buildAccessTradePostbackUrl
 } = require('../services/webhookSecurityService');
 const {
   asyncHandler,
@@ -55,7 +56,7 @@ function registerAdminSettingsRoutes(app, deps) {
     res.setHeader('Cache-Control', 'no-store');
     const db = ensureDbLoaded();
     const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
-    const host = req.headers['x-forwarded-host'] || req.headers.host || 'hoantienshop.vercel.app';
+    const host = req.headers['x-forwarded-host'] || req.headers.host || process.env.APP_HOST || 'hoantiensan.online';
     const postbackToken = getConfiguredAccessTradeGetToken(db);
     recordAuditLog(db, {
       adminId: req.adminUser?.id || 'admin',
@@ -65,9 +66,7 @@ function registerAdminSettingsRoutes(app, deps) {
       details: { route: '/api/admin/reveal-postback-url', ip: getClientIp(req) }
     });
     await saveDb(db);
-    const fullUrl = `${proto}://${host}/api/webhooks/accesstrade?token=${encodeURIComponent(
-      postbackToken
-    )}&order_id={order_id}&sub1={sub1}&pub_commission={pub_commission}&billing={billing}&status={status}&merchant={merchant}`;
+    const fullUrl = buildAccessTradePostbackUrl(proto, host, postbackToken);
     return res.json({ postbackUrl: fullUrl });
   }));
 

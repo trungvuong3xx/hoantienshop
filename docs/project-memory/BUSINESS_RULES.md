@@ -1,6 +1,6 @@
 # BUSINESS RULES — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-12-05
+> **Cập nhật lần cuối:** 2026-12-09
 > **Nguồn xác minh:** `src/services/dbService.js`, `src/services/cashbackController.js`, `src/routes/*`, `src/services/tiktokService.js`, `src/services/shopeeService.js`, `src/services/compare/*`, `src/services/loyalty/rewardEngine.js`, `src/services/avatarStorageService.js`.
 > **Cảnh báo:** Không được tự ý thay đổi bất kỳ công thức tài chính, tỷ lệ mặc định hay quy tắc khóa/lưu trữ nào dưới đây nếu chưa được chủ dự án phê duyệt.
 
@@ -47,8 +47,8 @@
   * **Chặn link Video/Nội dung:** Nếu khách dán link Video/Livestream TikTok, hệ thống từ chối và hướng dẫn lấy link trang chi tiết sản phẩm.
   * **Không fallback sang deeplink mù** khi API v2 lỗi (`054665f`) và từ chối link trả về nếu `aff_url` thiếu `subId` (chống mất đơn).
   * **Nhận đơn 2 lớp:**
-    1. Real-time qua AccessTrade Postback (`GET/POST /api/webhooks/accesstrade?token=...&order_id={order_id}&sub1={sub1}&...`) xác thực bằng `POSTBACK_TOKEN`. Ping test có `{order_id}` trả `200 { status: 'ok', testPing: true }` không ghi DB.
-    2. Đồng bộ bù qua AccessTrade Publisher API (`/v1/orders`, 30 ngày gần nhất) qua Cron / mở Ví / nút Sync Admin.
+    1. Real-time qua AccessTrade Postback (`GET/POST /api/webhooks/accesstrade?token=...&order_id={order_id}&transaction_id={transaction_id}&utm_source={utm_source}&reward={reward}&product_price={product_price}&quantity={quantity}&status={status}&campaign_id={campaign_id}&product_id={product_id}&sales_time={sales_time}`) xác thực bằng `POSTBACK_TOKEN`, tự cộng dồn nhiều transaction (SP chính + bonus) cùng `order_id` qua `network_items` (JSONB). Ping test có `{order_id}` trả `200 { status: 'ok', testPing: true }` không ghi DB.
+    2. Đồng bộ bù qua AccessTrade Publisher API (`/v1/order-list` kết hợp bổ trợ `/v1/transactions`, 30 ngày gần nhất) qua Cron / nút Sync Admin.
 
 ## 4. So sánh giá 2 chiều Shopee $\leftrightarrow$ TikTok Shop
 * **Kiến trúc:** Facade `src/services/tiktokCompareService.js` $\rightarrow$ Động cơ module `src/services/compare/*`.

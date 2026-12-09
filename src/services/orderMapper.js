@@ -32,6 +32,7 @@ function mapOrderRow(row) { return {
     rejectReason: row.reject_reason || null,
     boostAppliedVnd: Math.round(Number(row.boost_applied_vnd || 0)),
     lastAssignmentSnapshot: row.last_assignment_snapshot && typeof row.last_assignment_snapshot === 'object' ? row.last_assignment_snapshot : null,
+    networkItems: row.network_items && typeof row.network_items === 'object' ? row.network_items : null,
     assignedBy: row.assigned_by || null,
     assignedAt: row.assigned_at ? new Date(row.assigned_at).toISOString() : null,
     createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),

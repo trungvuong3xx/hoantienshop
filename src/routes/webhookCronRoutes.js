@@ -4,11 +4,13 @@ const { asyncHandler } = require('../middleware/auth');
 const {
   ensureDbLoaded,
   saveDb,
+  reloadStateFromPostgres,
   findClickById,
   recalculateAffectedWallets,
   pruneExpiredAuthRecords
 } = require('../services/dbService');
 const { sameOrder } = require('../services/orderIdentity');
+const { parseAccessTradeTimestamp } = require('../services/orderReconciliationService');
 const { verifyWebhookRequest } = require('../services/webhookSecurityService');
 const { rollupDailyAnalytics, pruneOldAnalyticsRecords } = require('../services/analytics/analyticsService');
 const { pruneOldNotifications } = require('../services/notificationService');
@@ -110,10 +112,120 @@ function registerWebhookCronRoutes(app, deps) {
     }
   }));
 
+  const DISALLOWED_SUB_LITERALS = new Set([
+    'sub1',
+    'sub_id',
+    'utm_source',
+    'clickid',
+    'click_id',
+    'null',
+    'undefined',
+    'none',
+    'n/a',
+    '-'
+  ]);
+  const DISALLOWED_MERCHANT_LITERALS = new Set([
+    'merchant',
+    'platform',
+    'campaign_id',
+    'null',
+    'undefined',
+    'none',
+    'n/a',
+    '-'
+  ]);
+  const DISALLOWED_GENERIC_LITERALS = new Set([
+    'transaction_id',
+    'conversion_id',
+    'product_id',
+    'product_name',
+    'sales_time',
+    'confirmed_date',
+    'event_time',
+    'update_time',
+    'purchase_time',
+    'null',
+    'undefined',
+    'none',
+    'n/a',
+    '-'
+  ]);
+  const ACCESSTRADE_CAMPAIGN_MERCHANTS = {
+    '6648523843406889655': 'tiktok_cps'
+  };
+
+  function sanitizeWebhookString(raw, disallowedSet = DISALLOWED_GENERIC_LITERALS) {
+    if (raw === undefined || raw === null) return '';
+    const s = String(raw).trim();
+    if (!s || s.includes('{') || s.includes('}')) return '';
+    if (disallowedSet.has(s.toLowerCase())) return '';
+    return s;
+  }
+
+  function parseFirstValidMoney(candidates) {
+    for (const candidate of candidates) {
+      if (candidate === undefined || candidate === null || candidate === '') continue;
+      const str = String(candidate).replace(/,/g, '').trim();
+      if (!str || str.includes('{') || str.includes('}')) continue;
+      const num = Number(str);
+      if (Number.isFinite(num) && num >= 0) return num;
+    }
+    return null;
+  }
+
+  function inferAccessTradeMerchant(merchantRaw, txId, campaignId) {
+    if (merchantRaw) return merchantRaw;
+    if (campaignId && ACCESSTRADE_CAMPAIGN_MERCHANTS[campaignId]) {
+      return ACCESSTRADE_CAMPAIGN_MERCHANTS[campaignId];
+    }
+    if (txId) {
+      const lowerTx = txId.toLowerCase();
+      if (lowerTx.startsWith('tiktok_cps_')) return 'tiktok_cps';
+      const prefixMatch = txId.match(/^([a-z0-9]+_[a-z0-9]+)_\d+_/i);
+      if (prefixMatch) return prefixMatch[1].toLowerCase();
+    }
+    return '';
+  }
+
+  function aggregateNetworkItems(itemsMap) {
+    const items = Object.values(itemsMap || {}).filter((it) => it && typeof it === 'object');
+    if (items.length === 0) {
+      return { status: 'pending', orderAmount: 0, grossCommission: 0 };
+    }
+    const hasPending = items.some((it) => it.status === 'pending');
+    const hasApproved = items.some((it) => it.status === 'approved');
+    const status = hasPending ? 'pending' : hasApproved ? 'approved' : 'cancelled';
+
+    let orderAmount = 0;
+    let grossCommission = 0;
+    for (const it of items) {
+      const b = Math.max(0, Number(it.billing || 0));
+      const r = Math.max(0, Number(it.reward || 0));
+      if (status === 'approved') {
+        if (it.status === 'approved') {
+          orderAmount += b;
+          grossCommission += r;
+        }
+      } else if (status === 'pending') {
+        if (it.status !== 'cancelled') {
+          orderAmount += b;
+          grossCommission += r;
+        }
+      } else {
+        orderAmount += b;
+      }
+    }
+    return {
+      status,
+      orderAmount: Math.round(orderAmount),
+      grossCommission: status === 'cancelled' ? 0 : Math.round(grossCommission)
+    };
+  }
+
   // Official AccessTrade Real-Time Postback (Supports query macros, body, and header token)
   async function handleAccessTradePostback(req, res) {
     logger.logEnter('AccessTradePostback', { method: req.method });
-    const db = ensureDbLoaded();
+    let db = ensureDbLoaded();
 
     const authResult = verifyWebhookRequest(req, db);
     if (!authResult.valid) {
@@ -123,41 +235,98 @@ function registerWebhookCronRoutes(app, deps) {
 
     // Never merge unsigned query parameters into POST webhook payloads (CRIT-03)
     const src = req.method === 'GET' ? (req.query || {}) : (req.body && typeof req.body === 'object' ? req.body : {});
-    const orderSn =
+    const rawOrderSn =
       src.order_id || src.conversion_id || src.transaction_id || src.orderSn || '';
-    if (!orderSn || String(orderSn).includes('{')) {
+    if (!rawOrderSn || String(rawOrderSn).includes('{')) {
       // Respond 200 on AccessTrade test ping with literal macro placeholders
       logger.logLeave('AccessTradePostback', { testPing: true });
       return res.json({ status: 'ok', testPing: true });
     }
 
-    const rawSubId = src.sub1 || src.utm_source || src.clickId || src.sub_id || '';
-    const rawComm = Number(
-      src.pub_commission ?? src.reward ?? src.commission ?? src.grossCommission ?? 0
+    const cleanSn = String(rawOrderSn).trim().toUpperCase();
+    const rawSubId =
+      sanitizeWebhookString(src.utm_source, DISALLOWED_SUB_LITERALS) ||
+      sanitizeWebhookString(src.sub1, DISALLOWED_SUB_LITERALS) ||
+      sanitizeWebhookString(src.clickId, DISALLOWED_SUB_LITERALS) ||
+      sanitizeWebhookString(src.sub_id, DISALLOWED_SUB_LITERALS) ||
+      '';
+
+    const parsedComm = parseFirstValidMoney([
+      src.pub_commission,
+      src.reward,
+      src.commission,
+      src.grossCommission
+    ]);
+    const itemCommission = parsedComm !== null ? parsedComm : 0;
+
+    let parsedAmount = parseFirstValidMoney([
+      src.billing,
+      src.total_amount,
+      src.amount,
+      src.orderAmount
+    ]);
+    if (parsedAmount === null) {
+      const unitPrice = parseFirstValidMoney([src.product_price, src.price]);
+      if (unitPrice !== null) {
+        const rawQty = parseFirstValidMoney([src.quantity, src.qty]);
+        const qty = rawQty !== null && rawQty > 0 ? rawQty : 1;
+        parsedAmount = Math.round(unitPrice * qty);
+      }
+    }
+    const itemOrderAmount = parsedAmount !== null ? parsedAmount : 0;
+
+    const itemStatus = normalizeNetworkStatus(src.status ?? src.approval_status);
+    const txIdCandidate = sanitizeWebhookString(
+      src.transaction_id || src.conversion_id,
+      DISALLOWED_GENERIC_LITERALS
     );
-    const grossCommission = Number.isFinite(rawComm) && rawComm >= 0 ? rawComm : 0;
+    const txId = txIdCandidate && txIdCandidate.toUpperCase() !== cleanSn ? txIdCandidate : '';
+    const productId = sanitizeWebhookString(src.product_id, DISALLOWED_GENERIC_LITERALS);
+    const campaignId = sanitizeWebhookString(src.campaign_id, DISALLOWED_MERCHANT_LITERALS);
+    const explicitMerchant = sanitizeWebhookString(src.merchant, DISALLOWED_MERCHANT_LITERALS);
+    const resolvedMerchant = inferAccessTradeMerchant(explicitMerchant, txId, campaignId);
 
-    const rawAmount = Number(
-      src.billing ?? src.total_amount ?? src.amount ?? src.orderAmount ?? 0
+    const platformHint = String(
+      resolvedMerchant ||
+      sanitizeWebhookString(src.platform, DISALLOWED_MERCHANT_LITERALS) ||
+      'tiktok'
+    ).toLowerCase();
+    const platform = platformHint.includes('shopee') ? 'shopee' : 'tiktok';
+    const productName = sanitizeWebhookString(
+      src.product_name || src.productName,
+      DISALLOWED_GENERIC_LITERALS
     );
-    const orderAmount = Number.isFinite(rawAmount) && rawAmount >= 0 ? rawAmount : 0;
 
-    const status = normalizeNetworkStatus(src.status ?? src.approval_status);
-    const merchantRaw = String(src.merchant || src.platform || 'tiktok').toLowerCase();
-    const platform = merchantRaw.includes('shopee') ? 'shopee' : 'tiktok';
-    const productName = src.product_name || src.productName || '';
+    const rawEventTimeStr =
+      sanitizeWebhookString(src.event_time || src.eventTime || src.update_time || src.timestamp || src.confirmed_date, DISALLOWED_GENERIC_LITERALS);
+    const rawPurchaseTimeStr =
+      sanitizeWebhookString(src.sales_time || src.purchase_time || src.purchaseTime, DISALLOWED_GENERIC_LITERALS);
+    const parsedEventTime = parseAccessTradeTimestamp(rawEventTimeStr);
+    const parsedPurchaseTime = parseAccessTradeTimestamp(rawPurchaseTimeStr);
 
-    const cleanSn = String(orderSn).trim().toUpperCase();
-    const existing = db.orders.find((o) => sameOrder(o, cleanSn, platform));
-    if (!(await acceptWebhookReceipt(db, 'accesstrade', src, existing, status))) {
+    const existingInitial = db.orders.find((o) => sameOrder(o, cleanSn, platform));
+    if (!(await acceptWebhookReceipt(db, 'accesstrade', src, existingInitial, itemStatus))) {
       return res.json({ status: 'ok', idempotent: true });
     }
-    if (
-      existing &&
-      existing.status === status &&
-      Math.round(Number(existing.grossCommission || 0)) === Math.round(grossCommission) &&
-      Math.round(Number(existing.orderAmount || 0)) === Math.round(orderAmount)
-    ) {
+
+    const existingTxItem = txId && existingInitial?.networkItems ? existingInitial.networkItems[txId] : null;
+    const wouldProvideNewAttribution = Boolean(!existingInitial?.userId && rawSubId);
+    const isIdempotentSingle =
+      !txId &&
+      existingInitial &&
+      !wouldProvideNewAttribution &&
+      existingInitial.status === itemStatus &&
+      Math.round(Number(existingInitial.grossCommission || 0)) === Math.round(itemCommission) &&
+      Math.round(Number(existingInitial.orderAmount || 0)) === Math.round(itemOrderAmount);
+    const isIdempotentMulti =
+      Boolean(txId) &&
+      Boolean(existingTxItem) &&
+      !wouldProvideNewAttribution &&
+      existingTxItem.status === itemStatus &&
+      Math.round(Number(existingTxItem.reward || 0)) === Math.round(itemCommission) &&
+      Math.round(Number(existingTxItem.billing || 0)) === Math.round(itemOrderAmount);
+
+    if (isIdempotentSingle || isIdempotentMulti) {
       try {
         await saveDb(db);
       } catch (saveErr) {
@@ -168,37 +337,89 @@ function registerWebhookCronRoutes(app, deps) {
       return res.json({ status: 'ok', orderSn: cleanSn, idempotent: true });
     }
 
+    const MAX_OCC_RETRIES = 2;
     try {
       let order;
       const cleanSub = String(rawSubId || '').split('-')[0].trim();
-      const clickRecord = cleanSub ? await findClickById(cleanSub, { forAttribution: true }) : null;
-      const matchedUserId = clickRecord?.userId || db.users.find((u) => (u.code && String(u.code).toUpperCase() === cleanSub.toUpperCase()) || u.phone === cleanSub)?.id;
-      const lockKeys = [existing?.userId, matchedUserId].filter(Boolean);
 
-      await withOrderedUserLocks(lockKeys.length ? lockKeys : ['global'], async () => {
-        const prevUserId = existing?.userId || null;
-        const prevUserCode = existing?.userCode || null;
-        order = upsertNetworkOrder(db, {
-          orderSn: cleanSn,
-          rawSubId,
-          grossCommission,
-          orderAmount,
-          status,
-          platform,
-          productName,
-          eventTime: src.event_time || src.eventTime || src.update_time || src.timestamp,
-          purchaseTime: src.purchase_time || src.purchaseTime,
-          merchant: src.merchant || null,
-          rejectReason: src.reason_rejected || src.reason_reject || null
-        });
+      for (let attempt = 0; attempt <= MAX_OCC_RETRIES; attempt++) {
+        if (attempt > 0) {
+          await reloadStateFromPostgres({ strict: true });
+          db = ensureDbLoaded();
+          if (!(await acceptWebhookReceipt(db, 'accesstrade', src, db.orders.find((o) => sameOrder(o, cleanSn, platform)), itemStatus))) {
+            return res.json({ status: 'ok', idempotent: true });
+          }
+        }
 
-        await flushPendingOrderBoosts(db);
-        recalculateAffectedWallets(
-          [prevUserId, prevUserCode, order?.userId, order?.userCode],
-          { persist: false }
-        );
-        await saveDb(db);
-      });
+        const existing = db.orders.find((o) => sameOrder(o, cleanSn, platform));
+        const clickRecord = cleanSub ? await findClickById(cleanSub, { forAttribution: true }) : null;
+        const matchedUserId =
+          clickRecord?.userId ||
+          db.users.find((u) => (u.code && String(u.code).toUpperCase() === cleanSub.toUpperCase()) || u.phone === cleanSub)?.id;
+        const lockKeys = [existing?.userId, matchedUserId].filter(Boolean);
+
+        try {
+          await withOrderedUserLocks(lockKeys.length ? lockKeys : ['global'], async () => {
+            const latestExisting = db.orders.find((o) => sameOrder(o, cleanSn, platform));
+            const prevUserId = latestExisting?.userId || null;
+            const prevUserCode = latestExisting?.userCode || null;
+
+            let effectiveStatus = itemStatus;
+            let effectiveAmount = itemOrderAmount;
+            let effectiveCommission = itemCommission;
+            let nextNetworkItems = latestExisting?.networkItems && typeof latestExisting.networkItems === 'object'
+              ? { ...latestExisting.networkItems }
+              : null;
+
+            if (txId) {
+              nextNetworkItems = nextNetworkItems || {};
+              nextNetworkItems[txId] = {
+                billing: Math.round(itemOrderAmount),
+                reward: Math.round(itemCommission),
+                status: itemStatus,
+                productId: productId || null,
+                updatedAt: new Date().toISOString()
+              };
+              const agg = aggregateNetworkItems(nextNetworkItems);
+              effectiveStatus = agg.status;
+              effectiveAmount = agg.orderAmount;
+              effectiveCommission = agg.grossCommission;
+            }
+
+            order = upsertNetworkOrder(db, {
+              orderSn: cleanSn,
+              rawSubId,
+              grossCommission: effectiveCommission,
+              orderAmount: effectiveAmount,
+              status: effectiveStatus,
+              platform,
+              productName,
+              eventTime: parsedEventTime || null,
+              purchaseTime: parsedPurchaseTime || null,
+              merchant: resolvedMerchant || null,
+              rejectReason: sanitizeWebhookString(src.reason_rejected || src.reason_reject, DISALLOWED_GENERIC_LITERALS) || null,
+              networkItems: nextNetworkItems
+            });
+
+            await flushPendingOrderBoosts(db);
+            recalculateAffectedWallets(
+              [prevUserId, prevUserCode, order?.userId, order?.userCode],
+              { persist: false }
+            );
+            await saveDb(db);
+          });
+          break;
+        } catch (innerErr) {
+          if (innerErr?.code === 'STATE_CONFLICT' && attempt < MAX_OCC_RETRIES) {
+            logger.warning('AccessTradePostback', 'Retrying concurrent postback after STATE_CONFLICT', {
+              orderSn: cleanSn,
+              attempt: attempt + 1
+            });
+            continue;
+          }
+          throw innerErr;
+        }
+      }
 
       logger.logLeave('AccessTradePostback', {
         orderSn: order?.orderSn,

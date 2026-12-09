@@ -60,7 +60,8 @@ const TEST_SUITES = [
   'test_audit_fixes_2026_11_30.js',
   'test_p0_audit_remediation_2026_12_04.js',
   'test_p1_audit_remediation_2026_12_05.js',
-  'test_p2_audit_remediation_2026_12_05.js'
+  'test_p2_audit_remediation_2026_12_05.js',
+  'test_accesstrade_postback_sync_2026_12_09.js'
 ];
 
 async function runAllTests() {

@@ -553,6 +553,10 @@ async function fetchAccessTradePageWithRetry(urlStr, cleanKey, deadline, options
   }
 }
 
+function formatAccessTradeIso(date) {
+  return new Date(date).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
 /**
  * Fetch conversion orders from AccessTrade Publisher API v1 (/v1/order-list).
  */
@@ -567,8 +571,8 @@ async function fetchAccessTradeOrders(apiKey, days = 30, options = {}) {
   const since = new Date(now.getTime() - Number(days || 30) * 24 * 60 * 60 * 1000);
   // Official order-list API: page starts at 1, limit <= 300, total is explicit.
   const url = new URL('https://api.accesstrade.vn/v1/order-list');
-  url.searchParams.set('since', since.toISOString());
-  url.searchParams.set('until', now.toISOString());
+  url.searchParams.set('since', formatAccessTradeIso(since));
+  url.searchParams.set('until', formatAccessTradeIso(now));
   url.searchParams.set('limit', '300');
   const rows = [];
   const seen = new Set();
@@ -601,6 +605,192 @@ async function fetchAccessTradeOrders(apiKey, days = 30, options = {}) {
     }
   }
   throw new Error('AccessTrade report chưa lấy đủ trang trong giới hạn tác vụ; chưa đánh dấu thành công.');
+}
+
+function classifyAccessTradeTxStatus(tx) {
+  const raw = Array.isArray(tx?.status) ? tx.status[0] : (tx?.status ?? tx?.approval_status ?? tx?.order_status);
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === '1' || s === 'approved' || s === 'completed') return 'approved';
+  if (s === '2' || s === '-1' || s === 'rejected' || s === 'cancelled' || s === 'canceled') return 'cancelled';
+  return 'pending';
+}
+
+function groupAccessTradeTransactionsToOrders(rawTransactions) {
+  const byOrder = new Map();
+  const seenTx = new Set();
+
+  for (const tx of rawTransactions) {
+    if (!tx || typeof tx !== 'object') continue;
+    const orderId = String(tx.order_id || tx.conversion_id || '').trim();
+    if (!orderId) continue;
+
+    const merchant = String(tx.merchant || tx.advertiser || '').trim();
+    const txDedupKey = String(
+      tx._id || tx.id || tx.transaction_id || `${merchant}:${orderId}:${tx.product_id || ''}:${tx.billing ?? tx.amount ?? ''}:${tx.pub_commission ?? tx.reward ?? ''}`
+    );
+    if (seenTx.has(txDedupKey)) continue;
+    seenTx.add(txDedupKey);
+
+    const groupKey = `${merchant.toLowerCase()}::${orderId.toUpperCase()}`;
+    let grp = byOrder.get(groupKey);
+    if (!grp) {
+      grp = {
+        order_id: orderId,
+        merchant: merchant || null,
+        utm_source: '',
+        sub1: '',
+        product_name: '',
+        sales_time: null,
+        update_time: null,
+        reason_rejected: '',
+        items: []
+      };
+      byOrder.set(groupKey, grp);
+    }
+
+    const txSub = String(
+      tx.utm_source || tx.sub1 || tx.sub_params?.sub1 || tx._extra?.sub1 || ''
+    ).trim();
+    if (txSub && !grp.utm_source) {
+      grp.utm_source = txSub;
+      grp.sub1 = txSub;
+    }
+
+    const rawProdName = String(tx.product_name || tx.productName || '').trim();
+    if (rawProdName && rawProdName !== '-' && !grp.product_name) {
+      grp.product_name = rawProdName;
+    }
+
+    const txSalesTime = tx.sales_time || tx.click_time || null;
+    if (txSalesTime && !grp.sales_time) {
+      grp.sales_time = txSalesTime;
+    }
+    const txUpdateTime = tx.update_time || tx.log_time || tx.confirmed_time || null;
+    if (txUpdateTime) {
+      grp.update_time = txUpdateTime;
+    }
+
+    const rawReject = String(tx.reason_rejected || tx.reason_reject || '').trim();
+    if (rawReject && !/^(n\/a|null|undefined|-)$/i.test(rawReject) && !grp.reason_rejected) {
+      grp.reason_rejected = rawReject;
+    }
+
+    const billing = Math.max(0, Number(tx.billing ?? tx.sales_amount ?? tx.amount ?? tx.product_price ?? 0) || 0);
+    const pubComm = Math.max(0, Number(tx.pub_commission ?? tx.reward ?? tx.commission ?? 0) || 0);
+    grp.items.push({
+      status: classifyAccessTradeTxStatus(tx),
+      billing,
+      pubComm
+    });
+  }
+
+  const orders = [];
+  for (const grp of byOrder.values()) {
+    let orderPending = 0;
+    let orderApproved = 0;
+    let orderReject = 0;
+    for (const it of grp.items) {
+      if (it.status === 'approved') orderApproved++;
+      else if (it.status === 'cancelled') orderReject++;
+      else orderPending++;
+    }
+
+    let billing = 0;
+    let pubCommission = 0;
+    if (orderPending > 0) {
+      for (const it of grp.items) {
+        if (it.status !== 'cancelled') {
+          billing += it.billing;
+          pubCommission += it.pubComm;
+        }
+      }
+    } else if (orderApproved > 0) {
+      for (const it of grp.items) {
+        if (it.status === 'approved') {
+          billing += it.billing;
+          pubCommission += it.pubComm;
+        }
+      }
+    } else {
+      for (const it of grp.items) {
+        billing += it.billing;
+      }
+      pubCommission = 0;
+    }
+
+    orders.push({
+      order_id: grp.order_id,
+      merchant: grp.merchant,
+      utm_source: grp.utm_source || null,
+      sub1: grp.sub1 || null,
+      product_name: grp.product_name || null,
+      billing: Math.round(billing),
+      pub_commission: Math.round(pubCommission),
+      order_pending: orderPending,
+      order_approved: orderApproved,
+      order_reject: orderReject,
+      sales_time: grp.sales_time,
+      update_time: grp.update_time || grp.sales_time,
+      reason_rejected: grp.reason_rejected || null
+    });
+  }
+  return orders;
+}
+
+/**
+ * Fetch item-level transactions from AccessTrade Publisher API v1 (/v1/transactions)
+ * and aggregate multi-item/bonus transactions into order-level rows.
+ */
+async function fetchAccessTradeTransactions(apiKey, days = 30, options = {}) {
+  logger.logEnter('fetchAccessTradeTransactions', { days });
+  const cleanKey = String(apiKey || '').trim();
+  if (!cleanKey) {
+    throw new Error('Chưa cấu hình AccessTrade API Key để đồng bộ giao dịch AccessTrade.');
+  }
+
+  const now = new Date();
+  const since = new Date(now.getTime() - Number(days || 30) * 24 * 60 * 60 * 1000);
+  const url = new URL('https://api.accesstrade.vn/v1/transactions');
+  url.searchParams.set('since', formatAccessTradeIso(since));
+  url.searchParams.set('until', formatAccessTradeIso(now));
+  url.searchParams.set('limit', '300');
+
+  const rawRows = [];
+  let expectedTotal = null;
+  const deadlineMs = Number(options.deadlineMs) > 0 ? Number(options.deadlineMs) : 12000;
+  const deadline = Date.now() + deadlineMs;
+
+  for (let page = 1; page <= 10 && Date.now() < deadline; page++) {
+    url.searchParams.set('page', String(page));
+    const data = await fetchAccessTradePageWithRetry(url.toString(), cleanKey, deadline, options);
+    if (!Array.isArray(data?.data)) {
+      throw new Error('AccessTrade transactions API thiếu trường data hợp lệ.');
+    }
+    const pageTotal = Number.isSafeInteger(data.total) && data.total >= 0 ? data.total : null;
+    if (pageTotal !== null) {
+      expectedTotal = pageTotal;
+    }
+    rawRows.push(...data.data);
+    if (
+      data.data.length === 0 ||
+      (expectedTotal !== null && rawRows.length >= expectedTotal) ||
+      data.data.length < 300
+    ) {
+      const grouped = groupAccessTradeTransactionsToOrders(rawRows);
+      logger.logLeave('fetchAccessTradeTransactions', {
+        rawTransactions: rawRows.length,
+        groupedOrders: grouped.length
+      });
+      return grouped;
+    }
+  }
+  const grouped = groupAccessTradeTransactionsToOrders(rawRows);
+  logger.logLeave('fetchAccessTradeTransactions', {
+    rawTransactions: rawRows.length,
+    groupedOrders: grouped.length,
+    truncated: true
+  });
+  return grouped;
 }
 
 /**
@@ -677,6 +867,7 @@ module.exports = {
   mapAccessTradeTikTokError,
   buildTikTokDeepLink,
   fetchAccessTradeOrders,
+  fetchAccessTradeTransactions,
   fetchAccessTradeOrderProducts,
   parseAccessTradeMoney,
   parseAccessTradeCommissionRate

@@ -1,6 +1,6 @@
 # MODULES & DEPENDENCY MAP — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-12-05
+> **Cập nhật lần cuối:** 2026-12-09
 > **Mục đích:** Giúp AI Agent xác định nhanh file cần đọc và **các module chịu ảnh hưởng (blast radius)** trước khi sửa code.
 
 ---
@@ -17,12 +17,12 @@
 | `src/routes/adminSettingsRoutes.js` | Routes cấu hình Admin: `/api/admin/settings` (GET/POST), `POST /api/admin/settings/reveal-secrets`, `/api/admin/settings/history`, `/api/admin/reveal-postback-url`, `/api/admin/sync-shopee` | `middleware/auth`, `dbService`, `secretCrypto`, `zalo`, `urlResolver` | Quản trị cấu hình, kiểm toán xem bí mật & đồng bộ thủ công |
 | `src/routes/loyaltyRoutes.js` | Routes Loyalty & BXH V2: `config-v2`, `seasons/{preview,settle,history,auto-snapshot}`, `rewards/:id/revoke`, `roi`, `/api/leaderboard/{seasons,my-history}` | `middleware/auth`, `dbService`, `loyalty/rewardEngine` | Toàn bộ vòng đời mùa giải & phần thưởng BXH V2 |
 | `src/services/cashbackController.js` | Facade điều phối route (`registerCashbackRoutes`), user/affiliate/compare/leaderboard/admin-orders/withdrawals/users routes và các domain helper (`upsertNetworkOrder`, `runAutoSyncAll`) | `middleware/auth`, `src/routes/*`, các services & repositories | Rất cao — giữ nguyên toàn bộ exports tương thích ngược cho tests & `server.js` |
-| `src/services/dbService.js` | Quản lý trạng thái, Ledger, `recalculateUserWallet` (hoãn `tierUpgradeListener` sau commit), `calculateCommissionSplit` (basis points), `updateUserFieldsDirect` (row-level PG), VIP tiers, `scrypt`/`scrypt-sha256$`, JWT/Refresh session rotation, OTP, sync Postgres (`CURRENT_SCHEMA_VERSION = '2026_12_05_p2_v1'`) | `loadEnv`, `postgresRepository`, `withdrawalRepository`, `secretCrypto`, `logger` | **Cực cao (Lõi tài chính & phiên)** — bắt buộc chạy `npm test` + `test:postgres` |
+| `src/services/dbService.js` | Quản lý trạng thái, Ledger, `recalculateUserWallet` (hoãn `tierUpgradeListener` sau commit), `calculateCommissionSplit` (basis points), `updateUserFieldsDirect` (row-level PG), VIP tiers, `scrypt`/`scrypt-sha256$`, JWT/Refresh session rotation, OTP, sync Postgres (`CURRENT_SCHEMA_VERSION = '2026_12_09_accesstrade_v1'`, `orders.network_items`) | `loadEnv`, `postgresRepository`, `withdrawalRepository`, `secretCrypto`, `logger` | **Cực cao (Lõi tài chính & phiên)** — bắt buộc chạy `npm test` + `test:postgres` |
 | `src/repositories/postgresRepository.js` | Truy vấn phân trang an toàn (`normalizePagination`, `escapeLikePattern` + `ESCAPE '\\'`), SQL parity `user_id`/`user_code`, `queryUsersPaginatedSql`, `queryWithdrawalsPaginatedSql` | `pg`, `orderMapper`, `userMapper` | Độ bền dữ liệu Production & hiệu năng truy vấn Admin/User |
 | `src/repositories/withdrawalRepository.js` | Khóa & tạo/duyệt/hoàn/lưu trữ lệnh rút tiền nguyên tử | `dbService` / `pg` | An toàn tài chính, chống rút trùng |
 | `src/services/converterService.js` | Phân tích text/URL, nhận diện sàn (Shopee/TikTok), điều phối tạo link & ghi `clickId` | `urlResolver`, `shopeeService`, `tiktokService`, `shortenerService` | Luồng chính dán link của khách hàng |
 | `src/services/shopeeService.js` | Chuẩn hóa URL Shopee, tạo link `an_redir` / Open API, lấy metadata AddLiveTag, tìm kiếm sản phẩm Shopee | `urlResolver`, `logger` | Chuyển đổi link Shopee & so sánh giá chiều TikTok $\rightarrow$ Shopee |
-| `src/services/tiktokService.js` | Tạo link AccessTrade TikTok v2, chặn link video, lấy preview, kéo đơn `/v1/orders` & `/v1/order-products` | `urlResolver`, `logger` | Chuyển đổi link TikTok & đồng bộ đơn AccessTrade |
+| `src/services/tiktokService.js` | Tạo link AccessTrade TikTok v2, chặn link video, lấy preview, kéo đơn `/v1/order-list`, `/v1/transactions` (gom đa giao dịch) & `/v1/order-products` | `urlResolver`, `logger` | Chuyển đổi link TikTok & đồng bộ đơn AccessTrade |
 | `src/services/tiktokCompareService.js` | **Facade tương thích ngược** cho so sánh giá 2 chiều | `src/services/compare/*` | Các endpoint `/api/compare/*` và `tests/test_tiktok_compare.js` |
 | `src/services/adminHealthService.js` | Tạo cảnh báo vận hành Admin (ví âm, lệch ledger, đơn chưa gắn khách, rút tiền treo, sync lỗi) | `dbService`, `cashbackController` | `/api/admin/dashboard` và Cron `/api/cron/sync-shopee` |
 | `src/services/analytics/analyticsService.js` | Thu thập, tổng hợp và rollup Analytics 90 ngày | PostgreSQL, `cashbackController` | `/api/analytics/collect`, dashboard Admin Analytics |

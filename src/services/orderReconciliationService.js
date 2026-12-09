@@ -33,6 +33,23 @@ function parseTimestamp(val) {
 }
 
 /**
+ * Parse AccessTrade timestamps where naive date-time strings ("YYYY-MM-DD HH:mm:ss" or
+ * "YYYY-MM-DDTHH:mm:ss") are expressed in Vietnam time (UTC+7), while strings with explicit
+ * timezone offsets (Z or ±HH:MM) or epoch numbers are parsed directly.
+ */
+function parseAccessTradeTimestamp(val) {
+  if (!val) return 0;
+  if (typeof val === 'string') {
+    const str = val.trim();
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(str)) {
+      const parsedVn = new Date(`${str.replace(' ', 'T')}+07:00`).getTime();
+      if (Number.isFinite(parsedVn) && parsedVn > 0) return Math.trunc(parsedVn);
+    }
+  }
+  return parseTimestamp(val);
+}
+
+/**
  * Validate whether an order status transition is allowed and chronologically newer.
  */
 function canTransitionOrderStatus(from, to, { fromEventTime = 0, currentStatusUpdatedAt = 0 } = {}) {
@@ -517,6 +534,7 @@ function parseShopeeReportNodes(reportNodes) {
 module.exports = {
   ALLOWED_ORDER_TRANSITIONS,
   parseTimestamp,
+  parseAccessTradeTimestamp,
   canTransitionOrderStatus,
   sanitizeOrderForUser,
   normalizeNetworkStatus,

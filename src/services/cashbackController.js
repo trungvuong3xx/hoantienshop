@@ -78,6 +78,7 @@ const {
   fetchTikTokAccessTradePreview,
   mapAccessTradeTikTokError,
   fetchAccessTradeOrders,
+  fetchAccessTradeTransactions,
   fetchAccessTradeOrderProducts
 } = require('./tiktokService');
 const {
@@ -105,6 +106,7 @@ const {
 } = require('../utils/zalo');
 const {
   parseTimestamp,
+  parseAccessTradeTimestamp,
   canTransitionOrderStatus,
   sanitizeOrderForUser,
   normalizeNetworkStatus,
@@ -113,6 +115,7 @@ const {
 } = require('./orderReconciliationService');
 const {
   getConfiguredPostbackToken,
+  buildAccessTradePostbackUrl,
   verifyWebhookRequest
 } = require('./webhookSecurityService');
 const {
@@ -422,8 +425,46 @@ async function flushPendingOrderBoosts(db) {
   }
 }
 
+const PLACEHOLDER_ATTRIBUTION_VALUES = new Set([
+  '',
+  'guest',
+  'sub1',
+  'sub_id',
+  'utm_source',
+  'clickid',
+  'click_id',
+  'null',
+  'undefined',
+  'none',
+  'n/a',
+  '-'
+]);
+const PLACEHOLDER_MERCHANT_VALUES = new Set([
+  '',
+  'merchant',
+  'platform',
+  'campaign_id',
+  'null',
+  'undefined',
+  'none',
+  'n/a',
+  '-'
+]);
+
+function isPlaceholderAttribution(val) {
+  const s = String(val || '').trim();
+  if (!s || s.includes('{') || s.includes('}')) return true;
+  return PLACEHOLDER_ATTRIBUTION_VALUES.has(s.toLowerCase());
+}
+
+function isPlaceholderMerchant(val) {
+  const s = String(val || '').trim();
+  if (!s || s.includes('{') || s.includes('}')) return true;
+  return PLACEHOLDER_MERCHANT_VALUES.has(s.toLowerCase());
+}
+
 /**
- * Shared order upsert that automatically maps clickId (sub_id / sub1) -> userId,
+ * Shared order upsert that automatically maps clickId (sub_id / sub1 / utm_source) -> userId,
  * preserves user-claimed orders, guards against out-of-order events, blocks invalid downgrades,
  * applies clawback on cancelled approved orders, and calculates post-tax 70/30 cashback split.
  */
@@ -439,7 +480,8 @@ function upsertNetworkOrder(db, {
   purchaseTime,
   commissionEstimated,
   merchant,
-  rejectReason
+  rejectReason,
+  networkItems
 }) {
   migrateLegacyOrderIdentity(db);
   const cleanSn = String(orderSn || '').trim().toUpperCase();
@@ -447,7 +489,8 @@ function upsertNetworkOrder(db, {
 
   logger.logEnter('upsertNetworkOrder', { orderSn: cleanSn, status, eventTime });
 
-  const cleanSub = String(rawSubId || '').split('-')[0].trim();
+  const cleanSubRaw = String(rawSubId || '').split('-')[0].trim();
+  const cleanSub = isPlaceholderAttribution(cleanSubRaw) ? '' : cleanSubRaw;
   const clickRecord = cleanSub
     ? db.clicks.find((c) => c.clickId === cleanSub)
     : null;
@@ -472,11 +515,38 @@ function upsertNetworkOrder(db, {
       ? 'tiktok'
       : 'shopee';
 
+  const cleanMerchant =
+    merchant && !isPlaceholderMerchant(merchant)
+      ? String(merchant).trim().slice(0, 100)
+      : '';
+
+  const cleanIncomingProductName =
+    productName && String(productName).trim() && String(productName).trim() !== '-'
+      ? String(productName).trim()
+      : '';
+  const effectiveProductName =
+    (cleanIncomingProductName && !cleanIncomingProductName.startsWith('Đơn ')
+      ? cleanIncomingProductName
+      : '') ||
+    (clickRecord?.productName ? String(clickRecord.productName).trim() : '') ||
+    cleanIncomingProductName;
+
   const existing = db.orders.find((o) => sameOrder(o, cleanSn, normalizedPlatform));
 
-  const cbRateToUse = existing?.lockedCashbackRate !== undefined && existing?.lockedCashbackRate !== null
-    ? existing.lockedCashbackRate
-    : resolveUserCashbackRate(matchedUser, db.settings);
+  const isFirstUserAttributionOnPending = Boolean(
+    existing &&
+    !existing.userId &&
+    matchedUser &&
+    existing.status === 'pending' &&
+    !existing.hasCustomCashback
+  );
+
+  const cbRateToUse =
+    !isFirstUserAttributionOnPending &&
+    existing?.lockedCashbackRate !== undefined &&
+    existing?.lockedCashbackRate !== null
+      ? existing.lockedCashbackRate
+      : resolveUserCashbackRate(matchedUser, db.settings);
   const taxRateToUse = existing?.lockedTaxRate !== undefined && existing?.lockedTaxRate !== null
     ? existing.lockedTaxRate
     : db.settings.taxDeductPercent;
@@ -487,9 +557,7 @@ function upsertNetworkOrder(db, {
     taxRateToUse
   );
 
-
-
-  const incomingEventTime = parseTimestamp(eventTime) || parseTimestamp(purchaseTime);
+  const incomingEventTime = parseAccessTradeTimestamp(eventTime) || parseAccessTradeTimestamp(purchaseTime);
 
   if (existing) {
     // 1. Guard against admin override if statusSource === 'admin'
@@ -547,8 +615,14 @@ function upsertNetworkOrder(db, {
       }
     }
 
-    // 4. Validate general state transition BEFORE updating amounts or status
-    const currentStatusTime = existingEventTime || existingStatusUpdatedAt || existingUpdatedAt;
+    // 4. Validate general state transition BEFORE updating amounts or status.
+    // For finalized orders (approved/cancelled), keep strict wall-clock fallback protection.
+    // For pending orders whose existing.eventTime is missing (0), do NOT compare provider
+    // sales_time/update_time against server receipt updatedAt (which is always later than sales_time).
+    const isFinalizedStatus = existing.status === 'approved' || existing.status === 'cancelled';
+    const currentStatusTime = isFinalizedStatus
+      ? (existingEventTime || existingStatusUpdatedAt || existingUpdatedAt)
+      : existingEventTime;
     if (status && !canTransitionOrderStatus(existing.status, status, {
       fromEventTime: incomingEventTime,
       currentStatusUpdatedAt: currentStatusTime
@@ -597,8 +671,13 @@ function upsertNetworkOrder(db, {
         existing.adminShareAmount = Math.max(0, split.netCommission - Number(existing.userCashbackAmount || 0));
       }
       if (orderAmount != null && Number.isFinite(Number(orderAmount)) && Number(orderAmount) >= 0) existing.orderAmount = Number(orderAmount);
-      if (merchant && !existing.merchant) existing.merchant = String(merchant).trim().slice(0, 100);
+      if (cleanMerchant && (!existing.merchant || isPlaceholderMerchant(existing.merchant))) {
+        existing.merchant = cleanMerchant;
+      }
       if (rejectReason) existing.rejectReason = String(rejectReason).trim().slice(0, 500);
+      if (networkItems && typeof networkItems === 'object') {
+        existing.networkItems = networkItems;
+      }
       if (incomingEventTime > 0) {
         existing.eventTime = incomingEventTime;
       }
@@ -616,7 +695,11 @@ function upsertNetworkOrder(db, {
     }
 
     // 7. Update financial amounts and attribution
-    if (existing.lockedCashbackRate === undefined || existing.lockedCashbackRate === null) {
+    if (
+      isFirstUserAttributionOnPending ||
+      existing.lockedCashbackRate === undefined ||
+      existing.lockedCashbackRate === null
+    ) {
       existing.lockedCashbackRate = split.cashbackRate;
     }
     if (existing.lockedTaxRate === undefined || existing.lockedTaxRate === null) {
@@ -646,16 +729,20 @@ function upsertNetworkOrder(db, {
     if (Number.isFinite(validOrderAmt) && validOrderAmt > 0) {
       existing.orderAmount = validOrderAmt;
     }
-    if (productName && (!existing.productName || existing.productName.startsWith('Đơn'))) {
-      existing.productName = String(productName).slice(0, 150);
+    if (effectiveProductName && (!existing.productName || existing.productName.startsWith('Đơn'))) {
+      existing.productName = String(effectiveProductName).slice(0, 150);
     }
-    if (merchant && !existing.merchant) {
-      existing.merchant = String(merchant).trim().slice(0, 100);
+    if (cleanMerchant && (!existing.merchant || isPlaceholderMerchant(existing.merchant))) {
+      existing.merchant = cleanMerchant;
     }
     if (rejectReason) {
       existing.rejectReason = String(rejectReason).trim().slice(0, 500);
     }
+    if (networkItems && typeof networkItems === 'object') {
+      existing.networkItems = networkItems;
+    }
     const prevStatus = existing.status;
+    const prevUserId = existing.userId || null;
     if (status && existing.status !== status) {
       existing.status = status;
       existing.statusUpdatedAt = new Date().toISOString();
@@ -663,8 +750,8 @@ function upsertNetworkOrder(db, {
     if (incomingEventTime > 0) {
       existing.eventTime = incomingEventTime;
     }
-    if (!existing.clickId && cleanSub) {
-      existing.clickId = cleanSub;
+    if (cleanSub && (!existing.clickId || isPlaceholderAttribution(existing.clickId) || (!existing.userId && matchedUser))) {
+      existing.clickId = clickRecord ? clickRecord.clickId : cleanSub;
     }
     // Attribution resolution: Verified tracking click (matchedUser) takes precedence
     if (matchedUser) {
@@ -688,6 +775,8 @@ function upsertNetworkOrder(db, {
     } else if (existing.submittedByUserId && !existing.userId) {
       // Sàn báo đơn không có tracking click (GUEST purchase): giữ chờ Admin đối soát
       existing.claimPending = true;
+    } else if (!existing.userId && cleanSub && isPlaceholderAttribution(existing.userCode)) {
+      existing.userCode = cleanSub;
     }
     existing.updatedAt = new Date().toISOString();
     if (existing.userId && existing.status === 'approved') {
@@ -695,6 +784,8 @@ function upsertNetworkOrder(db, {
     }
     if (existing.userId && prevStatus !== existing.status && (existing.status === 'approved' || existing.status === 'cancelled')) {
       notifyOrderEvent(existing, existing.status);
+    } else if (!prevUserId && existing.userId && existing.status === 'pending') {
+      notifyOrderEvent(existing, 'recorded');
     }
     logger.logLeave('upsertNetworkOrder', {
       orderSn: cleanSn,
@@ -713,7 +804,7 @@ function upsertNetworkOrder(db, {
     userCode: matchedUser ? matchedUser.code : cleanSub || 'GUEST',
     userId: matchedUser ? matchedUser.id : null,
     productName:
-      (productName && String(productName).slice(0, 150)) ||
+      (effectiveProductName && String(effectiveProductName).slice(0, 150)) ||
       `Đơn ${normalizedPlatform === 'tiktok' ? 'TikTok' : 'Shopee'} #${cleanSn}`,
     orderAmount: Number.isFinite(validOrderAmt) && validOrderAmt >= 0 ? validOrderAmt : 0,
     grossCommission: split.grossCommission,
@@ -726,8 +817,9 @@ function upsertNetworkOrder(db, {
     userCashbackAmount: split.userCashbackAmount,
     adminShareAmount: split.adminShareAmount,
     status,
-    merchant: merchant ? String(merchant).trim().slice(0, 100) : null,
+    merchant: cleanMerchant || null,
     rejectReason: rejectReason ? String(rejectReason).trim().slice(0, 500) : null,
+    networkItems: networkItems && typeof networkItems === 'object' ? networkItems : null,
     hasCustomCashback: false,
     commissionEstimated: Boolean(commissionEstimated),
     eventTime: incomingEventTime || null,
@@ -870,14 +962,59 @@ async function runShopeeAutoSync(options = {}) {
 }
 
 /**
- * Shared logic to synchronize orders from AccessTrade Publisher API (/v1/orders).
+ * Shared logic to synchronize orders from AccessTrade Publisher API (/v1/order-list + /v1/transactions).
  */
 function accessTradeAggregateStatus(row) {
-  const pending = Number(row.order_pending || 0), approved = Number(row.order_approved || 0), rejected = Number(row.order_reject || 0);
+  const pending = Number(row.order_pending || 0);
+  const approved = Number(row.order_approved || 0);
+  const rejected = Number(row.order_reject || 0);
   if (pending > 0) return 'pending';
   if (approved > 0 && rejected === 0) return 'approved';
   if (rejected > 0 && approved === 0) return 'cancelled';
-  throw new Error('Đơn AccessTrade có trạng thái sản phẩm hỗn hợp/không xác định; cần đối soát theo sản phẩm.');
+  if (approved > 0 && rejected > 0) {
+    const comm = Number(row.pub_commission ?? row.reward ?? row.commission ?? 0);
+    return Number.isFinite(comm) && comm > 0 ? 'approved' : 'cancelled';
+  }
+  return 'pending';
+}
+
+function mergeAccessTradeOrderAndTxRows(orderListRows, txOrderRows) {
+  const byKey = new Map();
+  const makeKey = (row) => {
+    const sn = String(row?.order_id || row?.conversion_id || row?.transaction_id || '').trim().toUpperCase();
+    const merch = String(row?.merchant || '').toLowerCase();
+    const plat = merch.includes('shopee') ? 'shopee' : 'tiktok';
+    return sn ? `${plat}::${sn}` : '';
+  };
+
+  for (const row of orderListRows || []) {
+    const k = makeKey(row);
+    if (!k) continue;
+    byKey.set(k, { ...row });
+  }
+  for (const txRow of txOrderRows || []) {
+    const k = makeKey(txRow);
+    if (!k) continue;
+    const existing = byKey.get(k);
+    if (!existing) {
+      byKey.set(k, { ...txRow });
+      continue;
+    }
+    if (!existing.utm_source && !existing.sub1 && (txRow.utm_source || txRow.sub1)) {
+      existing.utm_source = txRow.utm_source || txRow.sub1;
+      existing.sub1 = txRow.sub1 || txRow.utm_source;
+    }
+    if ((!existing.product_name || existing.product_name === '-') && txRow.product_name) {
+      existing.product_name = txRow.product_name;
+    }
+    if (!existing.merchant && txRow.merchant) {
+      existing.merchant = txRow.merchant;
+    }
+    if (!existing.reason_rejected && txRow.reason_rejected) {
+      existing.reason_rejected = txRow.reason_rejected;
+    }
+  }
+  return Array.from(byKey.values());
 }
 
 async function fetchAccessTradeAutoSyncRows(s, options = {}) {
@@ -885,7 +1022,30 @@ async function fetchAccessTradeAutoSyncRows(s, options = {}) {
   if (!apiKey) {
     throw new Error('Chưa cấu hình AccessTrade API Key để đồng bộ đơn TikTok/AccessTrade tự động.');
   }
-  return fetchAccessTradeOrders(apiKey, 30, options);
+  const totalDeadlineMs = Number(options.deadlineMs) > 0 ? Number(options.deadlineMs) : 18000;
+  const startedAt = Date.now();
+  const orderListRows = await fetchAccessTradeOrders(apiKey, 30, {
+    ...options,
+    deadlineMs: Math.max(4000, Math.floor(totalDeadlineMs * 0.65))
+  });
+
+  const remainingMs = totalDeadlineMs - (Date.now() - startedAt);
+  if (options.includeTransactions === false || remainingMs < 2500) {
+    return orderListRows;
+  }
+
+  let txOrderRows = [];
+  try {
+    txOrderRows = await fetchAccessTradeTransactions(apiKey, 30, {
+      ...options,
+      deadlineMs: Math.max(2500, remainingMs - 500)
+    });
+  } catch (txErr) {
+    logger.warning('fetchAccessTradeAutoSyncRows', 'Supplemental /v1/transactions sync skipped', {
+      error: txErr.message
+    });
+  }
+  return mergeAccessTradeOrderAndTxRows(orderListRows, txOrderRows);
 }
 
 async function applyAccessTradeAutoSyncRows(db, rows, affectedUsers) {
@@ -903,22 +1063,29 @@ async function applyAccessTradeAutoSyncRows(db, rows, affectedUsers) {
         .toUpperCase();
       if (!orderSn) continue;
 
-      const rawSubId = String(row.sub1 || row.utm_source || '').trim();
+      const rawSubId = String(
+        row.sub1 || row.utm_source || row.sub_params?.sub1 || row._extra?.sub1 || ''
+      ).trim();
       const grossComm = Number(
         row.pub_commission ?? row.reward ?? row.commission ?? 0
       );
       const orderAmount = Number(
-        row.billing ?? row.total_amount ?? row.amount ?? 0
+        row.billing ?? row.sales_amount ?? row.total_amount ?? row.amount ?? 0
       );
+      const rawStatusField = Array.isArray(row.status)
+        ? row.status[0]
+        : (row.status ?? row.order_status ?? row.approval_status);
       const status = normalizeNetworkStatus(
-        row.status ?? row.order_status ?? row.approval_status ?? accessTradeAggregateStatus(row)
+        rawStatusField !== undefined && rawStatusField !== null && rawStatusField !== ''
+          ? rawStatusField
+          : accessTradeAggregateStatus(row)
       );
       const merchantRaw = String(row.merchant || '').toLowerCase();
       const platform = merchantRaw.includes('shopee') ? 'shopee' : 'tiktok';
       const firstProd = Array.isArray(row.products) && row.products.length > 0 ? row.products[0] : null;
       const productName =
         firstProd?.name ||
-        row.product_name ||
+        (row.product_name && row.product_name !== '-' ? row.product_name : '') ||
         `Đơn ${platform === 'tiktok' ? 'TikTok' : 'Shopee'} #${orderSn}`;
 
       if (rawSubId) await findClickById(String(rawSubId).split('-')[0].trim(), { forAttribution: true });
@@ -933,8 +1100,8 @@ async function applyAccessTradeAutoSyncRows(db, rows, affectedUsers) {
         status,
         platform,
         productName,
-        eventTime: row.update_time,
-        purchaseTime: row.sales_time,
+        eventTime: parseAccessTradeTimestamp(row.update_time || row.log_time || row.confirmed_time) || null,
+        purchaseTime: parseAccessTradeTimestamp(row.sales_time) || null,
         merchant: row.merchant || null,
         rejectReason: row.reason_rejected || row.reason_reject || null
       });
@@ -997,6 +1164,8 @@ async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
 
   let shopeeSynced = 0;
   let accesstradeSynced = 0;
+  let accesstradeSkipped = 0;
+  const accesstradeFetched = Array.isArray(atRows) ? atRows.length : 0;
 
   await reloadStateFromPostgres({ strict: true });
   const db = ensureDbLoaded();
@@ -1014,6 +1183,7 @@ async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
     try {
       const res = await applyAccessTradeAutoSyncRows(db, atRows, affectedUsers);
       accesstradeSynced = res.syncedCount;
+      accesstradeSkipped = res.skippedCount;
     } catch (err) {
       errors.push(`AccessTrade: ${err.message}`);
     }
@@ -1040,6 +1210,8 @@ async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
   const out = {
     shopeeSynced,
     accesstradeSynced,
+    accesstradeFetched,
+    accesstradeSkipped,
     syncedCount: shopeeSynced + accesstradeSynced,
     errors,
     lastAutoSyncAt: db.settings.lastAutoSyncAt,
@@ -3534,7 +3706,7 @@ function registerCashbackRoutes(app) {
     const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
     const host = req.headers['x-forwarded-host'] || req.headers.host || process.env.APP_HOST || 'hoantiensan.online';
     const postbackToken = getConfiguredPostbackToken(db);
-    const postbackUrlTemplate = `${proto}://${host}/api/webhooks/accesstrade?token={SECRET_POSTBACK_TOKEN}&order_id={order_id}&sub1={sub1}&pub_commission={pub_commission}&billing={billing}&status={status}&merchant={merchant}`;
+    const postbackUrlTemplate = buildAccessTradePostbackUrl(proto, host, postbackToken, { rawPlaceholder: true });
 
     // Allowlist safe settings before returning to client (including masked secrets)
     const SAFE_SETTING_KEYS = [
