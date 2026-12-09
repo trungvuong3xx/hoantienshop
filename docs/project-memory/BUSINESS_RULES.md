@@ -48,7 +48,7 @@
   * **Không fallback sang deeplink mù** khi API v2 lỗi (`054665f`) và từ chối link trả về nếu `aff_url` thiếu `subId` (chống mất đơn).
   * **Nhận đơn 2 lớp:**
     1. Real-time qua AccessTrade Postback (`GET/POST /api/webhooks/accesstrade?token=...&order_id={order_id}&transaction_id={transaction_id}&utm_source={utm_source}&reward={reward}&product_price={product_price}&quantity={quantity}&status={status}&campaign_id={campaign_id}&product_id={product_id}&sales_time={sales_time}`) xác thực bằng `POSTBACK_TOKEN`, tự cộng dồn nhiều transaction (SP chính + bonus) cùng `order_id` qua `network_items` (JSONB). Ping test có `{order_id}` trả `200 { status: 'ok', testPing: true }` không ghi DB.
-    2. Đồng bộ bù qua AccessTrade Publisher API (`/v1/order-list` kết hợp bổ trợ `/v1/transactions`, 30 ngày gần nhất) qua Cron / nút Sync Admin.
+    2. Đồng bộ bù qua AccessTrade Publisher API (`/v1/order-list`, 30 ngày gần nhất) qua Cron / nút Sync Admin.
 
 ## 4. So sánh giá 2 chiều Shopee $\leftrightarrow$ TikTok Shop
 * **Kiến trúc:** Facade `src/services/tiktokCompareService.js` $\rightarrow$ Động cơ module `src/services/compare/*`.

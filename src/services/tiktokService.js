@@ -621,7 +621,9 @@ function groupAccessTradeTransactionsToOrders(rawTransactions) {
 
   for (const tx of rawTransactions) {
     if (!tx || typeof tx !== 'object') continue;
-    const orderId = String(tx.order_id || tx.conversion_id || '').trim();
+    // Never fall back to tx.conversion_id (AccessTrade seq_no such as 498993273),
+    // which is a per-item transaction sequence rather than the parent order_id.
+    const orderId = String(tx.order_id || '').trim();
     if (!orderId) continue;
 
     const merchant = String(tx.merchant || tx.advertiser || '').trim();

@@ -351,12 +351,22 @@ async function run() {
               product_name: '',
               sales_time: '2026-12-05T10:29:16',
               confirmed_time: '2026-12-05T04:12:22Z'
+            },
+            {
+              // Row with conversion_id (AccessTrade seq_no) but NO order_id must be ignored to prevent duplicate orders
+              id: 'tiktok_cps_498993273_bonus_no_order_id',
+              conversion_id: '498993273',
+              merchant: 'tiktok_cps',
+              status: 0,
+              billing: 7200,
+              pub_commission: 4620,
+              utm_source: clickId
             }
           ]
         })
       })
     });
-    assert.strictEqual(txGrouped.length, 1, '2 transactions for 1 order must group into 1 order row');
+    assert.strictEqual(txGrouped.length, 1, '2 transactions for 1 order must group into 1 order row (and ignore conversion_id-only rows)');
     assert.strictEqual(txGrouped[0].order_id, '587583980784813132');
     assert.strictEqual(txGrouped[0].billing, 79200);
     assert.strictEqual(txGrouped[0].pub_commission, 4620);

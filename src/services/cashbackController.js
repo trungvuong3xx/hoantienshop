@@ -78,7 +78,6 @@ const {
   fetchTikTokAccessTradePreview,
   mapAccessTradeTikTokError,
   fetchAccessTradeOrders,
-  fetchAccessTradeTransactions,
   fetchAccessTradeOrderProducts
 } = require('./tiktokService');
 const {
@@ -962,7 +961,7 @@ async function runShopeeAutoSync(options = {}) {
 }
 
 /**
- * Shared logic to synchronize orders from AccessTrade Publisher API (/v1/order-list + /v1/transactions).
+ * Shared logic to synchronize orders from AccessTrade Publisher API (/v1/order-list).
  */
 function accessTradeAggregateStatus(row) {
   const pending = Number(row.order_pending || 0);
@@ -978,74 +977,12 @@ function accessTradeAggregateStatus(row) {
   return 'pending';
 }
 
-function mergeAccessTradeOrderAndTxRows(orderListRows, txOrderRows) {
-  const byKey = new Map();
-  const makeKey = (row) => {
-    const sn = String(row?.order_id || row?.conversion_id || row?.transaction_id || '').trim().toUpperCase();
-    const merch = String(row?.merchant || '').toLowerCase();
-    const plat = merch.includes('shopee') ? 'shopee' : 'tiktok';
-    return sn ? `${plat}::${sn}` : '';
-  };
-
-  for (const row of orderListRows || []) {
-    const k = makeKey(row);
-    if (!k) continue;
-    byKey.set(k, { ...row });
-  }
-  for (const txRow of txOrderRows || []) {
-    const k = makeKey(txRow);
-    if (!k) continue;
-    const existing = byKey.get(k);
-    if (!existing) {
-      byKey.set(k, { ...txRow });
-      continue;
-    }
-    if (!existing.utm_source && !existing.sub1 && (txRow.utm_source || txRow.sub1)) {
-      existing.utm_source = txRow.utm_source || txRow.sub1;
-      existing.sub1 = txRow.sub1 || txRow.utm_source;
-    }
-    if ((!existing.product_name || existing.product_name === '-') && txRow.product_name) {
-      existing.product_name = txRow.product_name;
-    }
-    if (!existing.merchant && txRow.merchant) {
-      existing.merchant = txRow.merchant;
-    }
-    if (!existing.reason_rejected && txRow.reason_rejected) {
-      existing.reason_rejected = txRow.reason_rejected;
-    }
-  }
-  return Array.from(byKey.values());
-}
-
 async function fetchAccessTradeAutoSyncRows(s, options = {}) {
   const apiKey = process.env.ACCESSTRADE_API_KEY || s.accesstradeApiKey;
   if (!apiKey) {
     throw new Error('Chưa cấu hình AccessTrade API Key để đồng bộ đơn TikTok/AccessTrade tự động.');
   }
-  const totalDeadlineMs = Number(options.deadlineMs) > 0 ? Number(options.deadlineMs) : 18000;
-  const startedAt = Date.now();
-  const orderListRows = await fetchAccessTradeOrders(apiKey, 30, {
-    ...options,
-    deadlineMs: Math.max(4000, Math.floor(totalDeadlineMs * 0.65))
-  });
-
-  const remainingMs = totalDeadlineMs - (Date.now() - startedAt);
-  if (options.includeTransactions === false || remainingMs < 2500) {
-    return orderListRows;
-  }
-
-  let txOrderRows = [];
-  try {
-    txOrderRows = await fetchAccessTradeTransactions(apiKey, 30, {
-      ...options,
-      deadlineMs: Math.max(2500, remainingMs - 500)
-    });
-  } catch (txErr) {
-    logger.warning('fetchAccessTradeAutoSyncRows', 'Supplemental /v1/transactions sync skipped', {
-      error: txErr.message
-    });
-  }
-  return mergeAccessTradeOrderAndTxRows(orderListRows, txOrderRows);
+  return fetchAccessTradeOrders(apiKey, 30, options);
 }
 
 async function applyAccessTradeAutoSyncRows(db, rows, affectedUsers) {
