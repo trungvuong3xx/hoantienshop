@@ -1,9 +1,14 @@
 # CHANGELOG — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-12-09
+> **Cập nhật lần cuối:** 2026-12-10
 > Ghi nhận các mốc nâng cấp quan trọng đã triển khai trên nhánh `main`.
 
 ---
+
+## 2026-12-10
+* **Sửa lỗi nút Mở Shopee trên Mobile mở qua trình duyệt thay vì bật thẳng App Shopee (`BUG-031`, `lila-pwa-v88`):**
+  * **Phân tách mở link Mobile vs Desktop (`public/app.js`):** Bổ sung `isIosMobileDevice()`, `isMobileAppDeepLinkDevice()`, `getAffiliateLinkTargetAttrs()` cho cả 3 luồng (Dán link trực tiếp, So sánh giá, Kệ Deal). Trên Mobile (iOS Safari/PWA, iPadOS, Android Chrome), bỏ `target="_blank"` và `rel="noopener noreferrer"` (giữ `referrerpolicy="no-referrer"` để vẫn ẩn `Referer`), tắt tab trắng `preOpenSafeAffiliateTab()` và mở thẳng `s.shopee.vn` / `go.isclix.com` (không qua 302 `/go/:clickId`) giúp iOS Universal Links & Android App Links bật thẳng ứng dụng Shopee/TikTok; trên Desktop giữ nguyên `target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"`.
+  * **PWA & Kiểm thử:** Bump `lila-pwa-v88` (`app.js?v=2.9.61`); bổ sung test 4 UA (iPhone, iPadOS, Android, Desktop) trong `tests/test_tiktok_drop_optimization_2026_12_09.js`; xác minh `npm run lint` (0 lỗi), `npm test` **53/53 PASS (100%)** và Playwright E2E PASS.
 
 ## 2026-12-09
 * **Vá lỗi điểm mù 7 tiếng đồng bộ AccessTrade (`BUG-030`) & Nâng cấp nhập file chuyển đổi thủ công (`lila-pwa-v87`):**

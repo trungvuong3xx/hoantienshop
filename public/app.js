@@ -2409,8 +2409,9 @@ async function handleGetCashbackLink(rawOptions) {
               ? 'Sản phẩm Shopee'
               : 'Sản phẩm TikTok Shop';
 
+          const openLinkAttrs = getAffiliateLinkTargetAttrs();
           const ctaButtonHtml = safeOpenAffUrl
-            ? `<a href="${safeOpenAffUrl}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" class="btn ${isAuthenticated ? 'btn-cta' : 'btn-cta is-guest-cta'} btn-open-aff btn-icon-svg">
+            ? `<a href="${safeOpenAffUrl}" ${openLinkAttrs} class="btn ${isAuthenticated ? 'btn-cta' : 'btn-cta is-guest-cta'} btn-open-aff btn-icon-svg">
                  ${UI_ICONS.shoppingCart}
                  <span>${isAuthenticated ? `${openAppBtnText} (Mua ngay)` : `Tiếp tục mở ${isShopee ? 'Shopee' : isTikTok ? 'TikTok' : 'app'} (Không hoàn tiền)`}</span>
                </a>`
@@ -2539,8 +2540,30 @@ const inFlightTikTokCompareLinks = new Set();
 const createdTikTokCompareLinks = new Map();
 const AFFILIATE_LINK_CACHE_TTL_MS = 15 * 60 * 1000;
 
+function isIosMobileDevice() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = String(navigator.userAgent || '');
+  const isTouchMac =
+    /Macintosh/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1;
+  return /iPhone|iPad|iPod/i.test(ua) || isTouchMac;
+}
+
+function isMobileAppDeepLinkDevice() {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|Mobile/i.test(String(navigator.userAgent || '')) || isIosMobileDevice();
+}
+
+function getAffiliateLinkTargetAttrs() {
+  // On mobile (iOS Safari/PWA & Android Chrome), omit target="_blank" and rel="noopener noreferrer"
+  // so OS Universal Links / Android App Links intercept the direct top-level tap and launch
+  // Shopee/TikTok natively instead of trapping the user in a new browser tab.
+  return isMobileAppDeepLinkDevice()
+    ? 'referrerpolicy="no-referrer"'
+    : 'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"';
+}
+
 function preOpenSafeAffiliateTab() {
-  if (typeof window === 'undefined' || isInAppWebView()) return null;
+  if (typeof window === 'undefined' || isInAppWebView() || isMobileAppDeepLinkDevice()) return null;
   try {
     const win = window.open('', '_blank');
     if (win) {
@@ -2881,11 +2904,16 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
   if (cachedEntry && !cachedAffUrl) {
     createdTikTokCompareLinks.delete(sessionKey);
   }
+  const isMobileDeepLink = isMobileAppDeepLinkDevice();
   if (cachedAffUrl) {
     const rawCached = safeAppOrWebUrl(cachedAffUrl, true);
-    const cachedOpenTarget = getSafeGoPath(cachedEntry?.goUrl) || rawCached;
+    const cachedOpenTarget = isMobileDeepLink ? rawCached : (getSafeGoPath(cachedEntry?.goUrl) || rawCached);
     if (cachedOpenTarget) {
-      window.open(cachedOpenTarget, '_blank', 'noopener,noreferrer');
+      if (isMobileDeepLink) {
+        window.location.assign(cachedOpenTarget);
+      } else {
+        window.open(cachedOpenTarget, '_blank', 'noopener,noreferrer');
+      }
       showToast(`Đang mở sản phẩm ${ui.platformName} qua link hoàn tiền!`);
       return;
     }
@@ -2940,21 +2968,33 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
       return;
     }
 
-    const openTargetUrl = safeGoPath || rawOpenAffUrl;
+    const openTargetUrl = isMobileDeepLink ? rawOpenAffUrl : (safeGoPath || rawOpenAffUrl);
     let opened = false;
-    if (preWin && !preWin.closed) {
-      try {
-        preWin.location.replace(openTargetUrl);
-        opened = true;
-      } catch (_) {
-        opened = false;
+    if (isMobileDeepLink) {
+      if (!isIosMobileDevice()) {
+        try {
+          window.location.assign(openTargetUrl);
+          opened = true;
+        } catch (_) {
+          opened = false;
+        }
       }
-    }
-    if (!opened) {
-      opened = Boolean(window.open(openTargetUrl, '_blank', 'noopener,noreferrer'));
+    } else {
+      if (preWin && !preWin.closed) {
+        try {
+          preWin.location.replace(openTargetUrl);
+          opened = true;
+        } catch (_) {
+          opened = false;
+        }
+      }
+      if (!opened) {
+        opened = Boolean(window.open(openTargetUrl, '_blank', 'noopener,noreferrer'));
+      }
     }
     const safeOpenUrlHtml = escapeHtml(openTargetUrl);
     const safeAffUrlHtml = escapeHtml(rawAffUrl);
+    const openLinkAttrs = getAffiliateLinkTargetAttrs();
     const guestHintHtml =
       res.isLoggedIn === false
         ? '<div class="tt-compare-guest-hint">⚠️ Chưa đăng nhập nên đơn sẽ không tính hoàn. <button type="button" class="inline-link" data-open-auth="login">Đăng nhập ngay</button></div>'
@@ -2963,7 +3003,7 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
     if (feedbackEl) {
       feedbackEl.innerHTML = `
         <div class="tt-compare-ready-links ${!opened ? 'is-highlight' : ''}">
-          <a href="${safeOpenUrlHtml}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" class="tt-compare-open-now">${ui.openNowText}</a>
+          <a href="${safeOpenUrlHtml}" ${openLinkAttrs} class="tt-compare-open-now">${ui.openNowText}</a>
           <button type="button" class="tt-compare-copy-btn" data-copy="${safeAffUrlHtml}" data-copy-msg="${ui.copyMsg}">Sao chép</button>
         </div>
         ${guestHintHtml}
@@ -10311,11 +10351,16 @@ renderRecentConvertedLinks();
     if (cachedDealEntry && !cachedUrl) {
       createdDealLinks.delete(sessionKey);
     }
+    const isMobileDeepLink = isMobileAppDeepLinkDevice();
     if (cachedUrl) {
       const rawCached = safeAppOrWebUrl(cachedUrl, true);
-      const cachedOpenTarget = getSafeGoPath(cachedDealEntry?.goUrl) || rawCached;
+      const cachedOpenTarget = isMobileDeepLink ? rawCached : (getSafeGoPath(cachedDealEntry?.goUrl) || rawCached);
       if (cachedOpenTarget) {
-        window.open(cachedOpenTarget, '_blank', 'noopener,noreferrer');
+        if (isMobileDeepLink) {
+          window.location.assign(cachedOpenTarget);
+        } else {
+          window.open(cachedOpenTarget, '_blank', 'noopener,noreferrer');
+        }
         showToast(`Đang mở sản phẩm ${platName} qua link hoàn tiền!`);
         return;
       }
@@ -10363,20 +10408,32 @@ renderRecentConvertedLinks();
         goUrl: safeGoPath,
         createdAt: Date.now()
       });
-      const openTargetUrl = safeGoPath || rawOpenUrl;
+      const openTargetUrl = isMobileDeepLink ? rawOpenUrl : (safeGoPath || rawOpenUrl);
       let opened = false;
-      if (preWin && !preWin.closed) {
-        try {
-          preWin.location.replace(openTargetUrl);
-          opened = true;
-        } catch (_) {
-          opened = false;
+      if (isMobileDeepLink) {
+        if (!isIosMobileDevice()) {
+          try {
+            window.location.assign(openTargetUrl);
+            opened = true;
+          } catch (_) {
+            opened = false;
+          }
+        }
+      } else {
+        if (preWin && !preWin.closed) {
+          try {
+            preWin.location.replace(openTargetUrl);
+            opened = true;
+          } catch (_) {
+            opened = false;
+          }
+        }
+        if (!opened) {
+          opened = Boolean(window.open(openTargetUrl, '_blank', 'noopener,noreferrer'));
         }
       }
-      if (!opened) {
-        opened = Boolean(window.open(openTargetUrl, '_blank', 'noopener,noreferrer'));
-      }
       const safeUrlHtml = escapeHtml(openTargetUrl);
+      const openLinkAttrs = getAffiliateLinkTargetAttrs();
       const guestNote =
         res.isLoggedIn === false
           ? '<div class="hd-guest-note">⚠️ Chưa đăng nhập — <button type="button" class="inline-link" data-open-auth="login">Đăng nhập</button> để được hoàn tiền.</div>'
@@ -10384,7 +10441,7 @@ renderRecentConvertedLinks();
 
       if (feedbackEl) {
         feedbackEl.innerHTML = `
-          <a href="${safeUrlHtml}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" class="hd-open-now ${!opened ? 'is-highlight' : ''}">Mở ${platName} ngay</a>
+          <a href="${safeUrlHtml}" ${openLinkAttrs} class="hd-open-now ${!opened ? 'is-highlight' : ''}">Mở ${platName} ngay</a>
           ${guestNote}
         `;
       }

@@ -1,6 +1,6 @@
 # PROJECT CONTEXT — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-12-09
+> **Cập nhật lần cuối:** 2026-12-10
 > **Nguồn xác minh:** Source code thực tế tại nhánh `main` (`server.js`, `package.json`, `vercel.json`, `src/`, `public/`, `.github/workflows/`).  
 > **Nguyên tắc:** Tài liệu này giúp nắm nhanh ngữ cảnh; **source code hiện tại luôn là chân lý tối thượng (source of truth)**.
 
@@ -61,8 +61,8 @@
   * `npm test` (toàn bộ bộ test trong `tests/run_all_tests.js`).
   * Kiểm thử chuyên biệt khi sửa module liên quan: `npm run test:browser`, `npm run test:csv:browser`, `npm run test:compare-accuracy`, `npm run test:postgres`.
 * **Deploy:** Push lên nhánh `main` $\rightarrow$ GitHub Actions chạy `verify.yml` & Vercel tự động deploy lên `https://hoantiensan.online` (region `sin1`).
-* **PWA Cache:** Khi sửa file trong `public/`, phải bump query version trong `public/index.html` (hoặc loader trong `public/app.js`) và tăng `CACHE_NAME` + đồng bộ `SHELL_ASSETS`/`LAZY_ADMIN_PATHS` trong `public/sw.js` (hiện tại: `lila-pwa-v87`, shell: `styles.css?v=2.9.61`, `selectPopup.css?v=6`, `analytics.js?v=1.0.5`, `loyaltyRewards.js?v=2.0.2`, `sessionManager.js?v=1.0.3`, `app.js?v=2.9.60`, `selectPopup.js?v=5`; lazy-load: `adminMobile.css?v=9`, `adminMobile.js?v=6`, `adminAnalytics.js?v=2`, `adminSettingsHub.js?v=3`, `faq.js?v=1.0.1`, `leaderboardShare.js?v=2`, `csvImport.js?v=2.3.5`, `tiktokReply.js?v=2`, `shibaCompanion.css?v=8`, `shibaCompanion.js?v=7`).
+* **PWA Cache:** Khi sửa file trong `public/`, phải bump query version trong `public/index.html` (hoặc loader trong `public/app.js`) và tăng `CACHE_NAME` + đồng bộ `SHELL_ASSETS`/`LAZY_ADMIN_PATHS` trong `public/sw.js` (hiện tại: `lila-pwa-v88`, shell: `styles.css?v=2.9.61`, `selectPopup.css?v=6`, `analytics.js?v=1.0.5`, `loyaltyRewards.js?v=2.0.2`, `sessionManager.js?v=1.0.3`, `app.js?v=2.9.61`, `selectPopup.js?v=5`; lazy-load: `adminMobile.css?v=9`, `adminMobile.js?v=6`, `adminAnalytics.js?v=2`, `adminSettingsHub.js?v=3`, `faq.js?v=1.0.1`, `leaderboardShare.js?v=2`, `csvImport.js?v=2.3.5`, `tiktokReply.js?v=2`, `shibaCompanion.css?v=8`, `shibaCompanion.js?v=7`).
 
-## 6. Trạng thái hiện tại (2026-12-09)
+## 6. Trạng thái hiện tại (2026-12-10)
 * **Production:** Hoạt động ổn định trên Vercel (`sin1`) + Neon PostgreSQL + Upstash Redis.
 * **Các tính năng đã chạy thực tế:** Dán link 1 chạm Shopee/TikTok, So sánh giá 2 chiều (động cơ `src/services/compare/*`), AccessTrade Postback 24/7 + API Sync + Vercel Cron (`0 3 * * *` UTC), Ví & Sổ cái Ledger, Rút tiền VietQR, VIP 4 hạng, Bảng xếp hạng (Đại Gia LiLa / Vua Hoàn Tiền), Giới thiệu bạn bè, Upload Avatar có crop, Thông báo chuông + Broadcast, Shiba Companion, iOS A2HS Bottom Sheet, Modal Quản lý thành viên (Desktop 2 cột / Mobile Bottom Sheet).

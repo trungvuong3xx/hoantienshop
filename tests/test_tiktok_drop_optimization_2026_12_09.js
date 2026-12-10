@@ -312,9 +312,44 @@ async function run() {
     const adminAnalyticsJs = fs.readFileSync(path.join(rootDir, 'public', 'adminAnalytics.js'), 'utf8');
     const cronYml = fs.readFileSync(path.join(rootDir, '.github', 'workflows', 'sync-orders-cron.yml'), 'utf8');
 
-    // 1.1 No-referrer on every target="_blank" link in public/app.js
+    // 1.1 No-referrer on desktop target="_blank" AND mobile Universal Link safe attrs (no target="_blank" / rel="noreferrer" on mobile)
+    const vm = require('vm');
+    assert(appJs.includes('function isMobileAppDeepLinkDevice()'), 'app.js must detect mobile devices for native Universal Links / App Links');
+    assert(appJs.includes('function getAffiliateLinkTargetAttrs()'), 'app.js must provide getAffiliateLinkTargetAttrs()');
+    const helperMatch = appJs.match(/function isIosMobileDevice\(\)[\s\S]*?function getAffiliateLinkTargetAttrs\(\)[\s\S]*?\n\}/);
+    assert(helperMatch, 'Could not locate mobile deep-link helper functions in app.js');
+    const runHelper = (ua, maxTouchPoints = 0) => {
+      const ctx = { navigator: { userAgent: ua, maxTouchPoints } };
+      vm.runInNewContext(helperMatch[0], ctx);
+      return {
+        isIos: ctx.isIosMobileDevice(),
+        isMobile: ctx.isMobileAppDeepLinkDevice(),
+        attrs: ctx.getAffiliateLinkTargetAttrs()
+      };
+    };
+    const iosRes = runHelper('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1', 5);
+    assert.strictEqual(iosRes.isIos, true);
+    assert.strictEqual(iosRes.isMobile, true);
+    assert.strictEqual(iosRes.attrs, 'referrerpolicy="no-referrer"', 'iPhone must omit target=_blank & rel=noreferrer so Universal Links open Shopee app');
+
+    const ipadRes = runHelper('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15', 5);
+    assert.strictEqual(ipadRes.isIos, true);
+    assert.strictEqual(ipadRes.isMobile, true);
+    assert.strictEqual(ipadRes.attrs, 'referrerpolicy="no-referrer"', 'iPadOS desktop-UA must also use same-tab Universal Links');
+
+    const androidRes = runHelper('Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36', 5);
+    assert.strictEqual(androidRes.isIos, false);
+    assert.strictEqual(androidRes.isMobile, true);
+    assert.strictEqual(androidRes.attrs, 'referrerpolicy="no-referrer"', 'Android must omit target=_blank & rel=noreferrer so App Links open Shopee app');
+
+    const desktopRes = runHelper('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36', 0);
+    assert.strictEqual(desktopRes.isIos, false);
+    assert.strictEqual(desktopRes.isMobile, false);
+    assert.strictEqual(desktopRes.attrs, 'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"', 'Desktop must keep _blank + noopener noreferrer + no-referrer');
+
+    const dynamicLinkAnchors = appJs.match(/<a\b[^>]*\$\{openLinkAttrs\}[^>]*>/g) || [];
+    assert(dynamicLinkAnchors.length >= 3, 'All 3 outbound affiliate anchors (Convert, Compare, Hot Deals) must use ${openLinkAttrs}');
     const blankAnchors = appJs.match(/<a\b[^>]*target="_blank"[^>]*>/g) || [];
-    assert(blankAnchors.length >= 3, 'Expected at least 3 outbound target="_blank" links in app.js');
     for (const tag of blankAnchors) {
       assert(tag.includes('rel="noopener noreferrer"'), `Missing rel="noopener noreferrer" in: ${tag}`);
       assert(tag.includes('referrerpolicy="no-referrer"'), `Missing referrerpolicy="no-referrer" in: ${tag}`);
