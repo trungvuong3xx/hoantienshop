@@ -2374,7 +2374,9 @@ async function handleGetCashbackLink(rawOptions) {
 
           const safeThumbUrl = safeHttpsUrl(item.imageUrl);
           const safeAffUrl = safeAppOrWebUrl(item.affiliateUrl);
-          const safeOpenAffUrl = safeAppOrWebUrl(item.openAffiliateUrl || item.fullAffiliateUrl || item.affiliateUrl);
+          const rawOpenAffUrl = safeAppOrWebUrl(item.openAffiliateUrl || item.fullAffiliateUrl || item.affiliateUrl, true);
+          const androidShopeeIntent = isShopee && rawOpenAffUrl ? buildAndroidShopeeIntentUrl(rawOpenAffUrl) : '';
+          const safeOpenAffUrl = androidShopeeIntent ? escapeHtml(androidShopeeIntent) : safeAppOrWebUrl(rawOpenAffUrl);
           const isZeroCommTikTok = Boolean(isTikTok && item.estimatedCashback <= 0 && item.hasZeroCommission);
 
           const thumbHtml = safeThumbUrl
@@ -2409,7 +2411,7 @@ async function handleGetCashbackLink(rawOptions) {
               ? 'Sản phẩm Shopee'
               : 'Sản phẩm TikTok Shop';
 
-          const openLinkAttrs = getAffiliateLinkTargetAttrs();
+          const openLinkAttrs = getAffiliateLinkTargetAttrs(item.platform);
           const ctaButtonHtml = safeOpenAffUrl
             ? `<a href="${safeOpenAffUrl}" ${openLinkAttrs} class="btn ${isAuthenticated ? 'btn-cta' : 'btn-cta is-guest-cta'} btn-open-aff btn-icon-svg">
                  ${UI_ICONS.shoppingCart}
@@ -2553,13 +2555,43 @@ function isMobileAppDeepLinkDevice() {
   return /Android|Mobile/i.test(String(navigator.userAgent || '')) || isIosMobileDevice();
 }
 
-function getAffiliateLinkTargetAttrs() {
-  // On mobile (iOS Safari/PWA & Android Chrome), omit target="_blank" and rel="noopener noreferrer"
-  // so OS Universal Links / Android App Links intercept the direct top-level tap and launch
-  // Shopee/TikTok natively instead of trapping the user in a new browser tab.
-  return isMobileAppDeepLinkDevice()
-    ? 'referrerpolicy="no-referrer"'
-    : 'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"';
+function isAndroidIntentCapableBrowser() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = String(navigator.userAgent || '');
+  if (!/Android/i.test(ua) || isInAppWebView()) return false;
+  return /Chrome|SamsungBrowser|EdgA|CocCoc|OPR|Brave|Firefox/i.test(ua);
+}
+
+function buildAndroidShopeeIntentUrl(rawHttpsUrl) {
+  if (!isAndroidIntentCapableBrowser()) return '';
+  try {
+    const parsed = new URL(String(rawHttpsUrl || '').trim());
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      (host !== 's.shopee.vn' && host !== 'shopee.vn' && host !== 'vn.shp.ee')
+    ) {
+      return '';
+    }
+    const targetNoHash = `${parsed.host}${parsed.pathname}${parsed.search}`;
+    const fallbackUrl = encodeURIComponent(parsed.toString());
+    return `intent://${targetNoHash}#Intent;scheme=https;package=com.shopee.vn;S.browser_fallback_url=${fallbackUrl};end`;
+  } catch (_) {
+    return '';
+  }
+}
+
+function getAffiliateLinkTargetAttrs(platform = 'tiktok') {
+  if (!isMobileAppDeepLinkDevice()) {
+    return 'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"';
+  }
+  // On Mobile:
+  // - Shopee: omit target="_blank", rel="noreferrer", and referrerpolicy="no-referrer" so native
+  //   App Links / Universal Links & Android Intent launch com.shopee.vn cleanly.
+  // - TikTok: omit target="_blank" & rel="noopener noreferrer", keep referrerpolicy="no-referrer".
+  return platform === 'shopee' ? '' : 'referrerpolicy="no-referrer"';
 }
 
 function preOpenSafeAffiliateTab() {
@@ -2907,7 +2939,8 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
   const isMobileDeepLink = isMobileAppDeepLinkDevice();
   if (cachedAffUrl) {
     const rawCached = safeAppOrWebUrl(cachedAffUrl, true);
-    const cachedOpenTarget = isMobileDeepLink ? rawCached : (getSafeGoPath(cachedEntry?.goUrl) || rawCached);
+    const cachedMobileTarget = (ui.isShopee && rawCached ? buildAndroidShopeeIntentUrl(rawCached) : '') || rawCached;
+    const cachedOpenTarget = isMobileDeepLink ? cachedMobileTarget : (getSafeGoPath(cachedEntry?.goUrl) || rawCached);
     if (cachedOpenTarget) {
       if (isMobileDeepLink) {
         window.location.assign(cachedOpenTarget);
@@ -2968,7 +3001,8 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
       return;
     }
 
-    const openTargetUrl = isMobileDeepLink ? rawOpenAffUrl : (safeGoPath || rawOpenAffUrl);
+    const mobileDirectTarget = (ui.isShopee && rawOpenAffUrl ? buildAndroidShopeeIntentUrl(rawOpenAffUrl) : '') || rawOpenAffUrl;
+    const openTargetUrl = isMobileDeepLink ? mobileDirectTarget : (safeGoPath || rawOpenAffUrl);
     let opened = false;
     if (isMobileDeepLink) {
       if (!isIosMobileDevice()) {
@@ -2994,7 +3028,7 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
     }
     const safeOpenUrlHtml = escapeHtml(openTargetUrl);
     const safeAffUrlHtml = escapeHtml(rawAffUrl);
-    const openLinkAttrs = getAffiliateLinkTargetAttrs();
+    const openLinkAttrs = getAffiliateLinkTargetAttrs(targetPlatform);
     const guestHintHtml =
       res.isLoggedIn === false
         ? '<div class="tt-compare-guest-hint">⚠️ Chưa đăng nhập nên đơn sẽ không tính hoàn. <button type="button" class="inline-link" data-open-auth="login">Đăng nhập ngay</button></div>'
@@ -10354,7 +10388,8 @@ renderRecentConvertedLinks();
     const isMobileDeepLink = isMobileAppDeepLinkDevice();
     if (cachedUrl) {
       const rawCached = safeAppOrWebUrl(cachedUrl, true);
-      const cachedOpenTarget = isMobileDeepLink ? rawCached : (getSafeGoPath(cachedDealEntry?.goUrl) || rawCached);
+      const cachedMobileTarget = (isShopee && rawCached ? buildAndroidShopeeIntentUrl(rawCached) : '') || rawCached;
+      const cachedOpenTarget = isMobileDeepLink ? cachedMobileTarget : (getSafeGoPath(cachedDealEntry?.goUrl) || rawCached);
       if (cachedOpenTarget) {
         if (isMobileDeepLink) {
           window.location.assign(cachedOpenTarget);
@@ -10408,7 +10443,8 @@ renderRecentConvertedLinks();
         goUrl: safeGoPath,
         createdAt: Date.now()
       });
-      const openTargetUrl = isMobileDeepLink ? rawOpenUrl : (safeGoPath || rawOpenUrl);
+      const mobileDirectTarget = (isShopee && rawOpenUrl ? buildAndroidShopeeIntentUrl(rawOpenUrl) : '') || rawOpenUrl;
+      const openTargetUrl = isMobileDeepLink ? mobileDirectTarget : (safeGoPath || rawOpenUrl);
       let opened = false;
       if (isMobileDeepLink) {
         if (!isIosMobileDevice()) {
@@ -10433,7 +10469,7 @@ renderRecentConvertedLinks();
         }
       }
       const safeUrlHtml = escapeHtml(openTargetUrl);
-      const openLinkAttrs = getAffiliateLinkTargetAttrs();
+      const openLinkAttrs = getAffiliateLinkTargetAttrs(platform);
       const guestNote =
         res.isLoggedIn === false
           ? '<div class="hd-guest-note">⚠️ Chưa đăng nhập — <button type="button" class="inline-link" data-open-auth="login">Đăng nhập</button> để được hoàn tiền.</div>'

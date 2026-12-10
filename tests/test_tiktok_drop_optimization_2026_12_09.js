@@ -312,40 +312,66 @@ async function run() {
     const adminAnalyticsJs = fs.readFileSync(path.join(rootDir, 'public', 'adminAnalytics.js'), 'utf8');
     const cronYml = fs.readFileSync(path.join(rootDir, '.github', 'workflows', 'sync-orders-cron.yml'), 'utf8');
 
-    // 1.1 No-referrer on desktop target="_blank" AND mobile Universal Link safe attrs (no target="_blank" / rel="noreferrer" on mobile)
+    // 1.1 Mobile Universal Links / Android Intent URI + Desktop no-referrer verification
     const vm = require('vm');
     assert(appJs.includes('function isMobileAppDeepLinkDevice()'), 'app.js must detect mobile devices for native Universal Links / App Links');
-    assert(appJs.includes('function getAffiliateLinkTargetAttrs()'), 'app.js must provide getAffiliateLinkTargetAttrs()');
-    const helperMatch = appJs.match(/function isIosMobileDevice\(\)[\s\S]*?function getAffiliateLinkTargetAttrs\(\)[\s\S]*?\n\}/);
+    assert(appJs.includes('function buildAndroidShopeeIntentUrl('), 'app.js must build Android Shopee intent:// URI');
+    assert(appJs.includes('function getAffiliateLinkTargetAttrs('), 'app.js must provide getAffiliateLinkTargetAttrs()');
+    const helperMatch = appJs.match(/function isIosMobileDevice\(\)[\s\S]*?function getAffiliateLinkTargetAttrs\([\s\S]*?\n\}/);
     assert(helperMatch, 'Could not locate mobile deep-link helper functions in app.js');
-    const runHelper = (ua, maxTouchPoints = 0) => {
-      const ctx = { navigator: { userAgent: ua, maxTouchPoints } };
+    const sampleShopeeUrl = 'https://s.shopee.vn/an_redir?origin_link=https%3A%2F%2Fshopee.vn%2Fproduct%2F175753395%2F6065001847&affiliate_id=17346310715&sub_id=clk123';
+    const runHelper = (ua, maxTouchPoints = 0, inApp = false) => {
+      const ctx = {
+        navigator: { userAgent: ua, maxTouchPoints },
+        URL,
+        encodeURIComponent,
+        isInAppWebView: () => inApp
+      };
       vm.runInNewContext(helperMatch[0], ctx);
       return {
         isIos: ctx.isIosMobileDevice(),
         isMobile: ctx.isMobileAppDeepLinkDevice(),
-        attrs: ctx.getAffiliateLinkTargetAttrs()
+        shopeeAttrs: ctx.getAffiliateLinkTargetAttrs('shopee'),
+        tiktokAttrs: ctx.getAffiliateLinkTargetAttrs('tiktok'),
+        shopeeIntent: ctx.buildAndroidShopeeIntentUrl(sampleShopeeUrl),
+        evilIntent: ctx.buildAndroidShopeeIntentUrl('https://evil.example/phish')
       };
     };
     const iosRes = runHelper('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1', 5);
     assert.strictEqual(iosRes.isIos, true);
     assert.strictEqual(iosRes.isMobile, true);
-    assert.strictEqual(iosRes.attrs, 'referrerpolicy="no-referrer"', 'iPhone must omit target=_blank & rel=noreferrer so Universal Links open Shopee app');
+    assert.strictEqual(iosRes.shopeeAttrs, '', 'iPhone Shopee must omit target/_blank & no-referrer for clean Universal Links');
+    assert.strictEqual(iosRes.tiktokAttrs, 'referrerpolicy="no-referrer"', 'iPhone TikTok must keep no-referrer without target=_blank');
+    assert.strictEqual(iosRes.shopeeIntent, '', 'iPhone must NEVER receive Android intent:// URI');
 
     const ipadRes = runHelper('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15', 5);
     assert.strictEqual(ipadRes.isIos, true);
     assert.strictEqual(ipadRes.isMobile, true);
-    assert.strictEqual(ipadRes.attrs, 'referrerpolicy="no-referrer"', 'iPadOS desktop-UA must also use same-tab Universal Links');
+    assert.strictEqual(ipadRes.shopeeAttrs, '');
+    assert.strictEqual(ipadRes.tiktokAttrs, 'referrerpolicy="no-referrer"');
 
-    const androidRes = runHelper('Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36', 5);
+    const androidRes = runHelper('Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36', 5, false);
     assert.strictEqual(androidRes.isIos, false);
     assert.strictEqual(androidRes.isMobile, true);
-    assert.strictEqual(androidRes.attrs, 'referrerpolicy="no-referrer"', 'Android must omit target=_blank & rel=noreferrer so App Links open Shopee app');
+    assert.strictEqual(androidRes.shopeeAttrs, '', 'Android Shopee must omit target=_blank & no-referrer');
+    assert.strictEqual(androidRes.tiktokAttrs, 'referrerpolicy="no-referrer"');
+    assert.ok(
+      androidRes.shopeeIntent.startsWith('intent://s.shopee.vn/an_redir?') &&
+      androidRes.shopeeIntent.includes('#Intent;scheme=https;package=com.shopee.vn;S.browser_fallback_url=') &&
+      androidRes.shopeeIntent.endsWith(';end'),
+      'Android Chrome must build valid com.shopee.vn intent:// URI with S.browser_fallback_url'
+    );
+    assert.strictEqual(androidRes.evilIntent, '', 'buildAndroidShopeeIntentUrl must reject non-Shopee hosts');
 
-    const desktopRes = runHelper('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36', 0);
+    const zaloAndroidRes = runHelper('Mozilla/5.0 (Linux; Android 14) Chrome/131.0.0.0 Mobile Zalo/24.10', 5, true);
+    assert.strictEqual(zaloAndroidRes.shopeeIntent, '', 'Android WebView (Zalo/FB) must stay on https:// and never emit intent://');
+
+    const desktopRes = runHelper('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36', 0, false);
     assert.strictEqual(desktopRes.isIos, false);
     assert.strictEqual(desktopRes.isMobile, false);
-    assert.strictEqual(desktopRes.attrs, 'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"', 'Desktop must keep _blank + noopener noreferrer + no-referrer');
+    assert.strictEqual(desktopRes.shopeeAttrs, 'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"');
+    assert.strictEqual(desktopRes.tiktokAttrs, 'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"');
+    assert.strictEqual(desktopRes.shopeeIntent, '', 'Desktop must never emit intent://');
 
     const dynamicLinkAnchors = appJs.match(/<a\b[^>]*\$\{openLinkAttrs\}[^>]*>/g) || [];
     assert(dynamicLinkAnchors.length >= 3, 'All 3 outbound affiliate anchors (Convert, Compare, Hot Deals) must use ${openLinkAttrs}');
