@@ -211,7 +211,7 @@
   function readCachedUserFallback() {
     if (currentUser) return currentUser;
     try {
-      const raw = safeStorageGet('hts_user');
+      const raw = safeStorageGet('hoantienshop_user_v1') || safeStorageGet('hts_user');
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object' && (parsed.code || parsed.name)) {

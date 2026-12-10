@@ -365,9 +365,36 @@ async function fetchShopeeConversionReport(appId, appSecret, limit = 50, options
   let cursor = null;
   const deadlineMs = Number(options.deadlineMs) > 0 ? Number(options.deadlineMs) : 22000;
   const deadline = Date.now() + deadlineMs;
+  const timeArgParts = [];
+  for (const key of ['purchaseTimeStart', 'purchaseTimeEnd', 'completeTimeStart', 'completeTimeEnd']) {
+    const val = Number(options[key]);
+    if (Number.isSafeInteger(val) && val > 0) {
+      timeArgParts.push(`${key}: ${val}`);
+    }
+  }
+  let useExtendedFields = options.extendedFields !== false;
+
   for (let page = 0; page < 100 && Date.now() < deadline; page++) {
-    const query = `{ conversionReport(limit: ${pageSize}${cursor ? ', scrollId: ' + JSON.stringify(cursor) : ''}) { nodes { conversionId purchaseTime totalCommission netCommission utmContent orders { orderId orderStatus items { itemId itemName itemPrice itemCommission } } } pageInfo { hasNextPage scrollId } } }`;
-    const data = await callShopeeGraphql(query, appId, appSecret);
+    const args = [`limit: ${pageSize}`, ...timeArgParts];
+    if (cursor) args.push(`scrollId: ${JSON.stringify(cursor)}`);
+    const buildQuery = (extended) => extended
+      ? `{ conversionReport(${args.join(', ')}) { nodes { conversionId purchaseTime completeTime totalCommission netCommission utmContent orders { orderId orderStatus items { itemId itemName itemPrice qty itemCommission } } } pageInfo { hasNextPage scrollId } } }`
+      : `{ conversionReport(${args.join(', ')}) { nodes { conversionId purchaseTime totalCommission utmContent orders { orderId orderStatus items { itemId itemName itemPrice itemCommission } } } pageInfo { hasNextPage scrollId } } }`;
+
+    const remainingMs = Math.max(1000, Math.min(6000, deadline - Date.now()));
+    let data;
+    try {
+      data = await callShopeeGraphql(buildQuery(useExtendedFields), appId, appSecret, { timeoutMs: remainingMs });
+    } catch (err) {
+      if (useExtendedFields && /cannot query field|unknown argument|field/i.test(String(err?.message || ''))) {
+        useExtendedFields = false;
+        data = await callShopeeGraphql(buildQuery(false), appId, appSecret, {
+          timeoutMs: Math.max(1000, Math.min(6000, deadline - Date.now()))
+        });
+      } else {
+        throw err;
+      }
+    }
     const report = data?.conversionReport;
     if (!Array.isArray(report?.nodes) || typeof report.pageInfo?.hasNextPage !== 'boolean') {
       throw new Error('Shopee report thiếu dữ liệu hoặc thông tin phân trang; chưa đánh dấu đồng bộ hoàn tất.');
@@ -439,26 +466,28 @@ async function convertShopeeLink(cleanInfo, config = {}) {
     usedMethod = 'Universal Redirect';
   }
 
-  // Try fetching rich product info if Open API keys are available
+  // Try fetching rich product info unless caller explicitly skips metadata (e.g. Compare/Deals link endpoints)
   let productMeta = null;
-  if (cleanInfo.itemId && hasOpenApi) {
-    productMeta = await fetchShopeeProductOffer(
-      cleanInfo.itemId,
-      config.shopeeAppId,
-      config.shopeeAppSecret,
-      cleanInfo.shopId
-    );
-  }
+  if (!config.skipMeta) {
+    if (cleanInfo.itemId && hasOpenApi) {
+      productMeta = await fetchShopeeProductOffer(
+        cleanInfo.itemId,
+        config.shopeeAppId,
+        config.shopeeAppSecret,
+        cleanInfo.shopId
+      );
+    }
 
-  // Fallback to AddLiveTag Data API
-  const addlivetagKey = (config.addlivetagApiKey || process.env.ADDLIVETAG_API_KEY || DEFAULT_ADDLIVETAG_API_KEY).trim();
-  if (!productMeta && addlivetagKey) {
-    productMeta = await fetchAddlivetagProductData({
-      platform: 'shopee',
-      itemId: cleanInfo.itemId,
-      url: cleanInfo.cleanUrl,
-      apiKey: addlivetagKey
-    });
+    // Fallback to AddLiveTag Data API
+    const addlivetagKey = (config.addlivetagApiKey || process.env.ADDLIVETAG_API_KEY || DEFAULT_ADDLIVETAG_API_KEY).trim();
+    if (!productMeta && addlivetagKey) {
+      productMeta = await fetchAddlivetagProductData({
+        platform: 'shopee',
+        itemId: cleanInfo.itemId,
+        url: cleanInfo.cleanUrl,
+        apiKey: addlivetagKey
+      });
+    }
   }
 
   logger.logLeave('convertShopeeLink', { usedMethod });

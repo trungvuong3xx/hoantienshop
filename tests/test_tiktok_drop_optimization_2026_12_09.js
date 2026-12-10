@@ -396,7 +396,7 @@ async function run() {
     // 1.5 WebView analytics frontend
     assert(analyticsJs.includes('isInAppWebView'));
     assert(adminAnalyticsJs.includes('tiktokWebViewClicks') && adminAnalyticsJs.includes('webViewClicks'));
-    assert(appJs.includes("loadScript('/adminAnalytics.js?v=2')"));
+    assert(/loadScript\(['"]\/adminAnalytics\.js\?v=([2-9]|\d{2,})['"]\)/.test(appJs));
 
     // 3.2 Missing-order TikTok claim helper & 6-48h tip
     assert(appJs.includes('data-copy-tiktok-ticket'));

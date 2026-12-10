@@ -32,6 +32,16 @@
   const rtSessionsEl = document.getElementById('admAnRealtimeSessions');
   const rtClicksEl = document.getElementById('admAnRealtimeClicks');
   const funnelBodyEl = document.getElementById('admAnFunnelBody');
+  const attrFunnelGridEl = document.getElementById('admAnAttrFunnelGrid');
+  const diagInputEl = document.getElementById('admClickDiagInput');
+  const diagBtnEl = document.getElementById('admClickDiagBtn');
+  const diagResultEl = document.getElementById('admClickDiagResult');
+  const platClickDateEl = document.getElementById('admPlatClickDate');
+  const platClickPlatEl = document.getElementById('admPlatClickPlatform');
+  const platClickCountEl = document.getElementById('admPlatClickCount');
+  const platClickNoteEl = document.getElementById('admPlatClickNote');
+  const platClickSaveBtn = document.getElementById('admPlatClickSaveBtn');
+  const platClickTableBody = document.getElementById('admPlatClickTableBody');
   const exportMembersBtn = document.getElementById('admAnExportMembersBtn');
   const exportProductsBtn = document.getElementById('admAnExportProductsBtn');
   if (!membersBody || !productsBody) return;
@@ -630,6 +640,298 @@
     }, 15000);
   }
 
+  // Đợt 3 (P3-1): Independent 5-Stage Attribution Funnel (Shopee vs TikTok)
+  function renderPlatformAttrCard(p) {
+    if (!p || !p.stages) return '';
+    const st = p.stages;
+    const isTikTok = p.platform === 'tiktok';
+    const linksTotal = Number(st.linksCreated?.total || 0);
+    const openedTotal = Number(st.outboundClicks?.uniqueClicksOpened || 0);
+    const platClicks = st.platformConfirmedClicks;
+    const syncedTotal = Number(st.syncedOrders?.total || 0);
+    const attrOrders = Number(st.syncedOrders?.attributedToClicks || 0);
+    const settle = st.settlement || {};
+
+    const stage3Val = platClicks?.hasData
+      ? `<strong>${Number(platClicks.total || 0).toLocaleString('vi-VN')}</strong> <small>click (${platClicks.snapshotDays} ngày)</small>`
+      : '<span class="adm-an-muted">Chưa nhập đối chiếu</span>';
+    const stage3Rate =
+      platClicks?.hasData && platClicks.handoffReachPct !== null
+        ? `<span class="adm-an-fn-pill is-cr">Tới sàn: ${platClicks.handoffReachPct}%</span>`
+        : '<span class="adm-an-fn-pill">Tầng 3: nhập thủ công</span>';
+
+    const orderPerOutText =
+      st.syncedOrders?.orderPerOutboundPct !== null && st.syncedOrders?.orderPerOutboundPct !== undefined
+        ? `Đơn khớp / Mở sàn: ${st.syncedOrders.orderPerOutboundPct}%`
+        : 'Chưa đủ lượt mở sàn';
+
+    const deviceRows = (p.breakdowns?.byDeviceOs || [])
+      .slice(0, 6)
+      .map(
+        (d) => `
+          <div class="adm-attr-mini-row">
+            <span>${escapeHtml(d.key)}${d.isWebView ? ' <em class="adm-an-wv-tag">WebView</em>' : ''}</span>
+            <span><strong>${d.linksCreated}</strong> tạo · <strong>${d.outboundClicks}</strong> mở (${d.openRatePct}%) · <strong>${d.ordersCount}</strong> đơn</span>
+          </div>
+        `
+      )
+      .join('');
+
+    const surfaceRows = (p.breakdowns?.bySurface || [])
+      .map(
+        (s) => `
+          <div class="adm-attr-mini-row">
+            <span>${escapeHtml(s.label)}</span>
+            <span><strong>${s.linksCreated}</strong> tạo · <strong>${s.outboundClicks}</strong> mở (${s.openRatePct}%) · <strong>${s.ordersCount}</strong> đơn</span>
+          </div>
+        `
+      )
+      .join('');
+
+    const rejectHtml = (settle.topRejectReasons || []).length
+      ? `<div class="adm-attr-rejects"><strong>Lý do hủy phổ biến:</strong> ${(settle.topRejectReasons || [])
+          .map((r) => `${escapeHtml(r.reason)} (${r.count})`)
+          .join(' • ')}</div>`
+      : '';
+
+    return `
+      <div class="adm-attr-card is-${isTikTok ? 'tiktok' : 'shopee'}">
+        <div class="adm-attr-card-head">
+          <div>
+            <h4><span class="adm-an-plat is-${isTikTok ? 'tiktok' : 'shopee'}">${isTikTok ? 'TikTok Shop' : 'Shopee'}</span> ${escapeHtml(p.label)}</h4>
+            <p class="adm-attr-note">${escapeHtml(p.reconciliationNote || '')}</p>
+          </div>
+        </div>
+
+        <div class="adm-attr-stages">
+          <div class="adm-attr-stage">
+            <div class="adm-attr-stage-top">
+              <span><strong>Tầng 1</strong> · Link đã tạo</span>
+              <strong>${linksTotal.toLocaleString('vi-VN')} <small>link</small></strong>
+            </div>
+            <div class="adm-attr-stage-sub">
+              Thành viên: ${Number(st.linksCreated?.memberLinks || 0)} · Guest: ${Number(st.linksCreated?.guestLinks || 0)} · WebView: ${Number(st.linksCreated?.webViewLinks || 0)}${isTikTok ? ` · SP 0đ: ${Number(st.linksCreated?.zeroCommissionLinks || 0)}` : ''}
+            </div>
+          </div>
+
+          <div class="adm-attr-stage">
+            <div class="adm-attr-stage-top">
+              <span><strong>Tầng 2</strong> · Khách bấm mở sàn (click_id)</span>
+              <strong>${openedTotal.toLocaleString('vi-VN')} <small>lượt (${Number(st.outboundClicks?.openRatePct || 0)}%)</small></strong>
+            </div>
+            <div class="adm-attr-stage-sub">
+              Tổng lần mở: ${Number(st.outboundClicks?.totalOpenCount || 0)} · Xác nhận chuyển App: ${Number(st.outboundClicks?.appSwitchObservedCount || 0)}
+            </div>
+          </div>
+
+          <div class="adm-attr-stage is-tier3">
+            <div class="adm-attr-stage-top">
+              <span><strong>Tầng 3</strong> · Click sàn xác nhận</span>
+              <span>${stage3Val}</span>
+            </div>
+            <div class="adm-attr-stage-sub">${stage3Rate}</div>
+          </div>
+
+          <div class="adm-attr-stage">
+            <div class="adm-attr-stage-top">
+              <span><strong>Tầng 4A</strong> · Đơn đã đồng bộ về LiLa</span>
+              <strong>${syncedTotal.toLocaleString('vi-VN')} <small>đơn (khớp ${attrOrders})</small></strong>
+            </div>
+            <div class="adm-attr-stage-sub">
+              ${escapeHtml(orderPerOutText)} · Chưa gắn khách: ${Number(st.syncedOrders?.unassignedOrders || 0)}
+            </div>
+          </div>
+
+          <div class="adm-attr-stage is-settle">
+            <div class="adm-attr-stage-top">
+              <span><strong>Tầng 4B</strong> · Duyệt / Chờ / Hủy</span>
+              <strong>${Number(settle.approvedOrders || 0)} duyệt · ${Number(settle.pendingOrders || 0)} chờ · ${Number(settle.cancelledOrders || 0)} hủy</strong>
+            </div>
+            <div class="adm-attr-stage-sub">
+              HH gốc: ${fmtVnd(settle.grossCommission || 0)} · Hoàn khách duyệt: <strong>${fmtVnd(settle.userCashbackAmount || 0)}</strong> · Đơn 0đ: ${Number(settle.zeroCommissionOrders || 0)} · Chờ &gt;25d: ${Number(settle.agingPendingOver25d || 0)}
+            </div>
+            ${rejectHtml}
+          </div>
+        </div>
+
+        <div class="adm-attr-breakdowns">
+          <div class="adm-attr-mini-box">
+            <h5>Theo Thiết bị / OS / WebView</h5>
+            ${deviceRows || '<div class="adm-an-muted">Chưa có dữ liệu thiết bị.</div>'}
+          </div>
+          <div class="adm-attr-mini-box">
+            <h5>Theo Bề mặt tạo link</h5>
+            ${surfaceRows || '<div class="adm-an-muted">Chưa có dữ liệu bề mặt.</div>'}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  async function loadAttributionFunnel(signal, seq) {
+    if (!attrFunnelGridEl) return;
+    const data = await apiFetch(`/api/admin/analytics/attribution-funnel?${buildFilterQuery()}`, {
+      silentConnectionNotice: true,
+      signal
+    });
+    if (seq !== dashboardSeq || !data?.ok) return;
+    attrFunnelGridEl.innerHTML = renderPlatformAttrCard(data.shopee) + renderPlatformAttrCard(data.tiktok);
+  }
+
+  async function loadPlatformClickSnapshots(signal, seq) {
+    if (!platClickTableBody) return;
+    const data = await apiFetch('/api/admin/analytics/platform-clicks', {
+      silentConnectionNotice: true,
+      signal
+    });
+    if (seq != null && seq !== dashboardSeq) return;
+    const items = Array.isArray(data?.items) ? data.items : [];
+    if (!items.length) {
+      platClickTableBody.innerHTML = '<tr><td colspan="5" class="text-center">Chưa có bản ghi đối chiếu click sàn nào.</td></tr>';
+      return;
+    }
+    platClickTableBody.innerHTML = items
+      .slice(0, 30)
+      .map(
+        (s) => `
+          <tr>
+            <td data-label="Ngày">${escapeHtml(s.dayVn)}</td>
+            <td data-label="Sàn"><span class="adm-an-plat is-${escapeHtml(s.platform)}">${s.platform === 'tiktok' ? 'TikTok' : 'Shopee'}</span></td>
+            <td data-label="Click sàn"><strong>${Number(s.platformClicks || 0).toLocaleString('vi-VN')}</strong></td>
+            <td data-label="Ghi chú">${escapeHtml(s.sourceNote || '—')}</td>
+            <td data-label="Cập nhật">${escapeHtml(fmtAnTime(s.updatedAt))}</td>
+          </tr>
+        `
+      )
+      .join('');
+  }
+
+  async function submitPlatformClickSnapshot() {
+    const dayVn = String(platClickDateEl?.value || '').trim();
+    const platform = String(platClickPlatEl?.value || 'tiktok').trim();
+    const platformClicks = Number(platClickCountEl?.value);
+    const sourceNote = String(platClickNoteEl?.value || '').trim();
+    if (!dayVn || !Number.isFinite(platformClicks) || platformClicks < 0) {
+      showToast('Vui lòng chọn ngày và nhập số click hợp lệ (>= 0).');
+      return;
+    }
+    if (platClickSaveBtn) platClickSaveBtn.disabled = true;
+    try {
+      const res = await apiFetch('/api/admin/analytics/platform-clicks', {
+        method: 'POST',
+        body: JSON.stringify({ dayVn, platform, platformClicks, sourceNote })
+      });
+      if (!res?.ok) throw new Error(res?.error || 'Không thể lưu đối chiếu click sàn.');
+      showToast(`Đã lưu đối chiếu ${platformClicks.toLocaleString('vi-VN')} click ${platform === 'tiktok' ? 'TikTok' : 'Shopee'} ngày ${dayVn}!`);
+      if (platClickCountEl) platClickCountEl.value = '';
+      if (platClickNoteEl) platClickNoteEl.value = '';
+      await Promise.all([loadPlatformClickSnapshots(undefined, dashboardSeq), loadAttributionFunnel(undefined, dashboardSeq)]);
+    } catch (err) {
+      showToast(err?.message || 'Lỗi lưu đối chiếu click sàn.');
+    } finally {
+      if (platClickSaveBtn) platClickSaveBtn.disabled = false;
+    }
+  }
+
+  async function runClickDiagnostics(rawQuery) {
+    if (!diagResultEl) return;
+    const q = String(rawQuery ?? diagInputEl?.value ?? '').trim();
+    if (!q) {
+      showToast('Nhập Click ID, Mã đơn, Mã thành viên hoặc SĐT để tra soát.');
+      return;
+    }
+    if (diagInputEl && diagInputEl.value !== q) diagInputEl.value = q;
+    diagResultEl.innerHTML = '<span class="adm-an-muted">Đang truy vết hành trình 4 chặng...</span>';
+    try {
+      const data = await apiFetch(`/api/admin/clicks/diagnose?q=${encodeURIComponent(q)}`, {
+        silentConnectionNotice: true
+      });
+      if (!data?.ok) throw new Error(data?.error || 'Không tra soát được mã này.');
+
+      if (data.mode === 'member_clicks') {
+        const items = data.items || [];
+        diagResultEl.innerHTML = `
+          <div class="adm-diag-member-head">
+            <strong>Thành viên: ${escapeHtml(data.user?.name || '')} (${escapeHtml(data.user?.code || '')})</strong> — ${items.length} click gần nhất (bấm vào Click ID để khám chi tiết 4 chặng)
+          </div>
+          ${
+            items.length
+              ? `<div class="table-wrap"><table class="data-table adm-an-table">
+                  <thead><tr><th>Thời gian</th><th>Click ID</th><th>Sàn</th><th>Sản phẩm</th><th>Tầng 2 (Mở sàn)</th><th>Đơn</th></tr></thead>
+                  <tbody>${items
+                    .map(
+                      (c) => `
+                        <tr>
+                          <td>${escapeHtml(fmtAnTime(c.createdAt))}</td>
+                          <td><button type="button" class="inline-link" data-diag-click-id="${escapeHtml(c.clickId)}"><code>${escapeHtml(c.clickId)}</code></button></td>
+                          <td><span class="adm-an-plat is-${escapeHtml(c.platform)}">${c.platform === 'tiktok' ? 'TikTok' : 'Shopee'}</span></td>
+                          <td>${escapeHtml(c.productName || c.productId || '—')}</td>
+                          <td>${c.opened ? `✅ Đã mở (${c.openCount}x${c.handoffMode ? ` · ${escapeHtml(c.handoffMode)}` : ''})` : '⏸ Chưa mở'}${c.isWebView ? ' · <em class="adm-an-wv-tag">WebView</em>' : ''}</td>
+                          <td>${c.orderSn ? `<strong>${escapeHtml(c.orderSn)}</strong> (${escapeHtml(c.orderStatus || '')})` : 'Chưa có đơn'}</td>
+                        </tr>
+                      `
+                    )
+                    .join('')}</tbody>
+                </table></div>`
+              : '<div class="adm-an-muted">Thành viên này chưa có lượt tạo link nào.</div>'
+          }
+        `;
+        return;
+      }
+
+      const d = data.diagnosis || {};
+      const c = data.click;
+      const ords = Array.isArray(data.orders) ? data.orders : [];
+      const sevClass = d.severity === 'ok' ? 'is-ok' : d.severity === 'warn' ? 'is-warn' : 'is-info';
+
+      const clickInfoHtml = c
+        ? `
+          <div class="adm-diag-timeline">
+            <div class="adm-diag-step is-done">
+              <div class="adm-diag-step-title">1. Tạo link (Tầng 1)</div>
+              <div><code>${escapeHtml(c.clickId)}</code> · <strong>${escapeHtml(c.userCode)}</strong> ${c.userName ? `(${escapeHtml(c.userName)})` : ''}</div>
+              <div>Sàn: <strong>${c.platform === 'tiktok' ? 'TikTok Shop' : 'Shopee'}</strong> · Bề mặt: ${escapeHtml(SURFACE_LABELS[c.source] || c.source)} · Phương thức: ${escapeHtml(c.usedMethod || '—')}</div>
+              <div>Sản phẩm: ${escapeHtml(c.productName || c.productId || '—')}${c.hasZeroCommission ? ' · <strong style="color:#dc2626">Báo hoa hồng 0đ</strong>' : ''}</div>
+              <div>Thiết bị: ${escapeHtml([c.os, c.browser, c.deviceType].filter(Boolean).join(' / ') || 'Chưa ghi nhận')}${c.isWebView ? ' · <em class="adm-an-wv-tag">In-App WebView</em>' : ''}${c.isPwa ? ' · <strong>PWA</strong>' : ''} · Lúc: ${escapeHtml(fmtAnTime(c.createdAt))}</div>
+            </div>
+            <div class="adm-diag-step ${c.opened ? 'is-done' : 'is-missing'}">
+              <div class="adm-diag-step-title">2. Khách bấm mở sàn (Tầng 2)</div>
+              <div>${
+                c.opened
+                  ? `✅ Đã mở <strong>${c.openCount}</strong> lần (lần đầu: ${escapeHtml(fmtAnTime(c.firstOpenedAt))}) · Chế độ: <strong>${escapeHtml(c.handoffMode || 'web')}</strong> · Chuyển App: ${c.appSwitchObserved ? 'Có (visibilitychange)' : 'Chưa xác nhận'}`
+                  : '⏸ Chưa ghi nhận lượt bấm mở sàn cho Click ID này.'
+              }</div>
+            </div>
+            <div class="adm-diag-step ${ords.length ? 'is-done' : 'is-missing'}">
+              <div class="adm-diag-step-title">3. Đơn hàng đồng bộ về LiLa (Tầng 4)</div>
+              <div>${
+                ords.length
+                  ? ords
+                      .map(
+                        (o) =>
+                          `<div>• <strong>${escapeHtml(o.orderSn)}</strong> [${escapeHtml(o.status)}] — Giá trị ${fmtVnd(o.orderAmount)} · HH gốc ${fmtVnd(o.grossCommission)} · Hoàn khách <strong>${fmtVnd(o.userCashbackAmount)}</strong>${o.syncDelayHours != null ? ` · Độ trễ: ${o.syncDelayHours}h` : ''}${o.rejectReason ? ` · Lý do hủy: ${escapeHtml(o.rejectReason)}` : ''}</div>`
+                      )
+                      .join('')
+                  : '⏸ Chưa có đơn hàng nào liên kết với Click ID này.'
+              }</div>
+            </div>
+          </div>
+        `
+        : '';
+
+      diagResultEl.innerHTML = `
+        <div class="adm-diag-verdict ${sevClass}">
+          <div class="adm-diag-verdict-title">${escapeHtml(d.title || 'Kết quả tra soát')}</div>
+          <p>${escapeHtml(d.explanation || '')}</p>
+          <div class="adm-diag-next"><strong>Khuyến nghị:</strong> ${escapeHtml(d.nextAction || '')}</div>
+        </div>
+        ${clickInfoHtml}
+      `;
+    } catch (err) {
+      diagResultEl.innerHTML = `<div class="adm-an-muted" style="color:#dc2626">${escapeHtml(err?.message || 'Lỗi tra soát.')}</div>`;
+    }
+  }
+
   async function loadAllAnalytics() {
     if (!currentUser || currentUser.role !== 'admin') return;
     // AN-06: Cancel stale requests when filters switch rapidly
@@ -647,6 +949,8 @@
       loadTrendChart(signal, seq),
       loadRealtime(signal),
       loadFunnel(signal, seq),
+      loadAttributionFunnel(signal, seq),
+      loadPlatformClickSnapshots(signal, seq),
       loadDevices(signal, seq),
       loadMembers(signal),
       loadProducts(signal, seq)
@@ -665,6 +969,25 @@
   exportMembersBtn?.addEventListener('click', () => void downloadAnalyticsCsv('members'));
   exportProductsBtn?.addEventListener('click', () => void downloadAnalyticsCsv('products'));
   retryBtn?.addEventListener('click', () => void loadAllAnalytics());
+
+  if (platClickDateEl && !platClickDateEl.value) {
+    const vnToday = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+    platClickDateEl.value = vnToday;
+  }
+  platClickSaveBtn?.addEventListener('click', () => void submitPlatformClickSnapshot());
+  diagBtnEl?.addEventListener('click', () => void runClickDiagnostics());
+  diagInputEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void runClickDiagnostics();
+    }
+  });
+  diagResultEl?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-diag-click-id]');
+    if (!btn) return;
+    const cid = btn.getAttribute('data-diag-click-id');
+    if (cid) void runClickDiagnostics(cid);
+  });
 
   rangeGroup?.querySelectorAll('[data-an-range]').forEach((btn) => {
     btn.addEventListener('click', () => {

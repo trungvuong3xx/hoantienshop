@@ -14,7 +14,7 @@ const DEFAULT_TOTAL_TIMEOUT_MS = 6000;
 const DEFAULT_HOP_TIMEOUT_MS = 3500;
 const DEFAULT_DNS_TIMEOUT_MS = 2000;
 const DEFAULT_MAX_HOPS = 4;
-const MAX_HTML_BYTES = 16384;
+const MAX_HTML_BYTES = 65536;
 const MAX_TEXT_INPUT_LENGTH = 30000;
 const MAX_EXTRACTED_URLS = 15;
 
@@ -28,13 +28,16 @@ const PLATFORM_CONFIG = {
     canonicalHosts: new Set([
       'shopee.vn',
       'www.shopee.vn',
-      'affiliate.shopee.vn'
+      'm.shopee.vn',
+      'affiliate.shopee.vn',
+      'live.shopee.vn'
     ]),
     shortenerHosts: new Set([
       's.shopee.vn',
       'vn.shp.ee',
       'shp.ee',
-      'shope.ee'
+      'shope.ee',
+      'sv.shopee.vn'
     ]),
     cdnHosts: [
       'cf.shopee.vn',
@@ -429,7 +432,7 @@ async function resolveHostIps(hostname, timeoutMs = DEFAULT_DNS_TIMEOUT_MS) {
 
 const URL_WITH_SCHEME_REGEX = /https?:\/\/[^\s<>"'`]+/gi;
 const SCHEMELESS_SHORT_REGEX =
-  /(?:^|[\s<>"'(\[])((?:s\.shopee\.vn|vn\.shp\.ee|shp\.ee|shope\.ee|vt\.tiktok\.com|vm\.tiktok\.com)\/[a-zA-Z0-9_\-/?=&#.]+)/gi;
+  /(?:^|[\s<>"'(\[])((?:s\.shopee\.vn|vn\.shp\.ee|shp\.ee|shope\.ee|sv\.shopee\.vn|vt\.tiktok\.com|vm\.tiktok\.com)\/[a-zA-Z0-9_\-/?=&#.%]+)/gi;
 const TRAILING_PUNCTUATION_REGEX = /[.,;:!?"'»`’”\…]+$/;
 
 function trimTrailingUrlPunctuation(rawUrl) {
@@ -534,6 +537,41 @@ function detectPlatform(urlStr) {
   return 'unknown';
 }
 
+function unwrapKnownWrapperUrl(urlObj, maxDepth = 4) {
+  let current = urlObj;
+  for (let i = 0; i < maxDepth; i++) {
+    const host = normalizeHost(current.hostname);
+    const isShopeeHost =
+      PLATFORM_CONFIG.shopee.canonicalHosts.has(host) ||
+      PLATFORM_CONFIG.shopee.shortenerHosts.has(host);
+    if (!isShopeeHost) break;
+    const pathnameLower = String(current.pathname || '').toLowerCase();
+    const candidateRaw =
+      current.searchParams.get('origin_link') ||
+      (pathnameLower.startsWith('/universal-link') ? current.searchParams.get('redir') : null);
+    if (!candidateRaw) break;
+    try {
+      const next = new URL(candidateRaw);
+      if (next.protocol === 'http:' && isAllowedHost(next.hostname)) {
+        next.protocol = 'https:';
+      }
+      if (
+        next.protocol === 'https:' &&
+        isAllowedHost(next.hostname) &&
+        !next.username &&
+        !next.password &&
+        (!next.port || next.port === '443') &&
+        next.toString() !== current.toString()
+      ) {
+        current = next;
+        continue;
+      }
+    } catch {}
+    break;
+  }
+  return current;
+}
+
 function needsUnshorten(urlObj) {
   const host = normalizeHost(urlObj.hostname);
   if (PLATFORM_CONFIG.shopee.shortenerHosts.has(host)) {
@@ -541,6 +579,15 @@ function needsUnshorten(urlObj) {
   }
   if (PLATFORM_CONFIG.tiktok.shortenerHosts.has(host)) {
     return true;
+  }
+  if (PLATFORM_CONFIG.shopee.canonicalHosts.has(host)) {
+    const pLower = String(urlObj.pathname || '').toLowerCase();
+    if (
+      urlObj.searchParams.has('origin_link') ||
+      (pLower.startsWith('/universal-link') && urlObj.searchParams.has('redir'))
+    ) {
+      return true;
+    }
   }
   if (PLATFORM_CONFIG.tiktok.canonicalHosts.has(host) && urlObj.pathname.startsWith('/t/')) {
     return true;
@@ -590,29 +637,38 @@ function extractDestinationFromHtml(html, baseUrl) {
     } catch {}
   }
 
-  // 4. Shopee product direct URL match
+  // 4. Shopee product direct URL match (supports /product/, /opaanlp/, m.shopee.vn, and % encoded slugs)
   const shopeeMatch = html.match(
-    /https:\/\/(?:www\.)?shopee\.vn\/(?:product\/\d+\/\d+|[a-zA-Z0-9_.-]+-i\.\d+\.\d+)/i
+    /https:\/\/(?:www\.|m\.)?shopee\.vn\/(?:(?:product|opaanlp)\/\d+\/\d+|[a-zA-Z0-9_.\-%]+-i\.\d+\.\d+)/i
   );
   if (shopeeMatch) {
     return decodeHtmlEntities(shopeeMatch[0]);
   }
 
-  // 5. TikTok Shop direct product URL match
-  const tiktokMatch = html.match(
-    /https:\/\/(?:www|shop)\.tiktok\.com\/(?:view\/)?product\/(\d{15,22})/i
-  );
+  // 5. TikTok Shop direct product URL match (/product/<id> or /shop/vn/pdp/<slug>/<id>)
+  const tiktokMatch =
+    html.match(/https:\/\/(?:www|shop|m)\.tiktok\.com\/(?:view\/)?product\/(\d{15,22})/i) ||
+    html.match(/https:\/\/(?:www|shop|m)\.tiktok\.com\/(?:shop\/[a-z]{2}\/)?pdp\/(?:[^"'\s<>?#/]+\/)?(\d{15,22})/i);
   if (tiktokMatch && tiktokMatch[1]) {
     return `https://www.tiktok.com/view/product/${tiktokMatch[1]}`;
   }
 
-  // 6. Embedded product_id in script/JSON (only map to TikTok when baseUrl is TikTok — MED-17)
+  // 6. Embedded product_id in script/JSON (only map to TikTok when baseUrl is TikTok & not a video/live content page — MED-17, ERR-11)
   if (detectPlatform(baseUrl) === 'tiktok') {
-    const pidMatch =
-      html.match(/"product_id"\s*:\s*"(\d{15,22})"/i) ||
-      html.match(/"itemId"\s*:\s*"(\d{15,22})"/i);
-    if (pidMatch && pidMatch[1]) {
-      return `https://www.tiktok.com/view/product/${pidMatch[1]}`;
+    let isBaseContentPage = false;
+    try {
+      const parsedBase = new URL(baseUrl);
+      isBaseContentPage = /\/(?:@[^/]+\/(?:video|photo|live)|video\/\d+|photo\/\d+|live(?:\/|$))/i.test(
+        safeDecode(parsedBase.pathname)
+      );
+    } catch {}
+    if (!isBaseContentPage) {
+      const pidMatch =
+        html.match(/"product_id"\s*:\s*"(\d{15,22})"/i) ||
+        html.match(/"itemId"\s*:\s*"(\d{15,22})"/i);
+      if (pidMatch && pidMatch[1]) {
+        return `https://www.tiktok.com/view/product/${pidMatch[1]}`;
+      }
     }
   }
 
@@ -772,6 +828,9 @@ async function safeResolve(inputUrl, options = {}) {
       return { resolvedUrl: cached.resolvedUrl, htmlSnippet: cached.htmlSnippet };
     }
 
+    // Unwrap nested origin_link / universal-link?redir= locally before network fast-path check
+    url = unwrapKnownWrapperUrl(url, 4);
+
     // Fast-path: if URL does not need unshortening, return directly without network fetch
     if (!needsUnshorten(url)) {
       logger.logLeave('safeResolve', { resolvedUrl: url.toString(), hops: 0 });
@@ -780,7 +839,6 @@ async function safeResolve(inputUrl, options = {}) {
 
     const totalSignal = AbortSignal.timeout(totalTimeoutMs);
     let htmlSnippet = '';
-    let originLinkFollowed = false;
 
     for (let hop = 0; hop < maxHops; hop++) {
       if (
@@ -797,21 +855,12 @@ async function safeResolve(inputUrl, options = {}) {
         );
       }
 
-      const originLink = url.searchParams.get('origin_link');
-      if (originLink && !originLinkFollowed) {
-        originLinkFollowed = true;
-        try {
-          const originParsed = new URL(originLink);
-          if (originParsed.protocol === 'http:' && isAllowedHost(originParsed.hostname)) {
-            originParsed.protocol = 'https:';
-          }
-          if (originParsed.protocol === 'https:' && isAllowedHost(originParsed.hostname)) {
-            url = originParsed;
-            if (!needsUnshorten(url)) {
-              break;
-            }
-          }
-        } catch {}
+      const unwrapped = unwrapKnownWrapperUrl(url, 4);
+      if (unwrapped.toString() !== url.toString()) {
+        url = unwrapped;
+        if (!needsUnshorten(url)) {
+          break;
+        }
       }
 
       const ips = await resolveHostIps(url.hostname, DEFAULT_DNS_TIMEOUT_MS);
@@ -971,30 +1020,37 @@ function cleanShopeeUrl(rawUrl, htmlSnippet = '') {
       throw new UrlResolveError('HOST_NOT_ALLOWED', 'Link Shopee không hợp lệ.', { rawUrl });
     }
 
+    // Unwrap nested affiliate/universal-link wrappers defensively even when cleanShopeeUrl is called directly
+    parsed = unwrapKnownWrapperUrl(parsed, 4);
+
     const pathname = safeDecode(parsed.pathname);
     let shopId = null;
     let itemId = null;
+    let shopUsername = null;
 
     const productPathMatch = pathname.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/i);
     const slugItemMatch = pathname.match(/-i\.(\d+)\.(\d+)/i);
-    const usernameItemMatch = pathname.match(/^\/([a-zA-Z0-9_.-]+)\/(\d{8,15})$/);
+    const usernameItemMatch = pathname.match(/^\/([a-zA-Z0-9_.-]+)\/(\d{8,15})\/?$/);
 
     const EXCLUDED_PAGE_PREFIXES = new Set([
       'product', 'opaanlp', 'm', 'search', 'buyer', 'universal-link', 'an_redir',
-      'shop', 'user', 'portal', 'daily_discover', 'flash_sale', 'cart'
+      'shop', 'user', 'portal', 'daily_discover', 'flash_sale', 'cart',
+      'collection', 'category', 'live', 'video', 'voucher', 'events',
+      'supermarket', 'mall', 'shopee-mall', 'seller', 'affiliate', 'digital-product'
     ]);
 
     if (productPathMatch) {
-      shopId = productPathMatch[1];
+      shopId = productPathMatch[1] !== '0' ? productPathMatch[1] : null;
       itemId = productPathMatch[2];
     } else if (slugItemMatch) {
-      shopId = slugItemMatch[1];
+      shopId = slugItemMatch[1] !== '0' ? slugItemMatch[1] : null;
       itemId = slugItemMatch[2];
     } else if (usernameItemMatch && !EXCLUDED_PAGE_PREFIXES.has(usernameItemMatch[1].toLowerCase())) {
+      shopUsername = usernameItemMatch[1];
       itemId = usernameItemMatch[2];
     }
 
-    let titleHint = extractProductTitleHint(rawUrl, htmlSnippet);
+    let titleHint = extractProductTitleHint(parsed.toString(), htmlSnippet);
     if (titleHint) {
       titleHint = sanitizeTitle(titleHint, 140);
     }
@@ -1022,8 +1078,24 @@ function cleanShopeeUrl(rawUrl, htmlSnippet = '') {
       };
     }
 
+    if (itemId && shopUsername) {
+      // ERR-05: Preserve valid https://shopee.vn/<shopUsername>/<itemId> instead of fabricating broken /product/0/<itemId>
+      const cleanUrl = `https://shopee.vn/${shopUsername}/${itemId}`;
+      logger.logLeave('cleanShopeeUrl', { cleanUrl, shopUsername, itemId, linkType: 'product' });
+      return {
+        cleanUrl,
+        shopId: null,
+        shopUsername,
+        itemId,
+        titleHint: titleHint || `Sản phẩm Shopee #${itemId}`,
+        imageUrl,
+        linkType: 'product'
+      };
+    }
+
     if (itemId) {
-      const cleanUrl = `https://shopee.vn/product/0/${itemId}`;
+      // Input explicitly had shopId=0 without shopUsername; keep original sanitized path rather than inventing /product/0/
+      const cleanUrl = `https://shopee.vn${parsed.pathname.replace(/^\/universal-link\//, '/')}`;
       logger.logLeave('cleanShopeeUrl', { cleanUrl, itemId, linkType: 'product' });
       return {
         cleanUrl,
@@ -1079,20 +1151,28 @@ function cleanTikTokUrl(rawUrl, htmlSnippet = '') {
     const decodedPath = safeDecode(parsed.pathname);
     let productId = null;
 
-    const productMatch = decodedPath.match(/\/product\/(\d{15,22})/i);
-    const searchParamId =
-      parsed.searchParams.get('product_id') ||
-      parsed.searchParams.get('item_id') ||
-      parsed.searchParams.get('share_item_id');
+    // ERR-11: Check video/photo/live content paths BEFORE reading item_id/share_item_id
+    // (TikTok share links for videos carry ?share_item_id=<video_id> which is NOT a shop product ID)
+    const isContentPath = /\/(?:@[^/]+\/(?:video|photo|live)|video\/\d+|photo\/\d+|live(?:\/|$))/i.test(decodedPath);
+    const productMatch = !isContentPath
+      ? (decodedPath.match(/\/(?:view\/)?product\/(\d{15,22})/i) ||
+         decodedPath.match(/\/(?:shop\/[a-z]{2}\/)?pdp\/(?:[^/]+\/)?(\d{15,22})/i))
+      : null;
+    const searchParamId = !isContentPath
+      ? (parsed.searchParams.get('product_id') ||
+         parsed.searchParams.get('item_id') ||
+         parsed.searchParams.get('share_item_id'))
+      : null;
 
     if (productMatch) {
       productId = productMatch[1];
     } else if (searchParamId && /^\d{15,22}$/.test(searchParamId)) {
       productId = searchParamId;
-    } else if (htmlSnippet && typeof htmlSnippet === 'string') {
+    } else if (!isContentPath && htmlSnippet && typeof htmlSnippet === 'string') {
       const htmlMatch =
         htmlSnippet.match(/"product_id"\s*:\s*"(\d{15,22})"/) ||
-        htmlSnippet.match(/\/product\/(\d{15,22})/);
+        htmlSnippet.match(/\/(?:view\/)?product\/(\d{15,22})/) ||
+        htmlSnippet.match(/\/(?:shop\/[a-z]{2}\/)?pdp\/(?:[^"'\s<>?#/]+\/)?(\d{15,22})/i);
       if (htmlMatch) productId = htmlMatch[1];
     }
 

@@ -65,12 +65,12 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link id="webFont" media="print" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <noscript><link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" /></noscript>
-  <link rel="stylesheet" href="/styles.css?v=2.9.61" />
+  <link rel="stylesheet" href="/styles.css?v=2.9.64" />
   <link rel="stylesheet" href="/selectPopup.css?v=6" />
-  <script src="/analytics.js?v=1.0.5" defer></script>
+  <script src="/analytics.js?v=1.0.6" defer></script>
   <script src="/loyaltyRewards.js?v=2.0.2" defer></script>
-  <script src="/sessionManager.js?v=1.0.3" defer></script>
-  <script src="/app.js?v=2.9.62" defer></script>
+  <script src="/sessionManager.js?v=1.0.4" defer></script>
+  <script src="/app.js?v=2.9.66" defer></script>
   <script src="/selectPopup.js?v=5" defer></script>
 </head>
 <body>
@@ -220,6 +220,100 @@
         <div id="resultCardsList" class="result-cards-grid"></div>
         <div id="tiktokCompareSection" class="tt-compare-section hidden" aria-live="polite"></div>
       </div>
+
+      <!-- 12.12 Mega Sale Campaign Banner (Auto-hides after 2026-12-12 23:59:59+07:00) -->
+      <section id="sale1212Banner" class="sale1212-banner hidden" aria-label="Chiến dịch Siêu Sale 12/12">
+        <div class="sale1212-top-bar" aria-hidden="true"></div>
+        <button type="button" id="sale1212DismissBtn" class="sale1212-dismiss-btn" aria-label="Ẩn thông báo Sale 12/12" title="Ẩn thông báo">×</button>
+
+        <div class="sale1212-layout">
+          <div class="sale1212-main">
+            <div class="sale1212-badges">
+              <span class="sale1212-badge-hot">
+                <span class="sale1212-live-dot" aria-hidden="true"></span>
+                <span id="sale1212BadgeText">12.12 SIÊU SALE</span>
+              </span>
+            </div>
+
+            <h2 class="sale1212-headline" id="sale1212Headline">
+              Săn Sale 12/12 qua LiLa — <span class="sale1212-accent">Áp full mã sàn, nhận thêm tiền hoàn về ví!</span>
+            </h2>
+
+            <div class="sale1212-checklist">
+              <div class="sale1212-checklist-title">⚡ 3 bước giữ 100% tiền hoàn:</div>
+              <div class="sale1212-checklist-items">
+                <span class="sale1212-check-item">
+                  <span class="sale1212-check-icon" aria-hidden="true">✓</span>
+                  <span><strong>Đăng nhập sẵn</strong> trước 0H</span>
+                </span>
+                <span class="sale1212-check-item">
+                  <span class="sale1212-check-icon" aria-hidden="true">✓</span>
+                  <span><strong>Xóa SP cũ</strong> khỏi giỏ trước khi bấm link</span>
+                </span>
+                <span class="sale1212-check-item">
+                  <span class="sale1212-check-icon" aria-hidden="true">✓</span>
+                  <span>Mở bằng <strong class="sale1212-app-chip">App LiLa</strong>, <strong>Chrome</strong> hoặc <strong>Safari</strong></span>
+                </span>
+              </div>
+            </div>
+
+            <div class="sale1212-hours-wrap">
+              <div class="sale1212-hours-label">🔥 3 Khung Giờ Vàng Tung Mã Lớn Ngày 12/12</div>
+              <div class="sale1212-hours-grid">
+                <div class="sale1212-hour-card is-0h">
+                  <div class="sale1212-hour-top">
+                    <span class="sale1212-hour-time">00:00</span>
+                    <span class="sale1212-hour-hot">HOT</span>
+                  </div>
+                  <div class="sale1212-hour-desc">Săn mã lớn nhất</div>
+                </div>
+                <div class="sale1212-hour-card is-12h">
+                  <div class="sale1212-hour-top">
+                    <span class="sale1212-hour-time">12:00</span>
+                    <span class="sale1212-hour-emoji" aria-hidden="true">☀️</span>
+                  </div>
+                  <div class="sale1212-hour-desc">Flash Voucher trưa</div>
+                </div>
+                <div class="sale1212-hour-card is-20h">
+                  <div class="sale1212-hour-top">
+                    <span class="sale1212-hour-time">20:00</span>
+                    <span class="sale1212-hour-emoji" aria-hidden="true">🌙</span>
+                  </div>
+                  <div class="sale1212-hour-desc">Chốt sổ đêm Sale</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sale1212-timer-box">
+            <div class="sale1212-timer-head">
+              <span class="sale1212-timer-pill" id="sale1212TimerLabel">Đếm ngược tới 0H · 12/12</span>
+            </div>
+            <div class="sale1212-cd-grid" aria-live="off">
+              <div class="sale1212-cd-cell">
+                <div class="sale1212-cd-num" id="sale1212Days">00</div>
+                <div class="sale1212-cd-unit">Ngày</div>
+              </div>
+              <div class="sale1212-cd-cell">
+                <div class="sale1212-cd-num" id="sale1212Hours">00</div>
+                <div class="sale1212-cd-unit">Giờ</div>
+              </div>
+              <div class="sale1212-cd-cell">
+                <div class="sale1212-cd-num" id="sale1212Mins">00</div>
+                <div class="sale1212-cd-unit">Phút</div>
+              </div>
+              <div class="sale1212-cd-cell is-sec">
+                <div class="sale1212-cd-num" id="sale1212Secs">00</div>
+                <div class="sale1212-cd-unit">Giây</div>
+              </div>
+            </div>
+            <div class="sale1212-cta-stack">
+              <button type="button" id="sale1212FocusBtn" class="btn btn-cta sale1212-btn-primary">⚡ Dán link nhận tiền hoàn ngay</button>
+              <button type="button" id="sale1212TipsBtn" class="sale1212-btn-secondary">Xem hướng dẫn không mất đơn ›</button>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <!-- Homepage Deal Discovery Shelf ("Săn Deal Hoàn Tiền Cao" - Lazy Loaded) -->
       <section id="homeDealsSection" class="panel home-deals-section" aria-label="Săn Deal Hoàn Tiền Cao">
@@ -1959,6 +2053,7 @@
 
           <div class="adm-an-subtabs" id="admAnSubtabs" role="tablist" aria-label="Phân khu LiLa Analytics">
             <button type="button" class="adm-an-subtab active" data-an-subtab="overview" role="tab" aria-selected="true">Tổng quan &amp; Xu hướng</button>
+            <button type="button" class="adm-an-subtab" data-an-subtab="attribution" role="tab" aria-selected="false">Truy vết đơn &amp; Phễu 5 tầng</button>
             <button type="button" class="adm-an-subtab" data-an-subtab="funnels" role="tab" aria-selected="false">Phễu chuyển đổi (3 phễu)</button>
             <button type="button" class="adm-an-subtab" data-an-subtab="sources_devices" role="tab" aria-selected="false">Nguồn &amp; Thiết bị</button>
             <button type="button" class="adm-an-subtab" data-an-subtab="products" role="tab" aria-selected="false">Sản phẩm</button>
@@ -2005,6 +2100,76 @@
               <div class="adm-an-sec-label">Xu hướng Visitors &amp; Valid Clicks theo ngày (UTC+7 — theo đúng bộ lọc đang chọn)</div>
               <div id="admAnTrendChart" class="adm-an-trend-chart">
                 <span class="adm-an-muted">Đang tải biểu đồ...</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUB-TAB 1B: 5-STAGE AFFILIATE ATTRIBUTION FUNNEL (SHOPEE vs TIKTOK) + CLICK DIAGNOSTICS INSPECTOR -->
+          <div class="adm-an-subpane" data-an-subpane="attribution">
+            <div class="adm-an-sec-head">
+              <div>
+                <h3>🔍 Phễu 5 Tầng Độc Lập: Shopee vs TikTok Shop</h3>
+                <p class="adm-an-sub">Tách riêng mẫu số: Tạo link (Tầng 1) → Bấm mở sàn có click_id (Tầng 2) → Click sàn xác nhận (Tầng 3) → Đơn về LiLa (Tầng 4A) → Đơn duyệt/hủy (Tầng 4B)</p>
+              </div>
+            </div>
+            <div id="admAnAttrFunnelGrid" class="adm-attr-grid">
+              <span class="adm-an-muted">Đang tải phễu truy vết Shopee &amp; TikTok...</span>
+            </div>
+
+            <div class="adm-diag-panel">
+              <div class="adm-an-sec-head">
+                <div>
+                  <h3>🩺 Tra Soát 1 Click / 1 Đơn / 1 Thành Viên (Click Diagnostics)</h3>
+                  <p class="adm-an-sub">Nhập Click ID (16 ký tự), Mã đơn hàng, Mã thành viên (U...) hoặc SĐT để xem trọn vẹn hành trình 4 chặng &amp; nguyên nhân mất đơn</p>
+                </div>
+              </div>
+              <div class="adm-diag-search-row">
+                <input
+                  type="text"
+                  id="admClickDiagInput"
+                  class="adm-an-input"
+                  placeholder="VD: b63df8712e7f2eb6 hoặc mã đơn / U377671 / SĐT..."
+                  aria-label="Nhập Click ID, mã đơn hoặc mã thành viên để tra soát"
+                />
+                <button type="button" class="btn btn-primary btn-sm" id="admClickDiagBtn">Tra soát ngay</button>
+              </div>
+              <div id="admClickDiagResult" class="adm-diag-result">
+                <span class="adm-an-muted">Nhập mã để kiểm tra: Link đã tạo chưa → Khách có bấm mở sàn không → Thiết bị/WebView nào → Đơn đã về LiLa chưa &amp; lý do hủy.</span>
+              </div>
+            </div>
+
+            <div class="adm-plat-snap-panel">
+              <div class="adm-an-sec-head">
+                <div>
+                  <h3>📊 Đối Chiếu Tầng 3 — Nhập Tổng Click Từ Báo Cáo Sàn Theo Ngày</h3>
+                  <p class="adm-an-sub">Shopee Affiliate Portal &amp; AccessTrade (Click - Traffic) chưa mở API click tự động. Nhập tổng số click thực tế theo ngày để đo độ rơi Redirect / Web-to-App.</p>
+                </div>
+              </div>
+              <div class="adm-plat-snap-form">
+                <input type="date" id="admPlatClickDate" class="adm-an-input" aria-label="Ngày đối chiếu click sàn" />
+                <select id="admPlatClickPlatform" class="adm-an-select" aria-label="Chọn sàn đối chiếu click">
+                  <option value="tiktok">TikTok Shop (AccessTrade)</option>
+                  <option value="shopee">Shopee Affiliate Portal</option>
+                </select>
+                <input type="number" id="admPlatClickCount" class="adm-an-input" min="0" step="1" placeholder="Tổng click trên sàn..." aria-label="Số lượng click ghi nhận trên sàn" />
+                <input type="text" id="admPlatClickNote" class="adm-an-input" maxlength="200" placeholder="Ghi chú (tùy chọn)..." aria-label="Ghi chú đối chiếu click sàn" />
+                <button type="button" class="btn btn-secondary btn-sm" id="admPlatClickSaveBtn">Lưu đối chiếu</button>
+              </div>
+              <div class="table-wrap" style="margin-top:10px;">
+                <table class="data-table adm-an-table">
+                  <thead>
+                    <tr>
+                      <th>Ngày (VN)</th>
+                      <th>Sàn</th>
+                      <th>Click xác nhận trên sàn</th>
+                      <th>Ghi chú</th>
+                      <th>Cập nhật</th>
+                    </tr>
+                  </thead>
+                  <tbody id="admPlatClickTableBody">
+                    <tr><td colspan="5" class="text-center">Chưa có bản ghi đối chiếu click sàn nào.</td></tr>
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
@@ -3500,6 +3665,22 @@
           </button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- 12.12 Cashback Tips Modal -->
+  <div id="sale1212TipsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sale1212TipsTitle">
+    <div class="modal-box sale1212-tips-modal">
+      <div class="sale1212-tips-head">
+        <h3 id="sale1212TipsTitle">3 Quy Tắc Vàng Giữ 100% Tiền Hoàn 12/12</h3>
+        <button type="button" class="sale1212-tips-close" id="sale1212TipsCloseBtn" aria-label="Đóng">×</button>
+      </div>
+      <ol class="sale1212-tips-list">
+        <li><strong>Đăng nhập sẵn LiLa trước 0H:</strong> Để khi dán link là gắn đúng mã tài khoản ngay lập tức, không mất thời gian lúc săn mã.</li>
+        <li><strong>Xóa sản phẩm cũ trong giỏ hàng sàn:</strong> Nếu trước đó đã thêm từ video/livestream khác, hãy xóa khỏi giỏ rồi mới bấm link từ LiLa và nhấn <em>Mua ngay</em>.</li>
+        <li><strong>Mở bằng App LiLa, Chrome hoặc Safari:</strong> Không mở trực tiếp trong trình duyệt nhúng của Zalo/Messenger vì dễ rơi mã theo dõi khi chuyển sang Shopee/TikTok.</li>
+      </ol>
+      <button type="button" class="btn btn-cta sale1212-tips-done" id="sale1212TipsDoneBtn">Đã hiểu — Sẵn sàng săn 12/12!</button>
     </div>
   </div>
 

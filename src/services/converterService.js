@@ -121,7 +121,10 @@ async function processSingleUrl(originalUrl, config = {}) {
 async function convertTextLinks(inputText, config = {}) {
   logger.logEnter('convertTextLinks', { textLength: inputText ? inputText.length : 0 });
 
-  const urls = extractUrlsFromText(inputText);
+  const maxUrls = Number.isFinite(Number(config.maxUrls)) && Number(config.maxUrls) > 0
+    ? Math.min(15, Math.floor(Number(config.maxUrls)))
+    : 15;
+  const urls = extractUrlsFromText(inputText).slice(0, maxUrls);
   if (urls.length === 0) {
     logger.logLeave('convertTextLinks', { totalFound: 0 });
     return {

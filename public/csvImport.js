@@ -106,8 +106,8 @@
   function statusOf(value) {
     const status = String(value || '').trim().toLowerCase();
     if (['1', 'hoàn thành', 'đã hoàn thành', 'completed', 'approved', 'đã duyệt', 'đã thanh toán'].includes(status)) return 'approved';
-    if (['2', '-1', 'đã hủy', 'đã huỷ', 'bị hủy', 'bị huỷ', 'hủy', 'huỷ', 'từ chối', 'không hợp lệ', 'cancelled', 'canceled', 'rejected', 'refunded'].includes(status)) return 'cancelled';
-    if (['0', 'pending', 'unpaid', 'chờ duyệt', 'tạm duyệt', 'tạm giữ', 'pre-approved', 'pre_approved', 'đang chờ', 'đang chờ xử lý', 'đang kiểm duyệt', 'chưa thanh toán', 'đang xử lý', 'đang giao', 'đang giao hàng'].includes(status)) return 'pending';
+    if (['2', '-1', 'đã hủy', 'đã huỷ', 'bị hủy', 'bị huỷ', 'hủy', 'huỷ', 'từ chối', 'không hợp lệ', 'trả hàng/hoàn tiền', 'trả hàng', 'đã trả hàng', 'đã hoàn tiền', 'hoàn tiền', 'cancelled', 'canceled', 'rejected', 'refunded', 'returned', 'return/refund', 'invalid'].includes(status)) return 'cancelled';
+    if (['0', 'pending', 'unpaid', 'uncompleted', 'chưa hoàn thành', 'chờ duyệt', 'tạm duyệt', 'tạm giữ', 'pre-approved', 'pre_approved', 'đang chờ', 'đang chờ xử lý', 'đang kiểm duyệt', 'chưa thanh toán', 'đang xử lý', 'đang giao', 'đang giao hàng'].includes(status)) return 'pending';
     throw new Error('Trạng thái CSV chưa được hỗ trợ: ' + (status || '(trống)'));
   }
 
@@ -190,7 +190,8 @@
         if (orderSn.length < 2 || orderSn.length > 64 || !/^[A-Z0-9_.-]+$/.test(orderSn)) throw new Error('Mã đơn không hợp lệ.');
         const status = statusOf(val('status'));
         if (columns.itemStatus !== undefined && statusOf(val('itemStatus')) !== status) throw new Error('Trạng thái đơn và sản phẩm khác nhau; cần đối soát riêng.');
-        if (columns.mcnFee !== undefined && money(val('mcnFee'), 'Phí quản lý MCN', moneyOpts) !== 0) throw new Error('Đơn có phí MCN; cần xác nhận cơ sở chia hoa hồng trước khi nhập.');
+        const rawMcnFee = cleanCell(val('mcnFee'));
+        if (columns.mcnFee !== undefined && rawMcnFee && money(rawMcnFee, 'Phí quản lý MCN', moneyOpts) !== 0) throw new Error('Đơn có phí MCN; cần xác nhận cơ sở chia hoa hồng trước khi nhập.');
         const rawMerchant = cleanCell(val('platform'));
         const merchantLower = rawMerchant.toLowerCase();
         const rawTxId = cleanCell(val('txId'));

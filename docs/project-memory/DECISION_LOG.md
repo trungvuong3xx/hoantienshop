@@ -1,6 +1,6 @@
 # DECISION LOG — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-12-05
+> **Cập nhật lần cuối:** 2026-12-10
 > **Quy tắc:** Nếu AI Agent đề xuất giải pháp trái với bất kỳ quyết định `Đang hiệu lực` nào dưới đây, AI **phải**: (1) Chỉ rõ sự khác biệt, (2) Giải thích lý do, (3) Phân tích lợi ích & rủi ro, (4) Xin phê duyệt trước khi thay đổi. **Không tự ý đảo ngược quyết định cũ.**
 
 ---
@@ -84,3 +84,9 @@
   * Mọi hash mật khẩu SHA-256 cũ chưa đăng nhập lại được tự động bọc bằng `scrypt-sha256$` trong migration DB (`CURRENT_SCHEMA_VERSION = '2026_12_05_p2_v1'`) và tự nâng cấp lên `scrypt$` thuần ngay khi user đăng nhập.
   * Tách route backend sang `src/middleware/auth.js` + `src/routes/*` (giữ `cashbackController.js` làm facade tương thích ngược), áp `adminApiLimiter` đồng nhất cho `/api/admin/*` và mở `POST /api/admin/settings/reveal-secrets` cho thao tác xem bí mật có kiểm toán.
   * Tách Admin Analytics (`public/adminAnalytics.js`) và tải chậm `public/faq.js` để giữ shell khách gọn nhẹ; sinh mã QR giới thiệu 100% offline qua `encodeQrMatrix` (không gửi link giới thiệu ra bên thứ ba).
+
+## DEC-014 — Shopee Production chỉ nhập CSV thủ công (không dùng API kéo đơn tự động)
+* **Ngày ghi nhận:** 2026-12-10 | **Trạng thái:** `Đang hiệu lực`
+* **Phạm vi:** `src/services/shopeeService.js`, `src/services/cashbackController.js`, `public/csvImport.js`, Cron sync & vận hành đối soát.
+* **Nội dung:** Chủ dự án xác nhận trên Production, **Shopee Affiliate không có API kéo đơn tự động** — toàn bộ đơn Shopee được nhập thủ công qua file CSV xuất từ Shopee Affiliate (`AffiliateCommissionReport_*.csv` $\rightarrow$ `public/csvImport.js` $\rightarrow$ `POST /api/admin/import-orders`), và link Shopee tạo bằng chế độ **`an_redir`** chính chủ. Các job Cron tự động (`0 3 * * *` UTC Vercel & mỗi 4 giờ GitHub Actions) chủ yếu phục vụ đồng bộ **TikTok Shop (AccessTrade)** và bảo trì hệ thống.
+* **Lưu ý cho AI Agent:** Không đề xuất hoặc mặc định rằng Shopee Production đang kéo đơn tự động qua Shopee Open API GraphQL; mọi tối ưu đối soát Shopee ưu tiên độ chính xác, tốc độ và an toàn cho luồng nhập CSV thủ công (giữ nhánh Open API dự phòng nguyên vẹn nhưng không đặt làm phụ thuộc chính).

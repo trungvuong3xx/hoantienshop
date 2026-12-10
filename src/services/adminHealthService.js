@@ -90,6 +90,130 @@ function computeSystemHealthAlerts(db, nowMs = Date.now()) {
     });
   }
 
+  // P3-2 Alert 1: SYNC_STALE (> 8 hours since lastAutoSyncAt when auto-sync has been running)
+  const lastSyncMs = Date.parse(settings.lastAutoSyncAt || '');
+  const HOUR_MS = 60 * 60 * 1000;
+  if (Number.isFinite(lastSyncMs) && nowMs - lastSyncMs > 8 * HOUR_MS) {
+    const staleHours = Math.floor((nowMs - lastSyncMs) / HOUR_MS);
+    alerts.push({
+      code: 'SYNC_STALE',
+      severity: 'warning',
+      count: staleHours,
+      title: 'Cron đồng bộ đơn quá 8 giờ chưa chạy',
+      detail: `Lần đồng bộ tự động gần nhất cách đây ${staleHours} giờ. Kiểm tra GitHub Actions / Vercel Cron để tránh trễ đơn TikTok.`
+    });
+  }
+
+  // P3-2 Alert 2: PENDING_AGING_OUT_OF_WINDOW (pending orders > 25 days old)
+  let agingPendingShopee = 0;
+  let agingPendingTikTok = 0;
+  for (const o of orders) {
+    if (String(o.status || 'pending').toLowerCase() !== 'pending') continue;
+    const created = Date.parse(o.createdAt || '');
+    if (Number.isFinite(created) && nowMs - created > 25 * DAY_MS) {
+      if (o.platform === 'tiktok') agingPendingTikTok += 1;
+      else agingPendingShopee += 1;
+    }
+  }
+  const agingPendingTotal = agingPendingShopee + agingPendingTikTok;
+  if (agingPendingTotal > 0) {
+    const breakdown = [
+      agingPendingTikTok > 0 ? `TikTok: ${agingPendingTikTok}` : '',
+      agingPendingShopee > 0 ? `Shopee: ${agingPendingShopee}` : ''
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    alerts.push({
+      code: 'PENDING_AGING_OUT_OF_WINDOW',
+      severity: 'warning',
+      count: agingPendingTotal,
+      title: 'Đơn chờ đối soát quá 25 ngày',
+      detail: `${agingPendingTotal} đơn đang chờ duyệt > 25 ngày (${breakdown}). Kiểm tra quét bù đơn tồn AccessTrade hoặc nhập CSV đối soát Shopee.`
+    });
+  }
+
+  // P3-2 Alert 3: ZERO_COMMISSION_ANOMALY (pending/approved orders with orderAmount > 0 and grossCommission === 0 > 24h)
+  const zeroCommAnomalies = orders.filter((o) => {
+    const st = String(o.status || 'pending').toLowerCase();
+    if (st === 'cancelled') return false;
+    const amt = Number(o.orderAmount || 0);
+    const gross = Number(o.grossCommission || 0);
+    if (amt <= 0 || gross > 0) return false;
+    const created = Date.parse(o.createdAt || '');
+    return Number.isFinite(created) && nowMs - created > DAY_MS;
+  }).length;
+  if (zeroCommAnomalies > 0) {
+    alerts.push({
+      code: 'ZERO_COMMISSION_ANOMALY',
+      severity: 'warning',
+      count: zeroCommAnomalies,
+      title: 'Đơn có giá trị nhưng hoa hồng 0đ quá 24 giờ',
+      detail: `${zeroCommAnomalies} đơn (pending/approved) có giá trị đơn > 0đ nhưng hoa hồng đang 0đ quá 24h. Nên kiểm tra đối soát lại với báo cáo sàn.`
+    });
+  }
+
+  // P3-2 Alert 4: CLICK_TO_ORDER_DROP_ANOMALY (rolling 7d vs 8-30d baseline when sufficient sample size)
+  const clicks = Array.isArray(db?.clicks) ? db.clicks : [];
+  if (clicks.length >= 30) {
+    const d7Start = nowMs - 7 * DAY_MS;
+    const d30Start = nowMs - 30 * DAY_MS;
+    const dropPlatforms = [];
+    for (const plat of ['shopee', 'tiktok']) {
+      let recentClicks = 0;
+      let baseClicks = 0;
+      let recentOpened = 0;
+      let baseOpened = 0;
+      for (const c of clicks) {
+        if ((c.platform === 'tiktok' ? 'tiktok' : 'shopee') !== plat) continue;
+        const ts = Date.parse(c.createdAt || '');
+        if (!Number.isFinite(ts) || ts < d30Start || ts > nowMs) continue;
+        const isOpened = Boolean(c.firstOpenedAt || Number(c.openCount || 0) > 0);
+        if (ts >= d7Start) {
+          recentClicks += 1;
+          if (isOpened) recentOpened += 1;
+        } else {
+          baseClicks += 1;
+          if (isOpened) baseOpened += 1;
+        }
+      }
+      if (baseClicks < 20 || recentClicks < 10) continue;
+
+      let recentOrders = 0;
+      let baseOrders = 0;
+      for (const o of orders) {
+        if ((o.platform === 'tiktok' ? 'tiktok' : 'shopee') !== plat) continue;
+        const ts = Date.parse(o.createdAt || '');
+        if (!Number.isFinite(ts) || ts < d30Start || ts > nowMs) continue;
+        if (ts >= d7Start) recentOrders += 1;
+        else baseOrders += 1;
+      }
+
+      const baseOrderRate = baseOrders / baseClicks;
+      const recentOrderRate = recentOrders / recentClicks;
+      const baseOpenRate = baseOpened / baseClicks;
+      const recentOpenRate = recentOpened / recentClicks;
+      const orderDropped = baseOrderRate >= 0.05 && recentOrderRate < baseOrderRate * 0.5;
+      const openDropped = baseOpenRate >= 0.2 && recentOpenRate < baseOpenRate * 0.5;
+      if (orderDropped || openDropped) {
+        const label = plat === 'tiktok' ? 'TikTok' : 'Shopee';
+        dropPlatforms.push(
+          orderDropped
+            ? `${label} (Đơn/Link 7 ngày: ${(recentOrderRate * 100).toFixed(1)}% vs nền ${(baseOrderRate * 100).toFixed(1)}%)`
+            : `${label} (Tỷ lệ mở sàn 7 ngày: ${(recentOpenRate * 100).toFixed(1)}% vs nền ${(baseOpenRate * 100).toFixed(1)}%)`
+        );
+      }
+    }
+    if (dropPlatforms.length > 0) {
+      alerts.push({
+        code: 'CLICK_TO_ORDER_DROP_ANOMALY',
+        severity: 'warning',
+        count: dropPlatforms.length,
+        title: 'Bất thường tụt tỷ lệ mở sàn / phát sinh đơn (7 ngày vs 30 ngày)',
+        detail: `Phát hiện sụt giảm >50% so với nền 30 ngày ở: ${dropPlatforms.join('; ')}. Mở tab Truy vết đơn & Phễu 5 tầng để kiểm tra theo OS/WebView.`
+      });
+    }
+  }
+
   alerts.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
   return alerts;
 }

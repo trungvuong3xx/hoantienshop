@@ -1,7 +1,11 @@
 const { acceptWebhookReceipt, releaseWebhookReceipt } = require('./webhookReceiptService');
 const { getHomeDeals } = require('./deals/dealDiscoveryService');
 const { computeSystemHealthAlerts } = require('./adminHealthService');
-const { recordServerAffiliateClick } = require('./analytics/analyticsService');
+const {
+  recordServerAffiliateClick,
+  recordServerOutboundClick,
+  parseUserAgentInfo
+} = require('./analytics/analyticsService');
 const { sameOrder, orderId, migrateLegacyOrderIdentity } = require('./orderIdentity');
 const crypto = require('crypto');
 const express = require('express');
@@ -39,7 +43,9 @@ const {
   getPgPool,
   updateUserFieldsDirect,
   appendClickRecords,
+  markClickOpened,
   findClickById,
+  findClicksByIds,
   reloadStateFromPostgres,
   withUserLock,
   inspectTestArtifacts,
@@ -136,7 +142,8 @@ const {
   getAccessTokenExpiryMs,
   guardExpectedSession,
   requireAdmin,
-  createAdminApiLimiter
+  createAdminApiLimiter,
+  createAdminRevealLimiter
 } = require('../middleware/auth');
 const { registerAuthRoutes } = require('../routes/authRoutes');
 const { registerAnalyticsRoutes } = require('../routes/analyticsRoutes');
@@ -200,7 +207,7 @@ async function withOrderedUserLocks(userIds, fn) {
  * Strictly resolves a single active member by clickId, exact member code, or valid VN phone number.
  * Uses `.filter()` so duplicate phone numbers fail closed (409 AMBIGUOUS_MEMBER) instead of silently picking the first user.
  */
-function resolveUniqueMemberByQuery(db, rawInput) {
+function resolveUniqueMemberByQuery(db, rawInput, options = {}) {
   const raw = String(rawInput || '').trim();
   if (!raw) {
     return {
@@ -214,7 +221,12 @@ function resolveUniqueMemberByQuery(db, rawInput) {
   const allUsers = Array.isArray(db?.users) ? db.users : [];
   const activeUsers = allUsers.filter((u) => !u.isDeleted);
 
-  const matchedClick = (Array.isArray(db?.clicks) ? db.clicks : []).find((c) => c.clickId === raw) || null;
+  const matchedClick =
+    (options && options.preResolvedClick && options.preResolvedClick.clickId === raw
+      ? options.preResolvedClick
+      : null) ||
+    (Array.isArray(db?.clicks) ? db.clicks : []).find((c) => c.clickId === raw) ||
+    null;
   if (matchedClick?.userId) {
     const clickUser = allUsers.find((u) => u.id === matchedClick.userId);
     if (!clickUser || clickUser.isDeleted) {
@@ -480,11 +492,18 @@ function upsertNetworkOrder(db, {
   commissionEstimated,
   merchant,
   rejectReason,
-  networkItems
+  networkItems,
+  _resultMeta
 }) {
   migrateLegacyOrderIdentity(db);
   const cleanSn = String(orderSn || '').trim().toUpperCase();
   if (!cleanSn) return null;
+
+  const markBlocked = (reason) => {
+    if (_resultMeta && typeof _resultMeta === 'object') {
+      _resultMeta.blockedReason = reason;
+    }
+  };
 
   logger.logEnter('upsertNetworkOrder', { orderSn: cleanSn, status, eventTime });
 
@@ -556,15 +575,21 @@ function upsertNetworkOrder(db, {
     taxRateToUse
   );
 
-  const incomingEventTime = parseAccessTradeTimestamp(eventTime) || parseAccessTradeTimestamp(purchaseTime);
+  // Keep provider eventTime strictly separate from immutable purchaseTime (sales_time).
+  // Falling back to purchaseTime breaks undated AccessTrade GET postbacks & CSV imports once
+  // /v1/order-list records a newer update_time, and breaks Shopee clawbacks (purchaseTime <= purchaseTime).
+  const incomingEventTime = parseAccessTradeTimestamp(eventTime);
+  const parsedPurchaseTime = parseAccessTradeTimestamp(purchaseTime);
 
   if (existing) {
-    // 1. Guard against admin override if statusSource === 'admin'
-    if (existing.statusSource === 'admin' && status === 'pending') {
+    // 1. Guard against admin override if statusSource === 'admin' AND the order was already finalized by Admin.
+    // Pending orders that Admin merely assigned to a member (assign-user) MUST still accept pending commission updates.
+    if (existing.statusSource === 'admin' && existing.status !== 'pending' && status === 'pending') {
       logger.log('upsertNetworkOrder', 'Bỏ qua đồng bộ trạng thái pending cho đơn đã được Quản trị viên duyệt', {
         orderSn: cleanSn,
         currentStatus: existing.status
       });
+      markBlocked('admin_locked');
       logger.logLeave('upsertNetworkOrder', { orderSn: cleanSn, status: existing.status });
       return existing;
     }
@@ -580,6 +605,7 @@ function upsertNetworkOrder(db, {
         incomingEventTime,
         existingEventTime
       });
+      markBlocked('older_eventTime');
       logger.logLeave('upsertNetworkOrder', { orderSn: cleanSn, ignored: true, reason: 'older_eventTime' });
       return existing;
     }
@@ -597,6 +623,7 @@ function upsertNetworkOrder(db, {
           from: existing.status,
           to: status
         });
+        markBlocked('approved_to_pending');
         logger.logLeave('upsertNetworkOrder', { orderSn: cleanSn, status: existing.status, blocked: 'approved_to_pending' });
         return existing;
       }
@@ -609,6 +636,7 @@ function upsertNetworkOrder(db, {
           incomingEventTime,
           existingApprovedTime
         });
+        markBlocked('stale_event_for_approved');
         logger.logLeave('upsertNetworkOrder', { orderSn: cleanSn, ignored: true, reason: 'stale_event_for_approved' });
         return existing;
       }
@@ -631,6 +659,7 @@ function upsertNetworkOrder(db, {
         from: existing.status,
         to: status
       });
+      markBlocked('invalid_transition');
       logger.logLeave('upsertNetworkOrder', { orderSn: cleanSn, status: existing.status, blocked: 'invalid_transition' });
       return existing;
     }
@@ -641,6 +670,7 @@ function upsertNetworkOrder(db, {
         orderSn: cleanSn,
         currentStatus: existing.status
       });
+      markBlocked('pending_overwrite');
       logger.logLeave('upsertNetworkOrder', { orderSn: cleanSn, status: existing.status, blocked: 'pending_overwrite' });
       return existing;
     }
@@ -712,10 +742,10 @@ function upsertNetworkOrder(db, {
     existing.cashbackRate = existing.lockedCashbackRate;
 
     // Preserve custom cashback amount if previously customized by Admin.
-    // A boost already granted on this order stays part of the user's share.
+    // A boost already granted on this order stays part of the user's share, clamped <= netCommission.
     const grantedBoost = Math.max(0, Number(existing.boostAppliedVnd || 0));
     if (!existing.hasCustomCashback) {
-      existing.userCashbackAmount = split.userCashbackAmount + grantedBoost;
+      existing.userCashbackAmount = Math.min(split.netCommission, split.userCashbackAmount + grantedBoost);
       existing.adminShareAmount = Math.max(0, split.netCommission - existing.userCashbackAmount);
     } else {
       existing.adminShareAmount = Math.max(
@@ -745,9 +775,16 @@ function upsertNetworkOrder(db, {
     if (status && existing.status !== status) {
       existing.status = status;
       existing.statusUpdatedAt = new Date().toISOString();
+      if (prevStatus === 'cancelled' && status === 'approved') {
+        // Clear stale clawback marker when a cancelled order is validly re-approved
+        existing.clawbackAt = null;
+      }
     }
     if (incomingEventTime > 0) {
       existing.eventTime = incomingEventTime;
+    }
+    if (parsedPurchaseTime > 0 && !existing.purchaseTime) {
+      existing.purchaseTime = parsedPurchaseTime;
     }
     if (cleanSub && (!existing.clickId || isPlaceholderAttribution(existing.clickId) || (!existing.userId && matchedUser))) {
       existing.clickId = clickRecord ? clickRecord.clickId : cleanSub;
@@ -822,6 +859,7 @@ function upsertNetworkOrder(db, {
     hasCustomCashback: false,
     commissionEstimated: Boolean(commissionEstimated),
     eventTime: incomingEventTime || null,
+    purchaseTime: parsedPurchaseTime || null,
     createdAt: new Date().toISOString(),
     statusUpdatedAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
@@ -932,9 +970,12 @@ async function fetchShopeeAutoSyncOrders(s, options = {}) {
 }
 
 async function applyShopeeAutoSyncOrders(db, parsedOrders, affectedUsers) {
+  const subIds = parsedOrders.map((p) => p?.rawSubId).filter(Boolean);
+  if (subIds.length > 0) {
+    await findClicksByIds(subIds, { forAttribution: true });
+  }
   let syncedCount = 0;
   for (const parsed of parsedOrders) {
-    if (parsed.rawSubId) await findClickById(String(parsed.rawSubId).split('-')[0].trim(), { forAttribution: true });
     const prev = db.orders.find((o) => sameOrder(o, parsed.orderSn, parsed.platform));
     if (prev?.userId) affectedUsers.add(prev.userId);
     if (prev?.userCode) affectedUsers.add(prev.userCode);
@@ -977,17 +1018,151 @@ function accessTradeAggregateStatus(row) {
   return 'pending';
 }
 
+function resolveAccessTradeRowStatus(row) {
+  if (!row || typeof row !== 'object') return 'pending';
+  const hasAggregateCounters =
+    Number(row.order_pending || 0) +
+    Number(row.order_approved || 0) +
+    Number(row.order_reject || 0) > 0;
+  if (hasAggregateCounters) {
+    return accessTradeAggregateStatus(row);
+  }
+  if (Array.isArray(row.status) && row.status.length > 0) {
+    const normalized = row.status.map((st) => normalizeNetworkStatus(st));
+    if (normalized.includes('pending')) return 'pending';
+    if (normalized.includes('approved')) return 'approved';
+    return 'cancelled';
+  }
+  const rawStatusField = row.status ?? row.order_status ?? row.approval_status;
+  if (rawStatusField !== undefined && rawStatusField !== null && rawStatusField !== '') {
+    return normalizeNetworkStatus(rawStatusField);
+  }
+  return accessTradeAggregateStatus(row);
+}
+
+function resolveAccessTradeRowSubId(row) {
+  const candidates = [
+    row?.sub1,
+    row?.utm_source,
+    row?.sub_params?.sub1,
+    row?._extra?.sub1
+  ];
+  for (const candidate of candidates) {
+    const cleaned = String(candidate || '').trim();
+    if (cleaned && !isPlaceholderAttribution(cleaned)) {
+      return cleaned;
+    }
+  }
+  return '';
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const AGING_PENDING_THRESHOLD_DAYS = 25;
+const AGING_PENDING_MAX_DAYS = 120;
+
+function computeAgingPendingWindows(pendingTikTokOrders, nowMs = Date.now()) {
+  if (!Array.isArray(pendingTikTokOrders) || pendingTikTokOrders.length === 0) return [];
+  const agingCutoffMs = nowMs - AGING_PENDING_THRESHOLD_DAYS * DAY_MS;
+  const maxAgeCutoffMs = nowMs - AGING_PENDING_MAX_DAYS * DAY_MS;
+
+  let oldestPendingMs = null;
+  for (const o of pendingTikTokOrders) {
+    if (!o || o.platform !== 'tiktok' || o.status !== 'pending') continue;
+    const t =
+      parseTimestamp(o.purchaseTime) ||
+      parseTimestamp(o.createdAt) ||
+      parseTimestamp(o.eventTime);
+    if (!t || t >= agingCutoffMs || t < maxAgeCutoffMs) continue;
+    if (oldestPendingMs === null || t < oldestPendingMs) {
+      oldestPendingMs = t;
+    }
+  }
+  if (oldestPendingMs === null) return [];
+
+  const windows = [];
+  const windowEnd = nowMs - 28 * DAY_MS;
+  const windowStartFloor = Math.max(maxAgeCutoffMs, oldestPendingMs - 2 * DAY_MS);
+  let cursorEnd = windowEnd;
+  while (cursorEnd > windowStartFloor && windows.length < 3) {
+    const cursorStart = Math.max(windowStartFloor, cursorEnd - 30 * DAY_MS);
+    windows.push({ since: cursorStart, until: cursorEnd });
+    cursorEnd = cursorStart;
+  }
+  return windows;
+}
+
 async function fetchAccessTradeAutoSyncRows(s, options = {}) {
   const apiKey = process.env.ACCESSTRADE_API_KEY || s.accesstradeApiKey;
   if (!apiKey) {
     throw new Error('Chưa cấu hình AccessTrade API Key để đồng bộ đơn TikTok/AccessTrade tự động.');
   }
-  return fetchAccessTradeOrders(apiKey, 30, options);
+
+  const totalDeadlineMs = Number(options.deadlineMs) > 0 ? Number(options.deadlineMs) : 22000;
+  const deadlineAt = Date.now() + totalDeadlineMs;
+  const recentRows = await fetchAccessTradeOrders(apiKey, 30, {
+    ...options,
+    deadlineMs: totalDeadlineMs
+  });
+
+  const agingWindows = computeAgingPendingWindows(options.pendingTikTokOrders);
+  if (agingWindows.length === 0) {
+    return recentRows;
+  }
+
+  const byKey = new Map();
+  for (const row of recentRows) {
+    if (!row?.order_id) continue;
+    byKey.set(JSON.stringify([row.merchant || '', String(row.order_id).trim().toUpperCase()]), row);
+  }
+
+  for (const win of agingWindows) {
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs < 3000) {
+      logger.warning('fetchAccessTradeAutoSyncRows', 'Skipping remaining aging pending windows due to deadline', {
+        remainingMs
+      });
+      break;
+    }
+    try {
+      const olderRows = await fetchAccessTradeOrders(apiKey, 30, {
+        ...options,
+        since: win.since,
+        until: win.until,
+        deadlineMs: remainingMs
+      });
+      for (const row of olderRows) {
+        if (!row?.order_id) continue;
+        const k = JSON.stringify([row.merchant || '', String(row.order_id).trim().toUpperCase()]);
+        if (!byKey.has(k)) {
+          byKey.set(k, row);
+        }
+      }
+    } catch (agingErr) {
+      // Never fail Pass 1 recent sync if an older reconciliation window times out
+      logger.warning('fetchAccessTradeAutoSyncRows', 'Aging pending window sync failed (non-fatal)', {
+        since: new Date(win.since).toISOString(),
+        until: new Date(win.until).toISOString(),
+        error: agingErr?.message
+      });
+    }
+  }
+
+  return Array.from(byKey.values());
 }
 
 async function applyAccessTradeAutoSyncRows(db, rows, affectedUsers) {
   let syncedCount = 0;
   let skippedCount = 0;
+
+  const candidateSubs = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const sub = resolveAccessTradeRowSubId(row);
+    if (sub) candidateSubs.push(sub);
+  }
+  if (candidateSubs.length > 0) {
+    await findClicksByIds(candidateSubs, { forAttribution: true });
+  }
 
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
@@ -1000,23 +1175,14 @@ async function applyAccessTradeAutoSyncRows(db, rows, affectedUsers) {
         .toUpperCase();
       if (!orderSn) continue;
 
-      const rawSubId = String(
-        row.sub1 || row.utm_source || row.sub_params?.sub1 || row._extra?.sub1 || ''
-      ).trim();
+      const rawSubId = resolveAccessTradeRowSubId(row);
       const grossComm = Number(
         row.pub_commission ?? row.reward ?? row.commission ?? 0
       );
       const orderAmount = Number(
         row.billing ?? row.sales_amount ?? row.total_amount ?? row.amount ?? 0
       );
-      const rawStatusField = Array.isArray(row.status)
-        ? row.status[0]
-        : (row.status ?? row.order_status ?? row.approval_status);
-      const status = normalizeNetworkStatus(
-        rawStatusField !== undefined && rawStatusField !== null && rawStatusField !== ''
-          ? rawStatusField
-          : accessTradeAggregateStatus(row)
-      );
+      const status = resolveAccessTradeRowStatus(row);
       const merchantRaw = String(row.merchant || '').toLowerCase();
       const platform = merchantRaw.includes('shopee') ? 'shopee' : 'tiktok';
       const firstProd = Array.isArray(row.products) && row.products.length > 0 ? row.products[0] : null;
@@ -1025,15 +1191,15 @@ async function applyAccessTradeAutoSyncRows(db, rows, affectedUsers) {
         (row.product_name && row.product_name !== '-' ? row.product_name : '') ||
         `Đơn ${platform === 'tiktok' ? 'TikTok' : 'Shopee'} #${orderSn}`;
 
-      if (rawSubId) await findClickById(String(rawSubId).split('-')[0].trim(), { forAttribution: true });
       const prev = db.orders.find((o) => sameOrder(o, orderSn, platform));
       if (prev?.userId) affectedUsers.add(prev.userId);
       if (prev?.userCode) affectedUsers.add(prev.userCode);
+      // Only true mutation/confirmation timestamps belong in eventTime; never mix immutable sales_time here
+      // (mixing sales_time into eventTime causes same-sales_time clawbacks to fail `fromEventTime <= currentStatusUpdatedAt`).
       const latestAtEventTime = Math.max(
         parseAccessTradeTimestamp(row.update_time),
         parseAccessTradeTimestamp(row.log_time),
-        parseAccessTradeTimestamp(row.confirmed_time),
-        parseAccessTradeTimestamp(row.sales_time)
+        parseAccessTradeTimestamp(row.confirmed_time)
       ) || null;
       const syncedOrd = upsertNetworkOrder(db, {
         orderSn,
@@ -1065,7 +1231,7 @@ async function applyAccessTradeAutoSyncRows(db, rows, affectedUsers) {
 /**
  * Run all configured auto-sync providers (Shopee Open API + AccessTrade API).
  * Fetches both networks concurrently with bounded deadlines so serverless cron stays within 30s,
- * then applies all order upserts in a single transactional state snapshot.
+ * then applies all order upserts in a single transactional state snapshot with OCC retry.
  */
 async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
   logger.logEnter('runAutoSyncAll');
@@ -1080,13 +1246,18 @@ async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
     );
   }
 
-  const perProviderDeadlineMs = Number(process.env.VERCEL) || process.env.VERCEL ? 10000 : 18000;
+  const perProviderDeadlineMs = Number(process.env.VERCEL) || process.env.VERCEL ? 12000 : 18000;
+  const pendingTikTokOrders = (initialDb.orders || []).filter(
+    (o) => o && o.platform === 'tiktok' && o.status === 'pending'
+  );
   const [shopeeFetchRes, atFetchRes] = await Promise.allSettled([
     hasShopee ? fetchShopeeAutoSyncOrders(s, { deadlineMs: perProviderDeadlineMs }) : Promise.resolve(null),
-    hasAccessTrade ? fetchAccessTradeAutoSyncRows(s, { deadlineMs: perProviderDeadlineMs }) : Promise.resolve(null)
+    hasAccessTrade
+      ? fetchAccessTradeAutoSyncRows(s, { deadlineMs: perProviderDeadlineMs, pendingTikTokOrders })
+      : Promise.resolve(null)
   ]);
 
-  const errors = [];
+  const fetchErrors = [];
   let shopeeOrders = null;
   let atRows = null;
 
@@ -1094,14 +1265,14 @@ async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
     if (shopeeFetchRes.status === 'fulfilled') {
       shopeeOrders = shopeeFetchRes.value;
     } else {
-      errors.push(`Shopee: ${shopeeFetchRes.reason?.message || 'Lỗi đồng bộ Shopee'}`);
+      fetchErrors.push(`Shopee: ${shopeeFetchRes.reason?.message || 'Lỗi đồng bộ Shopee'}`);
     }
   }
   if (hasAccessTrade) {
     if (atFetchRes.status === 'fulfilled') {
       atRows = atFetchRes.value;
     } else {
-      errors.push(`AccessTrade: ${atFetchRes.reason?.message || 'Lỗi đồng bộ AccessTrade'}`);
+      fetchErrors.push(`AccessTrade: ${atFetchRes.reason?.message || 'Lỗi đồng bộ AccessTrade'}`);
     }
   }
 
@@ -1109,46 +1280,68 @@ async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
   let accesstradeSynced = 0;
   let accesstradeSkipped = 0;
   const accesstradeFetched = Array.isArray(atRows) ? atRows.length : 0;
+  let errors = [...fetchErrors];
+  let savedDb = null;
 
-  await reloadStateFromPostgres({ strict: true });
-  const db = ensureDbLoaded();
-  const affectedUsers = new Set();
+  const MAX_SYNC_OCC_RETRIES = 2;
+  for (let attempt = 0; attempt <= MAX_SYNC_OCC_RETRIES; attempt++) {
+    await reloadStateFromPostgres({ strict: true });
+    const db = ensureDbLoaded();
+    const affectedUsers = new Set();
+    shopeeSynced = 0;
+    accesstradeSynced = 0;
+    accesstradeSkipped = 0;
+    errors = [...fetchErrors];
 
-  if (Array.isArray(shopeeOrders)) {
+    if (Array.isArray(shopeeOrders)) {
+      try {
+        shopeeSynced = await applyShopeeAutoSyncOrders(db, shopeeOrders, affectedUsers);
+      } catch (err) {
+        errors.push(`Shopee: ${err.message}`);
+      }
+    }
+
+    if (Array.isArray(atRows)) {
+      try {
+        const res = await applyAccessTradeAutoSyncRows(db, atRows, affectedUsers);
+        accesstradeSynced = res.syncedCount;
+        accesstradeSkipped = res.skippedCount;
+      } catch (err) {
+        errors.push(`AccessTrade: ${err.message}`);
+      }
+    }
+
+    if (shopeeSynced > 0 || accesstradeSynced > 0) {
+      await flushPendingOrderBoosts(db);
+      recalculateAffectedWallets(affectedUsers, { persist: false });
+    }
+
+    const nowIso = new Date().toISOString();
+    db.settings.lastSyncAttemptAt = nowIso;
+
+    // Only update lastAutoSyncAt if all configured networks succeeded without errors
+    const totalConfigured = Number(hasShopee) + Number(hasAccessTrade);
+    if (totalConfigured > 0 && errors.length === 0) {
+      db.settings.lastAutoSyncAt = nowIso;
+      db.settings.syncFailureCount = 0;
+    } else if (totalConfigured > 0) {
+      db.settings.syncFailureCount = Number(db.settings.syncFailureCount || 0) + 1;
+    }
+
     try {
-      shopeeSynced = await applyShopeeAutoSyncOrders(db, shopeeOrders, affectedUsers);
-    } catch (err) {
-      errors.push(`Shopee: ${err.message}`);
+      await saveDb(db);
+      savedDb = db;
+      break;
+    } catch (saveErr) {
+      if (saveErr?.code === 'STATE_CONFLICT' && attempt < MAX_SYNC_OCC_RETRIES) {
+        logger.warning('runAutoSyncAll', 'Retrying auto-sync save after STATE_CONFLICT', {
+          attempt: attempt + 1
+        });
+        continue;
+      }
+      throw saveErr;
     }
   }
-
-  if (Array.isArray(atRows)) {
-    try {
-      const res = await applyAccessTradeAutoSyncRows(db, atRows, affectedUsers);
-      accesstradeSynced = res.syncedCount;
-      accesstradeSkipped = res.skippedCount;
-    } catch (err) {
-      errors.push(`AccessTrade: ${err.message}`);
-    }
-  }
-
-  if (shopeeSynced > 0 || accesstradeSynced > 0) {
-    await flushPendingOrderBoosts(db);
-    recalculateAffectedWallets(affectedUsers, { persist: false });
-  }
-
-  const nowIso = new Date().toISOString();
-  db.settings.lastSyncAttemptAt = nowIso;
-
-  // Only update lastAutoSyncAt if all configured networks succeeded without errors
-  const totalConfigured = Number(hasShopee) + Number(hasAccessTrade);
-  if (totalConfigured > 0 && errors.length === 0) {
-    db.settings.lastAutoSyncAt = nowIso;
-    db.settings.syncFailureCount = 0;
-  } else if (totalConfigured > 0) {
-    db.settings.syncFailureCount = Number(db.settings.syncFailureCount || 0) + 1;
-  }
-  await saveDb(db);
 
   const out = {
     shopeeSynced,
@@ -1157,8 +1350,8 @@ async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
     accesstradeSkipped,
     syncedCount: shopeeSynced + accesstradeSynced,
     errors,
-    lastAutoSyncAt: db.settings.lastAutoSyncAt,
-    lastSyncAttemptAt: db.settings.lastSyncAttemptAt
+    lastAutoSyncAt: savedDb?.settings?.lastAutoSyncAt || null,
+    lastSyncAttemptAt: savedDb?.settings?.lastSyncAttemptAt || null
   };
   logger.logLeave('runAutoSyncAll', out);
   return out;
@@ -1292,12 +1485,15 @@ function registerCashbackRoutes(app) {
       return /^Bearer\s+\S+/i.test(String(req.headers.authorization || ''));
     }
     if (lowerPath === '/api/webhooks/accesstrade' || lowerPath === '/api/webhooks/postback') {
-      // Avoid full DB clone on unauthenticated webhook probes lacking any auth token/signature
+      // Avoid full DB clone on unauthenticated webhook probes lacking any auth token/signature.
+      // Must mirror EVERY auth mechanism accepted by verifyWebhookRequest() (Bearer, x-postback-signature, etc.).
       const hasHeaderAuth = Boolean(
         req.headers['x-postback-token'] ||
         req.headers['x-signature-sha256'] ||
+        req.headers['x-postback-signature'] ||
         req.headers['x-signature'] ||
-        req.headers['x-hub-signature-256']
+        req.headers['x-hub-signature-256'] ||
+        /^Bearer\s+\S+/i.test(String(req.headers.authorization || ''))
       );
       const hasGetQueryToken = req.method === 'GET' && Boolean(req.query && req.query.token);
       return hasHeaderAuth || hasGetQueryToken;
@@ -1346,7 +1542,7 @@ function registerCashbackRoutes(app) {
         '/api/cron/sync-shopee',
         '/api/webhooks/accesstrade',
         '/api/webhooks/postback'
-      ].includes(lowerPath) && !lowerPath.startsWith('/api/compare/') && !lowerPath.startsWith('/api/avatars/') && !lowerPath.startsWith('/api/admin/analytics/')) {
+      ].includes(lowerPath) && !lowerPath.startsWith('/api/compare/') && !lowerPath.startsWith('/api/clicks/') && !lowerPath.startsWith('/api/avatars/') && !lowerPath.startsWith('/api/admin/analytics/')) {
         return next();
       }
 
@@ -1371,6 +1567,23 @@ function registerCashbackRoutes(app) {
     }
   });
 
+  function extractClickTelemetryFromReq(req) {
+    const ua = String(req?.headers?.['user-agent'] || '');
+    const uaInfo = parseUserAgentInfo(ua);
+    const sessionId = String(req?.headers?.['x-analytics-session'] || '').trim().slice(0, 64) || null;
+    const visitorId = String(req?.headers?.['x-analytics-visitor'] || '').trim().slice(0, 64) || null;
+    const isPwa = req?.headers?.['x-lila-pwa'] === '1' || req?.headers?.['x-lila-pwa'] === 'true';
+    return {
+      deviceType: uaInfo.deviceType || null,
+      os: uaInfo.os || null,
+      browser: uaInfo.browser || null,
+      isWebView: Boolean(uaInfo.isInAppWebView),
+      isPwa: Boolean(isPwa),
+      sessionId,
+      visitorId
+    };
+  }
+
   // Safe Outbound Redirect Route (/go/:clickId) - Whitelist enforced & strict-origin-when-cross-origin
   const goRedirectLimiter = createRateLimiter({
     windowMs: 60000,
@@ -1384,7 +1597,7 @@ function registerCashbackRoutes(app) {
     const click = await findClickById(req.params.clickId);
     if (!click || !click.affiliateUrl) {
       logger.logLeave('GET /go/:clickId', { redirect: 'home_missing' });
-      return res.redirect(302, '/');
+      return res.redirect(302, '/?link_expired=1');
     }
 
     try {
@@ -1397,6 +1610,9 @@ function registerCashbackRoutes(app) {
         return res.status(400).send('Liên kết đích không hợp lệ.');
       }
       const target = new URL(click.affiliateUrl);
+      // P0-5: Non-blocking Tầng 2 telemetry (0ms added redirect latency)
+      void markClickOpened(click.clickId, { handoffMode: 'go_redirect' }).catch(() => {});
+      void recordServerOutboundClick({ req, click, handoffMode: 'go_redirect' }).catch(() => {});
       res.setHeader('Referrer-Policy', 'no-referrer');
       res.setHeader('Cache-Control', 'no-store');
       logger.logLeave('GET /go/:clickId', { host: target.hostname });
@@ -1405,6 +1621,34 @@ function registerCashbackRoutes(app) {
       logger.logLeave('GET /go/:clickId', { redirect: 'home_error' });
       return res.redirect(302, '/');
     }
+  }));
+
+  // P0-5: Non-blocking client beacon recording Tầng 2 outbound open & app-switch telemetry
+  const clickOpenBeaconLimiter = createRateLimiter({
+    windowMs: 60000,
+    max: 120,
+    keyPrefix: 'click-open-beacon',
+    failClosed: false
+  });
+  app.post('/api/clicks/:clickId/open', clickOpenBeaconLimiter, asyncHandler(async (req, res) => {
+    const cleanId = String(req.params.clickId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{4,64}$/.test(cleanId)) {
+      return res.status(200).json({ ok: true, recorded: false });
+    }
+    const click = await findClickById(cleanId);
+    if (!click) {
+      // Anti-enumeration: silently return ok:true, recorded:false for unknown/expired clickIds
+      return res.status(200).json({ ok: true, recorded: false });
+    }
+    const handoffMode = String(req.body?.handoffMode || '').trim().toLowerCase();
+    const appSwitchObserved = Boolean(req.body?.appSwitchObserved);
+    const countOpen = req.body?.countOpen !== false;
+    const authUser = getAuthUser(req);
+    await markClickOpened(cleanId, { handoffMode, appSwitchObserved, countOpen });
+    if (countOpen) {
+      void recordServerOutboundClick({ req, authUser, click, handoffMode }).catch(() => {});
+    }
+    return res.status(200).json({ ok: true, recorded: true });
   }));
 
   // 1. Public Config & Settings Alias (Single shared handler, never exposes secrets)
@@ -1556,7 +1800,10 @@ function registerCashbackRoutes(app) {
     let rows = [];
     if (pool) {
       const result = await pool.query(
-        `SELECT click_id, platform, source, product_id, product_name, created_at FROM clicks
+        `SELECT click_id, platform, source, product_id, product_name,
+                first_opened_at, last_opened_at, open_count, handoff_mode, app_switch_observed,
+                has_zero_commission, created_at
+         FROM clicks
          WHERE user_id = $1 AND created_at > NOW() - INTERVAL '30 days'
          ORDER BY created_at DESC LIMIT $2`,
         [user.id, limit]
@@ -1567,6 +1814,12 @@ function registerCashbackRoutes(app) {
         source: r.source,
         productId: r.product_id || '',
         productName: r.product_name || '',
+        firstOpenedAt: r.first_opened_at ? new Date(r.first_opened_at).toISOString() : null,
+        lastOpenedAt: r.last_opened_at ? new Date(r.last_opened_at).toISOString() : null,
+        openCount: Number(r.open_count || 0),
+        handoffMode: r.handoff_mode || null,
+        appSwitchObserved: Boolean(r.app_switch_observed),
+        hasZeroCommission: Boolean(r.has_zero_commission),
         createdAt: new Date(r.created_at).toISOString()
       }));
     } else {
@@ -1581,20 +1834,38 @@ function registerCashbackRoutes(app) {
           source: c.source || null,
           productId: c.productId || '',
           productName: c.productName || '',
+          firstOpenedAt: c.firstOpenedAt || null,
+          lastOpenedAt: c.lastOpenedAt || null,
+          openCount: Number(c.openCount || 0),
+          handoffMode: c.handoffMode || null,
+          appSwitchObserved: Boolean(c.appSwitchObserved),
+          hasZeroCommission: Boolean(c.hasZeroCommission),
           createdAt: new Date(c.createdAt).toISOString()
         }));
     }
 
     const ordersByClick = new Map();
     for (const o of ensureDbLoaded().orders || []) {
-      if (o.clickId && (o.userId === user.id || !o.userId)) ordersByClick.set(o.clickId, o);
+      if (o.clickId && (o.userId === user.id || !o.userId)) {
+        if (!ordersByClick.has(o.clickId)) ordersByClick.set(o.clickId, []);
+        ordersByClick.get(o.clickId).push(o);
+      }
     }
     const items = rows.map((c) => {
-      const order = ordersByClick.get(c.clickId);
+      const matchedOrders = ordersByClick.get(c.clickId) || [];
+      // Pick highest-priority order status (approved > pending > cancelled) for headline stage
+      const order =
+        matchedOrders.find((o) => String(o.status || '').toLowerCase() === 'approved') ||
+        matchedOrders.find((o) => String(o.status || '').toLowerCase() === 'pending') ||
+        matchedOrders[0] ||
+        null;
+      const opened = Boolean(c.firstOpenedAt || c.openCount > 0);
       let stage = 'clicked';
+      let telemetryStage = opened ? 'opened' : 'link_created';
       if (order) {
         const st = String(order.status || 'pending').toLowerCase();
         stage = st === 'approved' ? 'order_approved' : st === 'cancelled' ? 'order_cancelled' : 'order_pending';
+        telemetryStage = stage;
       }
       return {
         clickId: c.clickId,
@@ -1603,7 +1874,20 @@ function registerCashbackRoutes(app) {
         productId: c.productId || '',
         createdAt: c.createdAt,
         stage,
+        telemetryStage,
+        opened,
+        firstOpenedAt: c.firstOpenedAt,
+        openCount: c.openCount,
+        handoffMode: c.handoffMode,
+        appSwitchObserved: c.appSwitchObserved,
+        hasZeroCommission: c.hasZeroCommission,
         orderSn: order ? order.orderSn : null,
+        ordersCount: matchedOrders.length,
+        orders: matchedOrders.map((o) => ({
+          orderSn: o.orderSn,
+          status: o.status,
+          userCashbackAmount: Number(o.userCashbackAmount || 0)
+        })),
         productName: (order && order.productName) || c.productName || ''
       };
     });
@@ -2858,6 +3142,19 @@ function registerCashbackRoutes(app) {
       }
 
       if (platform === 'tiktok') {
+        const effectiveTikTokMode = (
+          process.env.TIKTOK_MODE ||
+          (s.tiktokMode === 'clean_extract' ? 'deeplink' : s.tiktokMode) ||
+          'deeplink'
+        ).trim();
+        if (effectiveTikTokMode === 'disabled') {
+          logger.logLeave('POST /api/preview', { platform: 'tiktok', disabled: true });
+          return res.json({
+            found: false,
+            platform: 'tiktok',
+            error: 'Tính năng hoàn tiền TikTok Shop hiện đang tạm tắt theo cấu hình quản trị.'
+          });
+        }
         const cleanInfo = cleanTikTokUrl(resolvedUrl, htmlSnippet);
         if (!cleanInfo.productId || cleanInfo.linkType === 'content') {
           logger.logLeave('POST /api/preview', { platform: 'tiktok', isVideoLink: true });
@@ -3022,8 +3319,18 @@ function registerCashbackRoutes(app) {
       const db = ensureDbLoaded();
       const s = db.settings;
       const authUser = getAuthUser(req);
+      const guestMaxUrls = 5;
+      if (!authUser) {
+        const guestCandidateUrls = extractUrlsFromText(text);
+        if (guestCandidateUrls.length > guestMaxUrls) {
+          return res.status(400).json({
+            error: `Khách chưa đăng nhập chỉ có thể tạo tối đa ${guestMaxUrls} liên kết mỗi lần. Vui lòng đăng nhập để tạo nhiều link cùng lúc và nhận hoàn tiền!`
+          });
+        }
+      }
 
       const effectiveConfig = {
+        maxUrls: authUser ? 15 : guestMaxUrls,
         shopeeMode: process.env.SHOPEE_MODE || s.shopeeMode || 'an_redir',
         shopeeAffiliateId: process.env.SHOPEE_AFFILIATE_ID || s.shopeeAffiliateId || DEFAULT_SHOPEE_AFFILIATE_ID,
         shopeeAppId: process.env.SHOPEE_APP_ID || s.shopeeAppId || '',
@@ -3083,11 +3390,8 @@ function registerCashbackRoutes(app) {
           if (!Array.isArray(db.clicks)) {
             db.clicks = [];
           }
-          // For TikTok, skip the redundant shorten.asia redirect hop when opening the app directly
-          const directOpenUrl =
-            item.platform === 'tiktok'
-              ? (item.fullAffiliateUrl || item.affiliateUrl)
-              : item.affiliateUrl;
+          // Skip redundant third-party shortener hops when opening directly on BOTH TikTok (go.isclix.com) & Shopee (s.shopee.vn)
+          const directOpenUrl = item.fullAffiliateUrl || item.affiliateUrl;
           item.openAffiliateUrl = directOpenUrl;
           item.goUrl = `/go/${encodeURIComponent(item.clickId)}`;
           const clickRecord = {
@@ -3101,6 +3405,11 @@ function registerCashbackRoutes(app) {
             productId: item.productId || null,
             productName: String(item.productName || '').trim().slice(0, 180),
             affiliateUrl: directOpenUrl,
+            usedMethod: item.usedMethod || null,
+            price: Number(item.price || 0),
+            estimatedCashback: Number(item.estimatedCashback || 0),
+            hasZeroCommission: Boolean(item.hasZeroCommission),
+            ...extractClickTelemetryFromReq(req),
             createdAt: new Date().toISOString()
           };
           newClicks.push(clickRecord);
@@ -3240,6 +3549,17 @@ function registerCashbackRoutes(app) {
       const db = ensureDbLoaded();
       const s = db.settings || {};
       const authUser = getAuthUser(req);
+      const effectiveTikTokMode = (
+        process.env.TIKTOK_MODE ||
+        (s.tiktokMode === 'clean_extract' ? 'deeplink' : s.tiktokMode) ||
+        'deeplink'
+      ).trim();
+      if (effectiveTikTokMode === 'disabled') {
+        return res.status(503).json({
+          ok: false,
+          error: 'Tính năng tạo link TikTok Shop hiện đang tạm tắt theo cấu hình quản trị.'
+        });
+      }
       const accesstradeApiKey = (process.env.ACCESSTRADE_API_KEY || s.accesstradeApiKey || '').trim();
       const tiktokDeepLinkTemplate = (
         process.env.TIKTOK_DEEPLINK_TEMPLATE ||
@@ -3268,6 +3588,11 @@ function registerCashbackRoutes(app) {
       });
 
       const directTikTokUrl = atRes.fullAffiliateUrl || atRes.affiliateUrl;
+      const ttHasZeroComm = Boolean(
+        atRes.hasMeta !== false &&
+        Number(atRes.commission || 0) <= 0 &&
+        Number(atRes.commissionRate || 0) <= 0
+      );
       const clickRecord = {
         clickId,
         userId: authUser ? authUser.id : null,
@@ -3287,6 +3612,11 @@ function registerCashbackRoutes(app) {
           ''
         ).trim().slice(0, 180),
         affiliateUrl: directTikTokUrl,
+        usedMethod: 'AccessTrade TikTok v2',
+        price: Number(atRes.price || verified?.price || 0),
+        estimatedCashback: Number(verified?.estimatedCashback || 0),
+        hasZeroCommission: ttHasZeroComm,
+        ...extractClickTelemetryFromReq(req),
         createdAt: new Date().toISOString()
       };
       await appendClickRecords([clickRecord]);
@@ -3450,19 +3780,41 @@ function registerCashbackRoutes(app) {
 
       // Never accept arbitrary URLs from client: use server-verified HMAC token / L1 cache or canonical Shopee product URL
       const verified = getVerifiedShopeeProduct(cleanItemId, typeof verifyToken === 'string' ? verifyToken : '');
-      const effectiveShopId = verified?.shopId || cleanShopId;
-      const canonicalUrl =
-        verified?.productLink ||
-        (effectiveShopId
-          ? `https://shopee.vn/product/${effectiveShopId}/${cleanItemId}`
-          : `https://shopee.vn/item-i.0.${cleanItemId}`);
+      const effectiveShopId =
+        (verified?.shopId && String(verified.shopId) !== '0' ? String(verified.shopId) : '') ||
+        (cleanShopId && cleanShopId !== '0' ? cleanShopId : '');
+
+      let canonicalUrl = '';
+      let resolvedShopId = effectiveShopId || null;
+      if (verified?.productLink) {
+        try {
+          const sanitized = cleanShopeeUrl(verified.productLink);
+          if (sanitized?.cleanUrl) {
+            canonicalUrl = sanitized.cleanUrl;
+            if (sanitized.shopId && sanitized.shopId !== '0') {
+              resolvedShopId = sanitized.shopId;
+            }
+          }
+        } catch (_) {
+          // Fallback to canonical shopId/itemId below if verified.productLink was malformed
+        }
+      }
+      if (!canonicalUrl) {
+        if (!resolvedShopId) {
+          return res.status(400).json({
+            ok: false,
+            error: 'Thiếu mã gian hàng Shopee hợp lệ để tạo liên kết sản phẩm.'
+          });
+        }
+        canonicalUrl = `https://shopee.vn/product/${resolvedShopId}/${cleanItemId}`;
+      }
 
       const clickId = crypto.randomBytes(8).toString('hex');
       const conv = await convertShopeeLink(
         {
           cleanUrl: canonicalUrl,
           itemId: cleanItemId,
-          shopId: effectiveShopId || null,
+          shopId: resolvedShopId,
           linkType: 'product'
         },
         {
@@ -3471,7 +3823,8 @@ function registerCashbackRoutes(app) {
           shopeeAppId: process.env.SHOPEE_APP_ID || s.shopeeAppId || '',
           shopeeAppSecret: process.env.SHOPEE_APP_SECRET || s.shopeeAppSecret || '',
           shortenerProvider: s.shortenerProvider || 'none',
-          subId: clickId
+          subId: clickId,
+          skipMeta: true
         }
       );
 
@@ -3479,6 +3832,7 @@ function registerCashbackRoutes(app) {
         throw new Error('Không thể tạo liên kết Shopee hợp lệ.');
       }
 
+      const directShopeeUrl = conv.fullAffiliateUrl || conv.affiliateUrl;
       const clickRecord = {
         clickId,
         userId: authUser ? authUser.id : null,
@@ -3496,7 +3850,12 @@ function registerCashbackRoutes(app) {
           verified?.title ||
           ''
         ).trim().slice(0, 180),
-        affiliateUrl: conv.affiliateUrl,
+        affiliateUrl: directShopeeUrl,
+        usedMethod: conv.usedMethod || 'Universal Redirect',
+        price: Number(verified?.price || 0),
+        estimatedCashback: Number(verified?.estimatedCashback || 0),
+        hasZeroCommission: false,
+        ...extractClickTelemetryFromReq(req),
         createdAt: new Date().toISOString()
       };
       await appendClickRecords([clickRecord]);
@@ -3522,6 +3881,7 @@ function registerCashbackRoutes(app) {
         productId: cleanItemId,
         clickId,
         affiliateUrl: conv.affiliateUrl,
+        openAffiliateUrl: directShopeeUrl,
         goUrl: `/go/${encodeURIComponent(clickId)}`,
         isLoggedIn: Boolean(authUser)
       });
@@ -3611,7 +3971,18 @@ function registerCashbackRoutes(app) {
 
   // ================= ADMIN ENDPOINTS =================
 
-  app.get('/api/admin/dashboard', requireAdmin, asyncHandler(async (req, res) => {
+  const dashboardRevealLimiter = createAdminRevealLimiter();
+  const maybeDashboardRevealLimiter = (req, res, next) => {
+    const revealRequested = Boolean(
+      req.query?.reveal === 'true' ||
+      req.query?.revealSecrets === 'true' ||
+      req.headers['x-reveal-secrets'] === 'true'
+    );
+    if (!revealRequested) return next();
+    return dashboardRevealLimiter(req, res, next);
+  };
+
+  app.get('/api/admin/dashboard', requireAdmin, maybeDashboardRevealLimiter, asyncHandler(async (req, res) => {
     logger.logEnter('GET /api/admin/dashboard');
     res.setHeader('Cache-Control', 'no-store');
 
@@ -4215,13 +4586,17 @@ function registerCashbackRoutes(app) {
 
     const hasUserCodeInput = userCode !== undefined && String(userCode).trim() !== '';
     const rawCode = String(userCode || 'ADMIN').trim();
+    const preResolvedAdminClick =
+      hasUserCodeInput && rawCode.toUpperCase() !== 'ADMIN' && rawCode.toUpperCase() !== 'GUEST'
+        ? await findClickById(rawCode, { forAttribution: true })
+        : null;
     let prelimMatchedUser = null;
     if (hasUserCodeInput) {
-      const prelimResolved = resolveUniqueMemberByQuery(db, rawCode);
+      const prelimResolved = resolveUniqueMemberByQuery(db, rawCode, { preResolvedClick: preResolvedAdminClick });
       if (prelimResolved.ok) {
         prelimMatchedUser = prelimResolved.user;
       } else if (!prelimOrder && rawCode.toUpperCase() !== 'ADMIN' && rawCode.toUpperCase() !== 'GUEST') {
-        const prelimClick = db.clicks.find((c) => c.clickId === rawCode) || null;
+        const prelimClick = preResolvedAdminClick || db.clicks.find((c) => c.clickId === rawCode) || null;
         prelimMatchedUser = prelimClick?.userId
           ? db.users.find((u) => u.id === prelimClick.userId && !u.isDeleted)
           : null;
@@ -4246,7 +4621,7 @@ function registerCashbackRoutes(app) {
       }
       const targetOrderExisted = Boolean(targetOrder);
 
-      let matchedClick = db.clicks.find((c) => c.clickId === rawCode) || null;
+      let matchedClick = preResolvedAdminClick || db.clicks.find((c) => c.clickId === rawCode) || null;
       let matchedUser = null;
       let isReassigningExistingOrder = false;
 
@@ -4255,7 +4630,7 @@ function registerCashbackRoutes(app) {
         const inputUpper = rawCode.toUpperCase();
         const keepingGuestUnassigned = !targetOrder.userId && inputUpper === 'GUEST';
         if (!keepingGuestUnassigned) {
-          const resolvedMember = resolveUniqueMemberByQuery(db, rawCode);
+          const resolvedMember = resolveUniqueMemberByQuery(db, rawCode, { preResolvedClick: preResolvedAdminClick });
           if (!resolvedMember.ok) {
             return {
               status: resolvedMember.status,
@@ -4284,12 +4659,12 @@ function registerCashbackRoutes(app) {
           }
         }
       } else if (hasUserCodeInput) {
-        const resolvedMember = resolveUniqueMemberByQuery(db, rawCode);
+        const resolvedMember = resolveUniqueMemberByQuery(db, rawCode, { preResolvedClick: preResolvedAdminClick });
         if (resolvedMember.ok) {
           matchedUser = resolvedMember.user;
           matchedClick = resolvedMember.matchedClick || matchedClick;
         } else if (rawCode.toUpperCase() !== 'ADMIN' && rawCode.toUpperCase() !== 'GUEST') {
-          matchedClick = db.clicks.find((c) => c.clickId === rawCode) || null;
+          matchedClick = preResolvedAdminClick || db.clicks.find((c) => c.clickId === rawCode) || null;
           matchedUser = matchedClick?.userId
             ? db.users.find((u) => u.id === matchedClick.userId && !u.isDeleted)
             : null;
@@ -4583,7 +4958,10 @@ function registerCashbackRoutes(app) {
       return res.status(404).json({ ok: false, code: 'ORDER_NOT_FOUND', error: 'Không tìm thấy đơn hàng.' });
     }
 
-    const resolvedMember = resolveUniqueMemberByQuery(db, cleanQuery);
+    const preResolvedAssignClick = await findClickById(cleanQuery, { forAttribution: true });
+    const resolvedMember = resolveUniqueMemberByQuery(db, cleanQuery, {
+      preResolvedClick: preResolvedAssignClick
+    });
     if (!resolvedMember.ok) {
       return res.status(resolvedMember.status).json({
         ok: false,
@@ -4965,74 +5343,114 @@ function registerCashbackRoutes(app) {
       uniqueRows.set(key, row);
     }
 
-    const db = ensureDbLoaded();
-    let importedCount = 0;
-    const errors = [];
-    const affectedUsers = new Set();
-
     const preparedRows = [...uniqueRows.values()];
-    for (let i = 0; i < preparedRows.length; i++) {
-      const r = preparedRows[i];
-      if (!r || typeof r !== 'object') {
-        errors.push(`Dòng ${i + 1}: Dữ liệu không hợp lệ.`);
-        continue;
+    const BLOCKED_REASON_MESSAGES = {
+      admin_locked: 'Đơn đã được Quản trị viên chốt trạng thái; bỏ qua cập nhật pending.',
+      older_eventTime: 'Báo cáo cũ hơn dữ liệu đã nhập; đã bỏ qua.',
+      approved_to_pending: 'Đơn đã duyệt; không thể hạ về trạng thái chờ duyệt.',
+      stale_event_for_approved: 'Sự kiện cũ hơn thời điểm duyệt đơn; đã bỏ qua.',
+      invalid_transition: 'Chuyển đổi trạng thái đơn không hợp lệ (cần thời điểm báo cáo mới hơn nếu duyệt lại đơn đã hủy).',
+      pending_overwrite: 'Đơn đã duyệt/hủy; bỏ qua dữ liệu chờ duyệt.'
+    };
+
+    const MAX_IMPORT_OCC_RETRIES = 2;
+    let importedCount = 0;
+    let errors = [];
+
+    for (let attempt = 0; attempt <= MAX_IMPORT_OCC_RETRIES; attempt++) {
+      if (attempt > 0) {
+        await reloadStateFromPostgres({ strict: true });
       }
-      const orderSn = String(r.orderSn || '').trim().toUpperCase();
-      if (!orderSn) {
-        errors.push(`Dòng ${i + 1}: Thiếu mã đơn hàng.`);
-        continue;
+      const db = ensureDbLoaded();
+      importedCount = 0;
+      errors = [];
+      const affectedUsers = new Set();
+
+      const candidateAttributionIds = preparedRows
+        .map((r) => String(r?.userCode || r?.sub1 || '').split('-')[0].trim())
+        .filter((id) => id && !isPlaceholderAttribution(id));
+      if (candidateAttributionIds.length > 0) {
+        await findClicksByIds(candidateAttributionIds, { forAttribution: true });
       }
 
-      try {
-        const existing = db.orders.find(o => sameOrder(o, orderSn, r.platform));
-        const incomingTime = parseTimestamp(r.eventTime);
-        const existingTime = parseTimestamp(existing?.eventTime);
-        const incomingGross = Math.round(r.totalCommission);
-        const incomingAmount = Math.round(r.orderAmount);
-        if (existing && incomingTime && existingTime && incomingTime < existingTime) {
-          throw new Error('Báo cáo cũ hơn dữ liệu đã nhập; đã bỏ qua.');
+      for (let i = 0; i < preparedRows.length; i++) {
+        const r = preparedRows[i];
+        if (!r || typeof r !== 'object') {
+          errors.push(`Dòng ${i + 1}: Dữ liệu không hợp lệ.`);
+          continue;
         }
-        if (existing && incomingTime && incomingTime === existingTime &&
-            (existing.status !== r.status || Math.round(Number(existing.grossCommission || 0)) !== incomingGross || Math.round(Number(existing.orderAmount || 0)) !== incomingAmount)) {
-          throw new Error('Hai báo cáo cùng thời điểm có dữ liệu khác nhau; cần đối soát thủ công.');
+        const orderSn = String(r.orderSn || '').trim().toUpperCase();
+        if (!orderSn) {
+          errors.push(`Dòng ${i + 1}: Thiếu mã đơn hàng.`);
+          continue;
         }
-        if (existing?.status === 'cancelled' && r.status === 'approved' && !incomingTime) {
-          throw new Error('Cần thời điểm xuất báo cáo để duyệt lại đơn đã hủy. Hãy giữ tên file gốc Shopee.');
+
+        try {
+          const existing = db.orders.find(o => sameOrder(o, orderSn, r.platform));
+          const incomingTime = parseTimestamp(r.eventTime);
+          const existingTime = parseTimestamp(existing?.eventTime);
+          const incomingGross = Math.round(r.totalCommission);
+          const incomingAmount = Math.round(r.orderAmount);
+          if (existing && incomingTime && existingTime && incomingTime < existingTime) {
+            throw new Error('Báo cáo cũ hơn dữ liệu đã nhập; đã bỏ qua.');
+          }
+          if (existing && incomingTime && incomingTime === existingTime &&
+              (existing.status !== r.status || Math.round(Number(existing.grossCommission || 0)) !== incomingGross || Math.round(Number(existing.orderAmount || 0)) !== incomingAmount)) {
+            throw new Error('Hai báo cáo cùng thời điểm có dữ liệu khác nhau; cần đối soát thủ công.');
+          }
+          if (existing?.status === 'cancelled' && r.status === 'approved' && !incomingTime) {
+            throw new Error('Cần thời điểm xuất báo cáo để duyệt lại đơn đã hủy. Hãy giữ tên file gốc Shopee.');
+          }
+          if (existing?.userId) affectedUsers.add(existing.userId);
+          if (existing?.userCode) affectedUsers.add(existing.userCode);
+          const resultMeta = {};
+          const syncedOrd = upsertNetworkOrder(db, {
+            orderSn,
+            rawSubId: r.userCode || r.sub1 || '',
+            grossCommission: incomingGross,
+            orderAmount: incomingAmount,
+            status: normalizeNetworkStatus(r.status),
+            platform: r.platform,
+            productName: r.productName,
+            eventTime: r.eventTime,
+            purchaseTime: r.purchaseTime || null,
+            merchant: r.merchant ? String(r.merchant).trim().slice(0, 100) : null,
+            rejectReason: r.rejectReason ? String(r.rejectReason).trim().slice(0, 500) : null,
+            _resultMeta: resultMeta
+          });
+          if (resultMeta.blockedReason) {
+            throw new Error(BLOCKED_REASON_MESSAGES[resultMeta.blockedReason] || 'Trạng thái đơn không cho phép cập nhật từ báo cáo này.');
+          }
+          if (syncedOrd?.userId) affectedUsers.add(syncedOrd.userId);
+          if (syncedOrd?.userCode) affectedUsers.add(syncedOrd.userCode);
+          importedCount++;
+        } catch (err) {
+          errors.push(`Đơn #${orderSn}: ${err.message}`);
         }
-        if (existing?.userId) affectedUsers.add(existing.userId);
-        if (existing?.userCode) affectedUsers.add(existing.userCode);
-        const attributionId = String(r.userCode || r.sub1 || '').split('-')[0].trim();
-        if (attributionId) await findClickById(attributionId, { forAttribution: true });
-        const syncedOrd = upsertNetworkOrder(db, {
-          orderSn,
-          rawSubId: r.userCode || r.sub1 || '',
-          grossCommission: incomingGross,
-          orderAmount: incomingAmount,
-          status: normalizeNetworkStatus(r.status),
-          platform: r.platform,
-          productName: r.productName,
-          eventTime: r.eventTime,
-          purchaseTime: r.purchaseTime || null,
-          merchant: r.merchant ? String(r.merchant).trim().slice(0, 100) : null,
-          rejectReason: r.rejectReason ? String(r.rejectReason).trim().slice(0, 500) : null
+      }
+
+      if (importedCount > 0) {
+        await flushPendingOrderBoosts(db);
+        recalculateAffectedWallets(affectedUsers, { persist: false });
+        recordAuditLog(db, {
+          adminId: req.adminUser.id, adminName: req.adminUser.name,
+          action: 'import_orders', targetId: 'csv',
+          details: { importedCount, errorCount: errors.length, sourceRows: rows.length }
         });
-        if (syncedOrd?.userId) affectedUsers.add(syncedOrd.userId);
-        if (syncedOrd?.userCode) affectedUsers.add(syncedOrd.userCode);
-        importedCount++;
-      } catch (err) {
-        errors.push(`Đơn #${orderSn}: ${err.message}`);
+        try {
+          await saveDb(db);
+          break;
+        } catch (saveErr) {
+          if (saveErr?.code === 'STATE_CONFLICT' && attempt < MAX_IMPORT_OCC_RETRIES) {
+            logger.warning('POST /api/admin/import-orders', 'Retrying import save after STATE_CONFLICT', {
+              attempt: attempt + 1
+            });
+            continue;
+          }
+          throw saveErr;
+        }
       }
-    }
-
-    if (importedCount > 0) {
-      await flushPendingOrderBoosts(db);
-      recalculateAffectedWallets(affectedUsers, { persist: false });
-      recordAuditLog(db, {
-        adminId: req.adminUser.id, adminName: req.adminUser.name,
-        action: 'import_orders', targetId: 'csv',
-        details: { importedCount, errorCount: errors.length, sourceRows: rows.length }
-      });
-      await saveDb(db);
+      break;
     }
     logger.logLeave('POST /api/admin/import-orders', { importedCount, errorCount: errors.length });
     return res.json({ importedCount, errors });
@@ -5411,5 +5829,10 @@ module.exports = {
   sanitizeFiniteNumber,
   sanitizeOrderForUser,
   triggerLazyAutoSyncIfNeeded,
-  normalizePhoneNumber
+  normalizePhoneNumber,
+  resolveAccessTradeRowStatus,
+  resolveAccessTradeRowSubId,
+  computeAgingPendingWindows,
+  fetchAccessTradeAutoSyncRows,
+  applyAccessTradeAutoSyncRows
 };

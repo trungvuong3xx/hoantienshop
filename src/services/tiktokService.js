@@ -223,19 +223,53 @@ async function generateTikTokAccessTradeLink(cleanUrl, productId, config = {}) {
   }
 
   const fetchFn = config.fetchFn || fetch;
-  const response = await fetchFn(ACCESSTRADE_TIKTOK_V2_CREATE_LINK, {
-    method: 'POST',
-    headers: {
-      Authorization: `Token ${apiKey}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json'
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(6000)
-  });
-
-  if (!response.ok) {
-    throw new Error(`AccessTrade TikTok v2 API trả về HTTP ${response.status}.`);
+  const maxAttempts = Math.max(1, Math.min(3, Number(config.maxAttempts) || 2));
+  const retryDelayMs = Math.max(0, Math.min(1500, config.retryDelayMs !== undefined ? Number(config.retryDelayMs) : 350));
+  let response = null;
+  let lastFetchErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      response = await fetchFn(ACCESSTRADE_TIKTOK_V2_CREATE_LINK, {
+        method: 'POST',
+        headers: {
+          Authorization: `Token ${apiKey}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(6000)
+      });
+      if (response.ok) break;
+      const isRetryableHttp = response.status === 429 || (response.status >= 500 && response.status < 600);
+      if (isRetryableHttp && attempt < maxAttempts) {
+        logger.warning('generateTikTokAccessTradeLink', 'AccessTrade TikTok v2 transient HTTP status, retrying once', {
+          status: response.status,
+          attempt
+        });
+        if (retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs * attempt));
+        continue;
+      }
+      throw new Error(`AccessTrade TikTok v2 API trả về HTTP ${response.status}.`);
+    } catch (err) {
+      lastFetchErr = err;
+      const msg = String(err?.message || '');
+      const isRetryableErr =
+        err?.name === 'AbortError' ||
+        err?.name === 'TimeoutError' ||
+        /timeout|aborted|fetch failed|ECONNRESET|ETIMEDOUT|network/i.test(msg);
+      if (isRetryableErr && attempt < maxAttempts) {
+        logger.warning('generateTikTokAccessTradeLink', 'AccessTrade TikTok v2 transient network error, retrying once', {
+          error: msg,
+          attempt
+        });
+        if (retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs * attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (!response || !response.ok) {
+    throw lastFetchErr || new Error('AccessTrade TikTok v2 API không phản hồi hợp lệ.');
   }
 
   const payload = await response.json();
@@ -247,20 +281,27 @@ async function generateTikTokAccessTradeLink(cleanUrl, productId, config = {}) {
   const affUrl = String(data.aff_url || '').trim();
   const affShortUrl = String(data.aff_short_url || '').trim();
 
-  if (subId && affUrl) {
-    let hasExactSub = false;
-    try {
-      const parsedAff = new URL(affUrl);
-      hasExactSub =
-        parsedAff.searchParams.get('sub1') === subId ||
-        parsedAff.searchParams.get('utm_source') === subId ||
-        parsedAff.searchParams.get('sub_id') === subId ||
-        parsedAff.searchParams.get('utm_content') === subId;
-    } catch (_) {
-      hasExactSub = false;
-    }
-    if (!hasExactSub) {
-      throw new Error('AccessTrade TikTok v2 aff_url thiếu tham số tracking subId.');
+  if (subId) {
+    const verifySubInUrl = (candidateUrl) => {
+      if (!candidateUrl) return false;
+      try {
+        const parsedAff = new URL(candidateUrl);
+        return (
+          parsedAff.searchParams.get('sub1') === subId ||
+          parsedAff.searchParams.get('utm_source') === subId ||
+          parsedAff.searchParams.get('sub_id') === subId ||
+          parsedAff.searchParams.get('utm_content') === subId
+        );
+      } catch (_) {
+        return false;
+      }
+    };
+    if (affUrl) {
+      if (!verifySubInUrl(affUrl)) {
+        throw new Error('AccessTrade TikTok v2 aff_url thiếu tham số tracking subId.');
+      }
+    } else if (!verifySubInUrl(affShortUrl)) {
+      throw new Error('AccessTrade TikTok v2 không trả về aff_url xác thực tham số tracking subId.');
     }
   }
 
@@ -566,59 +607,98 @@ function formatAccessTradeIso(date) {
  * Fetch conversion orders from AccessTrade Publisher API v1 (/v1/order-list).
  */
 async function fetchAccessTradeOrders(apiKey, days = 30, options = {}) {
-  logger.logEnter('fetchAccessTradeOrders', { days });
+  logger.logEnter('fetchAccessTradeOrders', { days, customWindow: Boolean(options.since || options.until) });
   const cleanKey = String(apiKey || '').trim();
   if (!cleanKey) {
     throw new Error('Chưa cấu hình AccessTrade API Key để đồng bộ đơn tự động.');
   }
 
   const now = new Date();
-  const since = new Date(now.getTime() - Number(days || 30) * 24 * 60 * 60 * 1000);
-  const until = new Date(now.getTime() + ACCESSTRADE_UNTIL_BUFFER_MS);
+  const sinceDate = options.since != null
+    ? new Date(options.since)
+    : new Date(now.getTime() - Number(days || 30) * 24 * 60 * 60 * 1000);
+  const untilDate = options.until != null
+    ? new Date(options.until)
+    : new Date(now.getTime() + ACCESSTRADE_UNTIL_BUFFER_MS);
+  if (Number.isNaN(sinceDate.getTime()) || Number.isNaN(untilDate.getTime())) {
+    throw new Error('Khoảng thời gian truy vấn AccessTrade không hợp lệ.');
+  }
+
   // Official order-list API: page starts at 1, limit <= 300, total is explicit.
   const url = new URL('https://api.accesstrade.vn/v1/order-list');
-  url.searchParams.set('since', formatAccessTradeIso(since));
-  url.searchParams.set('until', formatAccessTradeIso(until));
+  url.searchParams.set('since', formatAccessTradeIso(sinceDate));
+  url.searchParams.set('until', formatAccessTradeIso(untilDate));
   url.searchParams.set('limit', '300');
-  const rows = [];
-  const seen = new Set();
-  let expectedTotal = null;
   const deadlineMs = Number(options.deadlineMs) > 0 ? Number(options.deadlineMs) : 22000;
   const deadline = Date.now() + deadlineMs;
+  const maxPaginationRestarts = Number.isInteger(options.maxPaginationRestarts) ? options.maxPaginationRestarts : 1;
 
-  for (let page = 1; page <= 10 && Date.now() < deadline; page++) {
-    url.searchParams.set('page', String(page));
-    const data = await fetchAccessTradePageWithRetry(url.toString(), cleanKey, deadline, options);
-    if (!Array.isArray(data?.data) || !Number.isSafeInteger(data.total) || data.total < 0) {
-      throw new Error('AccessTrade report thiếu data/total hợp lệ.');
+  for (let restart = 0; restart <= maxPaginationRestarts; restart++) {
+    const rows = [];
+    const seen = new Set();
+    let expectedTotal = null;
+    let totalShifted = false;
+
+    for (let page = 1; page <= 10 && Date.now() < deadline; page++) {
+      url.searchParams.set('page', String(page));
+      const data = await fetchAccessTradePageWithRetry(url.toString(), cleanKey, deadline, options);
+      if (!Array.isArray(data?.data) || !Number.isSafeInteger(data.total) || data.total < 0) {
+        throw new Error('AccessTrade report thiếu data/total hợp lệ.');
+      }
+      if (expectedTotal !== null && expectedTotal !== data.total) {
+        if (restart < maxPaginationRestarts && deadline - Date.now() > 2500) {
+          logger.warning('fetchAccessTradeOrders', 'AccessTrade total changed mid-pagination, restarting from page 1', {
+            expectedTotal,
+            nextTotal: data.total,
+            page,
+            restart: restart + 1
+          });
+          totalShifted = true;
+          break;
+        }
+        throw new Error('AccessTrade report thay đổi trong lúc phân trang; cần chạy lại.');
+      }
+      expectedTotal = data.total;
+      for (const row of data.data) {
+        const key = JSON.stringify([row.merchant, row.order_id]);
+        if (!row.order_id || seen.has(key)) throw new Error('AccessTrade report thiếu mã đơn hoặc lặp trang.');
+        seen.add(key);
+        rows.push(row);
+      }
+      if (rows.length === expectedTotal) {
+        logger.logLeave('fetchAccessTradeOrders', { count: rows.length });
+        return rows;
+      }
+      if (!data.data.length || rows.length > expectedTotal) {
+        throw new Error('AccessTrade report không khớp tổng số đơn.');
+      }
     }
-    if (expectedTotal !== null && expectedTotal !== data.total) {
-      throw new Error('AccessTrade report thay đổi trong lúc phân trang; cần chạy lại.');
+
+    if (totalShifted) {
+      continue;
     }
-    expectedTotal = data.total;
-    for (const row of data.data) {
-      const key = JSON.stringify([row.merchant, row.order_id]);
-      if (!row.order_id || seen.has(key)) throw new Error('AccessTrade report thiếu mã đơn hoặc lặp trang.');
-      seen.add(key);
-      rows.push(row);
-    }
-    if (rows.length === expectedTotal) {
-      logger.logLeave('fetchAccessTradeOrders', { count: rows.length });
-      return rows;
-    }
-    if (!data.data.length || rows.length > expectedTotal) {
-      throw new Error('AccessTrade report không khớp tổng số đơn.');
-    }
+    throw new Error('AccessTrade report chưa lấy đủ trang trong giới hạn tác vụ; chưa đánh dấu thành công.');
   }
-  throw new Error('AccessTrade report chưa lấy đủ trang trong giới hạn tác vụ; chưa đánh dấu thành công.');
+
+  throw new Error('AccessTrade report thay đổi trong lúc phân trang; cần chạy lại.');
 }
 
-function classifyAccessTradeTxStatus(tx) {
-  const raw = Array.isArray(tx?.status) ? tx.status[0] : (tx?.status ?? tx?.approval_status ?? tx?.order_status);
+function classifySingleAccessTradeStatusValue(raw) {
   const s = String(raw ?? '').trim().toLowerCase();
   if (s === '1' || s === 'approved' || s === 'completed') return 'approved';
   if (s === '2' || s === '-1' || s === 'rejected' || s === 'cancelled' || s === 'canceled') return 'cancelled';
   return 'pending';
+}
+
+function classifyAccessTradeTxStatus(tx) {
+  const raw = tx?.status ?? tx?.approval_status ?? tx?.order_status;
+  if (Array.isArray(raw) && raw.length > 0) {
+    const statuses = raw.map(classifySingleAccessTradeStatusValue);
+    if (statuses.includes('pending')) return 'pending';
+    if (statuses.includes('approved')) return 'approved';
+    return 'cancelled';
+  }
+  return classifySingleAccessTradeStatusValue(raw);
 }
 
 function groupAccessTradeTransactionsToOrders(rawTransactions) {

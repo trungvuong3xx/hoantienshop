@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const logger = require('../utils/logger');
+const { createRateLimiter } = require('../utils/securityMiddleware');
 const { asyncHandler } = require('../middleware/auth');
 const {
   ensureDbLoaded,
@@ -305,8 +306,23 @@ function registerWebhookCronRoutes(app, deps) {
     const parsedEventTime = parseAccessTradeTimestamp(rawEventTimeStr);
     const parsedPurchaseTime = parseAccessTradeTimestamp(rawPurchaseTimeStr);
 
+    const computePreliminaryStatus = (existingOrder) => {
+      if (!txId || !existingOrder?.networkItems || typeof existingOrder.networkItems !== 'object') {
+        return itemStatus;
+      }
+      const previewItems = {
+        ...existingOrder.networkItems,
+        [txId]: {
+          billing: Math.round(itemOrderAmount),
+          reward: Math.round(itemCommission),
+          status: itemStatus
+        }
+      };
+      return aggregateNetworkItems(previewItems).status;
+    };
+
     const existingInitial = db.orders.find((o) => sameOrder(o, cleanSn, platform));
-    if (!(await acceptWebhookReceipt(db, 'accesstrade', src, existingInitial, itemStatus))) {
+    if (!(await acceptWebhookReceipt(db, 'accesstrade', src, existingInitial, computePreliminaryStatus(existingInitial)))) {
       return res.json({ status: 'ok', idempotent: true });
     }
 
@@ -347,7 +363,8 @@ function registerWebhookCronRoutes(app, deps) {
         if (attempt > 0) {
           await reloadStateFromPostgres({ strict: true });
           db = ensureDbLoaded();
-          if (!(await acceptWebhookReceipt(db, 'accesstrade', src, db.orders.find((o) => sameOrder(o, cleanSn, platform)), itemStatus))) {
+          const refreshedExisting = db.orders.find((o) => sameOrder(o, cleanSn, platform));
+          if (!(await acceptWebhookReceipt(db, 'accesstrade', src, refreshedExisting, computePreliminaryStatus(refreshedExisting)))) {
             return res.json({ status: 'ok', idempotent: true });
           }
         }
@@ -372,6 +389,14 @@ function registerWebhookCronRoutes(app, deps) {
               ? { ...latestExisting.networkItems }
               : null;
 
+            const existingHadNetworkItems = Boolean(
+              latestExisting?.networkItems &&
+              typeof latestExisting.networkItems === 'object' &&
+              Object.keys(latestExisting.networkItems).length > 0
+            );
+            const existingGrossComm = Math.round(Number(latestExisting?.grossCommission || 0));
+            const existingOrderAmt = Math.round(Number(latestExisting?.orderAmount || 0));
+
             if (txId) {
               nextNetworkItems = nextNetworkItems || {};
               nextNetworkItems[txId] = {
@@ -387,14 +412,32 @@ function registerWebhookCronRoutes(app, deps) {
               effectiveCommission = agg.grossCommission;
               // Never let a stale pending reward=0 postback clobber a positive commission
               // that was already reconciled from AccessTrade /v1/order-list.
-              if (
-                effectiveStatus === 'pending' &&
-                itemStatus === 'pending' &&
+              // Also, if an order was originally synced from /v1/order-list (networkItems was empty)
+              // with a positive commission (e.g. main 0đ + _bonus 6,708đ), a lone main-item reward=0
+              // postback (pending OR approved) must NOT zero out the order's commission or shrink orderAmount.
+              const shouldPreserveApiCommission =
+                effectiveStatus !== 'cancelled' &&
                 effectiveCommission === 0 &&
-                latestExisting?.status === 'pending' &&
-                Number(latestExisting.grossCommission || 0) > 0
-              ) {
-                effectiveCommission = Math.round(Number(latestExisting.grossCommission || 0));
+                existingGrossComm > 0 &&
+                (
+                  (!existingHadNetworkItems) ||
+                  (effectiveStatus === 'pending' && itemStatus === 'pending' && latestExisting?.status === 'pending')
+                );
+              if (shouldPreserveApiCommission) {
+                effectiveCommission = existingGrossComm;
+              }
+              if (!existingHadNetworkItems && existingOrderAmt > effectiveAmount) {
+                effectiveAmount = existingOrderAmt;
+              }
+            } else if (
+              effectiveStatus === 'pending' &&
+              effectiveCommission === 0 &&
+              latestExisting?.status === 'pending' &&
+              existingGrossComm > 0
+            ) {
+              effectiveCommission = existingGrossComm;
+              if (effectiveAmount === 0 && existingOrderAmt > 0) {
+                effectiveAmount = existingOrderAmt;
               }
             }
 
@@ -454,10 +497,18 @@ function registerWebhookCronRoutes(app, deps) {
     }
   }
 
-  app.get('/api/webhooks/accesstrade', asyncHandler(handleAccessTradePostback));
-  app.post('/api/webhooks/accesstrade', asyncHandler(handleAccessTradePostback));
+  // Generous webhook rate-limiter: allows AccessTrade bursts while bounding flood/replay abuse (ERR-13G)
+  const webhookPostbackLimiter = createRateLimiter({
+    windowMs: 60000,
+    max: 300,
+    keyPrefix: 'webhook-postback',
+    failClosed: false
+  });
 
-  app.post('/api/webhooks/postback', asyncHandler(async (req, res) => {
+  app.get('/api/webhooks/accesstrade', webhookPostbackLimiter, asyncHandler(handleAccessTradePostback));
+  app.post('/api/webhooks/accesstrade', webhookPostbackLimiter, asyncHandler(handleAccessTradePostback));
+
+  app.post('/api/webhooks/postback', webhookPostbackLimiter, asyncHandler(async (req, res) => {
     logger.logEnter('POST /api/webhooks/postback');
     const db = ensureDbLoaded();
 

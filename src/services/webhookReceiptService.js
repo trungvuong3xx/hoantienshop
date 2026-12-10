@@ -34,12 +34,14 @@ async function acceptWebhookReceipt(db, provider, payload, existing, nextStatus)
   const { key, hash } = computeWebhookReceipt(provider, payload);
   const pool = getPgPool();
   const p = payload && typeof payload === 'object' ? payload : {};
-  const eventTime = parseTimestamp(p.eventTime || p.event_time || p.update_time || p.timestamp);
+  const eventTime = parseTimestamp(p.eventTime || p.event_time || p.update_time || p.timestamp || p.confirmed_date);
+  // Resurrecting a cancelled order back to approved ALWAYS requires a provider eventTime
+  // (matches orderReconciliationService.js). Authenticated clawbacks (approved -> cancelled)
+  // from partner GET postbacks (e.g. AccessTrade 10-macro URL) omit event_time and MUST be permitted.
   const requiresEventTime = Boolean(
     existing &&
-    ['approved', 'cancelled'].includes(existing.status) &&
-    existing.status !== nextStatus &&
-    nextStatus !== 'pending' &&
+    existing.status === 'cancelled' &&
+    nextStatus === 'approved' &&
     !eventTime
   );
 

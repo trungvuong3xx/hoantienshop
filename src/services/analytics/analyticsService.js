@@ -11,7 +11,13 @@
 
 const crypto = require('crypto');
 const logger = require('../../utils/logger');
-const { getPgPool, ensureDbLoaded } = require('../dbService');
+const {
+  getPgPool,
+  ensureDbLoaded,
+  findClickById,
+  listPlatformClickSnapshots,
+  normalizePhoneNumber
+} = require('../dbService');
 
 const ANALYTICS_RETENTION_DAYS = 90;
 const BOT_UA_REGEX = /bot|crawler|spider|headless|lighthouse|pingdom|uptime|curl|wget|python-requests|axios|node-fetch|postman/i;
@@ -169,11 +175,14 @@ function parseUserAgentInfo(uaStr = '') {
 
   let browser = 'Other';
   if (/Zalo/i.test(ua)) browser = 'Zalo WebView';
+  else if (/Orca-Android/i.test(ua)) browser = 'Messenger WebView';
   else if (/FBAN|FBAV|FB_IAB/i.test(ua)) browser = 'Facebook WebView';
   else if (/BytedanceWebview|musical_ly|TikTok/i.test(ua)) browser = 'TikTok WebView';
   else if (/Instagram/i.test(ua)) browser = 'Instagram WebView';
   else if (/\bLine\//i.test(ua)) browser = 'Line WebView';
   else if (/MicroMessenger/i.test(ua)) browser = 'WeChat WebView';
+  else if (/Telegram/i.test(ua)) browser = 'Telegram WebView';
+  else if (/;\s*wv\)|Version\/[\d.]+\s+Chrome\//i.test(ua)) browser = 'Android WebView';
   else if (/Edg\//i.test(ua)) browser = 'Edge';
   else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
   else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
@@ -450,6 +459,12 @@ const ALLOWED_EVENT_TYPES = new Set([
   'cta_click'
 ]);
 
+// ERR-13G: Server-authoritative conversion events cannot be injected by untrusted /api/analytics/collect clients
+const SERVER_ONLY_EVENT_TYPES = new Set([
+  'affiliate_click',
+  'affiliate_link_created'
+]);
+
 function isAnyClickEvent(eventType) {
   return eventType === 'product_click' || eventType === 'affiliate_click' || eventType === 'affiliate_link_created';
 }
@@ -490,7 +505,14 @@ async function purgeAdminSession(sessionId, visitorId) {
 /**
  * Ingest a client-batched analytics payload (max 25 events per request).
  */
-async function ingestAnalyticsBatch({ session = {}, events = [], authUser = null, ip = '', userAgent = '' }) {
+async function ingestAnalyticsBatch({
+  session = {},
+  events = [],
+  authUser = null,
+  ip = '',
+  userAgent = '',
+  fromClientCollect = false
+}) {
   const sessionId = cleanStr(session.sessionId, 64);
   const visitorId = cleanStr(session.visitorId, 64);
   // AN-02: Never pollute customer analytics with Admin account activity (and purge any pre-login events of this Admin browser)
@@ -518,6 +540,7 @@ async function ingestAnalyticsBatch({ session = {}, events = [], authUser = null
   for (const raw of safeEvents) {
     const eventType = String(raw?.eventType || '').trim();
     if (!ALLOWED_EVENT_TYPES.has(eventType)) continue;
+    if (fromClientCollect && SERVER_ONLY_EVENT_TYPES.has(eventType)) continue;
     const viewName = cleanStr(raw.viewName, 40);
     // AN-02: Never record admin view page_views
     if (eventType === 'page_view' && viewName === 'admin') continue;
@@ -656,6 +679,68 @@ async function recordServerAffiliateClick({
     isBot: uaInfo.isBot,
     pageViewsDelta: 0,
     clicksDelta
+  });
+}
+
+/**
+ * Server-side Tầng 2 outbound click recorder (called by GET /go/:clickId and POST /api/clicks/:clickId/open).
+ * Uses deterministic eventId `out_${click.clickId}` so repeated opens of the same click never inflate unique outbound events.
+ */
+async function recordServerOutboundClick({ req, authUser = null, click, handoffMode = '' }) {
+  if (!click || !click.clickId) return;
+  if (authUser?.role === 'admin') return;
+
+  const sessionId =
+    cleanStr(req?.headers?.['x-analytics-session'], 64) ||
+    cleanStr(click.sessionId, 64) ||
+    `srv_${click.clickId}`;
+  const visitorId =
+    cleanStr(req?.headers?.['x-analytics-visitor'], 64) ||
+    cleanStr(click.visitorId, 64) ||
+    (click.userId ? `usr_${click.userId}` : sessionId);
+  const ua = req?.headers?.['user-agent'] || '';
+  const uaInfo = parseUserAgentInfo(ua);
+  const ip = req?.ip || '';
+
+  await insertEvents([
+    {
+      eventId: `out_${click.clickId}`,
+      sessionId,
+      visitorId,
+      userId: authUser?.id || click.userId || null,
+      eventType: 'affiliate_outbound_click',
+      viewName: 'home',
+      platform: click.platform === 'tiktok' ? 'tiktok' : 'shopee',
+      productId: cleanStr(click.productId, 64),
+      productName: cleanStr(click.productName, 180) || null,
+      productCategory: cleanStr(handoffMode, 50) || null,
+      sourceSurface: cleanStr(click.source, 40) || 'direct_convert',
+      dealGroup: cleanStr(click.dealGroup, 30),
+      clickId: cleanStr(click.clickId, 40),
+      isValid: !uaInfo.isBot,
+      createdAt: new Date().toISOString()
+    }
+  ]);
+
+  await upsertSession({
+    sessionId,
+    visitorId,
+    userId: authUser?.id || click.userId || null,
+    trafficSource: classifyTrafficSource({ userAgent: ua }),
+    referrerHost: null,
+    utmSource: null,
+    utmMedium: null,
+    utmCampaign: null,
+    refCode: null,
+    landingView: 'home',
+    deviceType: uaInfo.deviceType,
+    browser: uaInfo.browser,
+    os: uaInfo.os,
+    isPwa: Boolean(click.isPwa || req?.headers?.['x-lila-pwa'] === '1'),
+    ipHash: hashDailyIp(ip),
+    isBot: uaInfo.isBot,
+    pageViewsDelta: 0,
+    clicksDelta: 0
   });
 }
 
@@ -2609,6 +2694,678 @@ async function buildAnalyticsCsv({ type = 'members', rangeDays = 30, range = nul
   return `\uFEFF${lines.join('\r\n')}`;
 }
 
+function formatVnDayIso(dateObj) {
+  const vn = new Date(dateObj.getTime() + 7 * 60 * 60 * 1000);
+  return vn.toISOString().slice(0, 10);
+}
+
+function classifyDeviceOsBucket(click) {
+  const os = String(click?.os || '').trim();
+  const browser = String(click?.browser || '').trim();
+  const device = String(click?.deviceType || '').trim().toLowerCase();
+  const isWv = Boolean(click?.isWebView || /webview/i.test(browser));
+  if (isWv) {
+    if (os === 'iOS') return { key: 'iOS WebView', isWebView: true };
+    if (os === 'Android') return { key: 'Android WebView', isWebView: true };
+    return { key: browser || 'In-App WebView', isWebView: true };
+  }
+  if (os === 'Android') return { key: click?.isPwa ? 'Android PWA' : 'Android Browser', isWebView: false };
+  if (os === 'iOS') return { key: click?.isPwa ? 'iOS PWA' : 'iOS Safari', isWebView: false };
+  if (device === 'desktop' || os === 'Windows' || os === 'macOS' || os === 'Linux') {
+    return { key: 'Desktop', isWebView: false };
+  }
+  return { key: 'Chưa ghi nhận thiết bị (cũ)', isWebView: false };
+}
+
+function normalizeSurfaceBucket(source) {
+  const s = String(source || '').trim().toLowerCase();
+  if (s === 'home_deal_shelf') return { key: 'home_deal_shelf', label: 'Kệ Săn Deal' };
+  if (s === 'compare_sp_to_tt' || s === 'compare_tt_to_sp' || s === 'compare') {
+    return { key: 'compare', label: 'So sánh giá' };
+  }
+  return { key: 'direct_convert', label: 'Dán link chính' };
+}
+
+function pct1(num, den) {
+  const n = Number(num || 0);
+  const d = Number(den || 0);
+  if (d <= 0) return 0;
+  return Math.round((n / d) * 1000) / 10;
+}
+
+/**
+ * Đợt 3 (P3-1): Independent 5-Stage Affiliate Attribution Funnel (Shopee vs TikTok strictly separated).
+ * Separates denominators cleanly:
+ * - Tầng 1: linksCreated (clicks created)
+ * - Tầng 2: outboundClicks (clicks actually opened via /go/:clickId or /api/clicks/:clickId/open)
+ * - Tầng 3: platformConfirmedClicks (manual daily reconciliation snapshots from Shopee/AccessTrade — NEVER fabricated)
+ * - Tầng 4A: syncedOrders (attributed vs unassigned — reports Order-per-Outbound-Click, NOT "Attribution Rate")
+ * - Tầng 4B: approved / pending / cancelled / 0đ commission / reject_reason breakdown
+ */
+async function getAffiliateAttributionFunnel(rangeOrOpts = 30) {
+  const opts = normalizeFilterOpts(rangeOrOpts);
+  return withAdminCache(`attr_funnel:${opts.range}:${opts.device}`, () => _computeAffiliateAttributionFunnel(opts));
+}
+
+async function _computeAffiliateAttributionFunnel(opts) {
+  const { start, end } = getDateWindow(opts);
+  const startMs = start.getTime();
+  const endMs = end ? end.getTime() : Date.now() + 60000;
+  const startVnDay = formatVnDayIso(start);
+  const endVnDay = formatVnDayIso(end ? new Date(end.getTime() - 1000) : new Date());
+  const pool = getPgPool();
+  const db = ensureDbLoaded();
+
+  const adminIds = new Set(
+    (Array.isArray(db.users) ? db.users : [])
+      .filter((u) => u && u.role === 'admin' && u.id)
+      .map((u) => u.id)
+  );
+  if (pool && adminIds.size === 0) {
+    const admRes = await pool.query("SELECT id FROM users WHERE role = 'admin'").catch(() => ({ rows: [] }));
+    for (const r of admRes.rows || []) {
+      if (r.id) adminIds.add(r.id);
+    }
+  }
+
+  let clicksList = [];
+  let ordersList = [];
+  if (pool) {
+    const cParams = end ? [start, end] : [start];
+    const cEndSql = end ? 'AND created_at < $2' : '';
+    const [cRes, oRes] = await Promise.all([
+      pool.query(
+        `SELECT click_id, user_id, user_code, platform, source, deal_group, product_id, product_name,
+                used_method, handoff_mode, device_type, os, browser, is_webview, is_pwa,
+                price, estimated_cashback, has_zero_commission,
+                first_opened_at, last_opened_at, open_count, app_switch_observed, created_at
+         FROM clicks
+         WHERE created_at >= $1 ${cEndSql}`,
+        cParams
+      ).catch(() => ({ rows: [] })),
+      pool.query(
+        `SELECT order_sn, platform, click_id, user_id, user_code, status,
+                order_amount, gross_commission, net_commission, user_cashback_amount,
+                reject_reason, created_at
+         FROM orders
+         WHERE created_at >= $1 ${cEndSql}`,
+        cParams
+      ).catch(() => ({ rows: [] }))
+    ]);
+    clicksList = (cRes.rows || []).map((r) => ({
+      clickId: r.click_id,
+      userId: r.user_id || null,
+      userCode: r.user_code || 'GUEST',
+      platform: r.platform === 'tiktok' ? 'tiktok' : 'shopee',
+      source: r.source || 'direct_convert',
+      usedMethod: r.used_method || null,
+      handoffMode: r.handoff_mode || null,
+      deviceType: r.device_type || null,
+      os: r.os || null,
+      browser: r.browser || null,
+      isWebView: Boolean(r.is_webview),
+      isPwa: Boolean(r.is_pwa),
+      hasZeroCommission: Boolean(r.has_zero_commission),
+      firstOpenedAt: r.first_opened_at ? new Date(r.first_opened_at).toISOString() : null,
+      openCount: Number(r.open_count || 0),
+      appSwitchObserved: Boolean(r.app_switch_observed),
+      createdAt: r.created_at ? new Date(r.created_at).toISOString() : null
+    }));
+    ordersList = (oRes.rows || []).map((r) => ({
+      orderSn: r.order_sn,
+      platform: r.platform === 'tiktok' ? 'tiktok' : 'shopee',
+      clickId: r.click_id || null,
+      userId: r.user_id || null,
+      status: String(r.status || 'pending').toLowerCase(),
+      orderAmount: Number(r.order_amount || 0),
+      grossCommission: Number(r.gross_commission || 0),
+      netCommission: Number(r.net_commission || 0),
+      userCashbackAmount: Number(r.user_cashback_amount || 0),
+      rejectReason: r.reject_reason || '',
+      createdAt: r.created_at ? new Date(r.created_at).toISOString() : null
+    }));
+  } else {
+    clicksList = (Array.isArray(db.clicks) ? db.clicks : [])
+      .filter((c) => {
+        const ts = Date.parse(c.createdAt || '');
+        return Number.isFinite(ts) && ts >= startMs && ts < endMs;
+      })
+      .map((c) => ({
+        ...c,
+        platform: c.platform === 'tiktok' ? 'tiktok' : 'shopee',
+        openCount: Number(c.openCount || 0)
+      }));
+    ordersList = (Array.isArray(db.orders) ? db.orders : [])
+      .filter((o) => {
+        const ts = Date.parse(o.createdAt || '');
+        return Number.isFinite(ts) && ts >= startMs && ts < endMs;
+      })
+      .map((o) => ({
+        ...o,
+        platform: o.platform === 'tiktok' ? 'tiktok' : 'shopee',
+        status: String(o.status || 'pending').toLowerCase()
+      }));
+  }
+
+  // Exclude Admin testing clicks & apply optional device filter cleanly
+  clicksList = clicksList.filter((c) => {
+    if (c.userId && adminIds.has(c.userId)) return false;
+    if (opts.device && c.deviceType && c.deviceType !== opts.device) return false;
+    return true;
+  });
+
+  const snapshots = await listPlatformClickSnapshots({ startDate: startVnDay, endDate: endVnDay });
+  const nowMs = Date.now();
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  const buildPlatformFunnel = (plat) => {
+    const platClicks = clicksList.filter((c) => c.platform === plat);
+    const platOrders = ordersList.filter((o) => o.platform === plat);
+    const platSnaps = snapshots.filter((s) => s.platform === plat);
+
+    const clickById = new Map();
+    let memberLinks = 0;
+    let guestLinks = 0;
+    let zeroCommissionLinks = 0;
+    let webViewLinks = 0;
+    let pwaLinks = 0;
+    let outboundClicks = 0;
+    let totalOpenCount = 0;
+    let appSwitchObservedCount = 0;
+
+    const surfaceMap = new Map();
+    const deviceMap = new Map();
+    const handoffMap = { intent: 0, universal: 0, go_redirect: 0, web: 0, copy: 0, unknown: 0 };
+
+    for (const c of platClicks) {
+      clickById.set(c.clickId, c);
+      if (c.userId && c.userCode !== 'GUEST') memberLinks += 1;
+      else guestLinks += 1;
+      if (c.hasZeroCommission) zeroCommissionLinks += 1;
+      if (c.isWebView) webViewLinks += 1;
+      if (c.isPwa) pwaLinks += 1;
+
+      const isOpened = Boolean(c.firstOpenedAt || c.openCount > 0);
+      if (isOpened) {
+        outboundClicks += 1;
+        totalOpenCount += Math.max(1, Number(c.openCount || 0));
+        if (c.appSwitchObserved) appSwitchObservedCount += 1;
+        const hm = c.handoffMode && Object.prototype.hasOwnProperty.call(handoffMap, c.handoffMode)
+          ? c.handoffMode
+          : 'unknown';
+        handoffMap[hm] += 1;
+      }
+
+      const surf = normalizeSurfaceBucket(c.source);
+      if (!surfaceMap.has(surf.key)) {
+        surfaceMap.set(surf.key, { key: surf.key, label: surf.label, linksCreated: 0, outboundClicks: 0, ordersCount: 0 });
+      }
+      const sEntry = surfaceMap.get(surf.key);
+      sEntry.linksCreated += 1;
+      if (isOpened) sEntry.outboundClicks += 1;
+
+      const dev = classifyDeviceOsBucket(c);
+      if (!deviceMap.has(dev.key)) {
+        deviceMap.set(dev.key, { key: dev.key, isWebView: dev.isWebView, linksCreated: 0, outboundClicks: 0, ordersCount: 0 });
+      }
+      const dEntry = deviceMap.get(dev.key);
+      dEntry.linksCreated += 1;
+      if (isOpened) dEntry.outboundClicks += 1;
+    }
+
+    let attributedToClicks = 0;
+    let unassignedOrders = 0;
+    let approvedOrders = 0;
+    let pendingOrders = 0;
+    let cancelledOrders = 0;
+    let agingPendingOver25d = 0;
+    let zeroCommissionOrders = 0;
+    let grossCommission = 0;
+    let netCommission = 0;
+    let userCashbackAmount = 0;
+    const rejectReasonCounts = new Map();
+
+    for (const o of platOrders) {
+      if (!o.userId) unassignedOrders += 1;
+      const linkedClick = o.clickId ? clickById.get(o.clickId) : null;
+      if (linkedClick) {
+        attributedToClicks += 1;
+        const surf = normalizeSurfaceBucket(linkedClick.source);
+        if (surfaceMap.has(surf.key)) surfaceMap.get(surf.key).ordersCount += 1;
+        const dev = classifyDeviceOsBucket(linkedClick);
+        if (deviceMap.has(dev.key)) deviceMap.get(dev.key).ordersCount += 1;
+      }
+
+      if (o.status === 'approved') {
+        approvedOrders += 1;
+        grossCommission += Number(o.grossCommission || 0);
+        netCommission += Number(o.netCommission || 0);
+        userCashbackAmount += Number(o.userCashbackAmount || 0);
+      } else if (o.status === 'cancelled') {
+        cancelledOrders += 1;
+        const reason = String(o.rejectReason || '').trim() || 'Không rõ lý do từ sàn';
+        rejectReasonCounts.set(reason, (rejectReasonCounts.get(reason) || 0) + 1);
+      } else {
+        pendingOrders += 1;
+        grossCommission += Number(o.grossCommission || 0);
+        netCommission += Number(o.netCommission || 0);
+        const createdTs = Date.parse(o.createdAt || '');
+        if (Number.isFinite(createdTs) && nowMs - createdTs > 25 * DAY_MS) {
+          agingPendingOver25d += 1;
+        }
+      }
+      if (o.status !== 'cancelled' && Number(o.orderAmount || 0) > 0 && Number(o.grossCommission || 0) <= 0) {
+        zeroCommissionOrders += 1;
+      }
+    }
+
+    const platformClicksTotal = platSnaps.reduce((sum, s) => sum + Number(s.platformClicks || 0), 0);
+    const hasPlatformData = platSnaps.length > 0;
+    const linksCreated = platClicks.length;
+    const syncedOrdersTotal = platOrders.length;
+
+    return {
+      platform: plat,
+      label: plat === 'tiktok' ? 'TikTok Shop (AccessTrade)' : 'Shopee Affiliate (CSV thủ công)',
+      reconciliationMode: plat === 'tiktok' ? 'accesstrade_api_postback' : 'manual_csv',
+      reconciliationNote:
+        plat === 'tiktok'
+          ? 'Đồng bộ tự động qua Postback 24/7 + Cron AccessTrade 4h (kèm quét bù đơn tồn >30 ngày) & hỗ trợ nhập TSV/CSV.'
+          : 'Shopee Production đối soát bằng nhập CSV thủ công (DEC-014 — không có API kéo đơn tự động).',
+      stages: {
+        linksCreated: {
+          total: linksCreated,
+          memberLinks,
+          guestLinks,
+          zeroCommissionLinks,
+          webViewLinks,
+          pwaLinks
+        },
+        outboundClicks: {
+          uniqueClicksOpened: outboundClicks,
+          totalOpenCount,
+          appSwitchObservedCount,
+          openRatePct: pct1(outboundClicks, linksCreated)
+        },
+        platformConfirmedClicks: {
+          total: hasPlatformData ? platformClicksTotal : null,
+          hasData: hasPlatformData,
+          snapshotDays: platSnaps.length,
+          handoffReachPct: hasPlatformData && outboundClicks > 0 ? pct1(platformClicksTotal, outboundClicks) : null,
+          note: hasPlatformData
+            ? `Đã đối chiếu ${platSnaps.length} ngày từ báo cáo sàn.`
+            : 'Chưa có dữ liệu Click từ báo cáo sàn (nhập đối chiếu thủ công theo ngày bên dưới để khép kín Tầng 3).'
+        },
+        syncedOrders: {
+          total: syncedOrdersTotal,
+          attributedToClicks,
+          unassignedOrders,
+          orderPerOutboundPct: outboundClicks > 0 ? pct1(attributedToClicks, outboundClicks) : null,
+          orderPerLinkPct: linksCreated > 0 ? pct1(attributedToClicks, linksCreated) : null,
+          denominatorNote:
+            'Tỷ lệ "Đơn khớp / Lượt mở sàn" phản ánh đơn đã về LiLa trên lượt mở sàn (KHÔNG đại diện tuyệt đối cho Attribution Rate của sàn).'
+        },
+        settlement: {
+          approvedOrders,
+          pendingOrders,
+          cancelledOrders,
+          agingPendingOver25d,
+          zeroCommissionOrders,
+          approvalRatePct: pct1(approvedOrders, syncedOrdersTotal),
+          cancelRatePct: pct1(cancelledOrders, syncedOrdersTotal),
+          grossCommission: Math.round(grossCommission),
+          netCommission: Math.round(netCommission),
+          userCashbackAmount: Math.round(userCashbackAmount),
+          topRejectReasons: Array.from(rejectReasonCounts.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 5)
+            .map(([reason, count]) => ({ reason, count }))
+        }
+      },
+      breakdowns: {
+        bySurface: Array.from(surfaceMap.values()).map((s) => ({
+          ...s,
+          openRatePct: pct1(s.outboundClicks, s.linksCreated)
+        })),
+        byDeviceOs: Array.from(deviceMap.values())
+          .sort((a, b) => b.linksCreated - a.linksCreated)
+          .map((d) => ({
+            ...d,
+            openRatePct: pct1(d.outboundClicks, d.linksCreated)
+          })),
+        byHandoffMode: handoffMap
+      }
+    };
+  };
+
+  return {
+    range: opts.range,
+    startDate: startVnDay,
+    endDate: endVnDay,
+    shopee: buildPlatformFunnel('shopee'),
+    tiktok: buildPlatformFunnel('tiktok')
+  };
+}
+
+/**
+ * Đợt 3 (P3-2): Click Diagnostics Inspector ("Khám bệnh 1 Click / 1 Đơn / 1 Thành viên").
+ * Lets Admin trace any clickId, orderSn, userCode or phone across all 4 attribution stages in 1 view.
+ */
+async function diagnoseAffiliateClick({ query }) {
+  const q = String(query || '').trim();
+  if (!q || q.length < 2 || q.length > 100) {
+    return { ok: false, error: 'Vui lòng nhập Click ID, Mã đơn hàng, Mã thành viên hoặc SĐT để tra soát.' };
+  }
+
+  const db = ensureDbLoaded();
+  const pool = getPgPool();
+  const users = Array.isArray(db.users) ? db.users : [];
+  const orders = Array.isArray(db.orders) ? db.orders : [];
+
+  const buildClickDiagnosis = async (click, matchedOrders) => {
+    const owner = click?.userId ? users.find((u) => u.id === click.userId) : null;
+    const isOpened = Boolean(click && (click.firstOpenedAt || Number(click.openCount || 0) > 0));
+    const sortedOrders = [...matchedOrders].sort(
+      (a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0)
+    );
+    const primaryOrder =
+      sortedOrders.find((o) => String(o.status || '').toLowerCase() === 'approved') ||
+      sortedOrders.find((o) => String(o.status || '').toLowerCase() === 'pending') ||
+      sortedOrders[0] ||
+      null;
+
+    // Fetch matching analytics events for this clickId (optional enrichment)
+    let analyticsTrail = [];
+    if (click?.clickId) {
+      if (pool) {
+        await ensureAnalyticsSchema(pool);
+        const evRes = await pool
+          .query(
+            `SELECT event_type, source_surface, is_valid, created_at
+             FROM analytics_events WHERE click_id = $1 ORDER BY created_at ASC LIMIT 20`,
+            [click.clickId]
+          )
+          .catch(() => ({ rows: [] }));
+        analyticsTrail = (evRes.rows || []).map((r) => ({
+          eventType: r.event_type,
+          sourceSurface: r.source_surface || '',
+          isValid: Boolean(r.is_valid),
+          createdAt: r.created_at ? new Date(r.created_at).toISOString() : null
+        }));
+      } else {
+        analyticsTrail = Array.from(memEvents.values())
+          .filter((e) => e.clickId === click.clickId)
+          .sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0))
+          .slice(0, 20)
+          .map((e) => ({
+            eventType: e.eventType,
+            sourceSurface: e.sourceSurface || '',
+            isValid: Boolean(e.isValid),
+            createdAt: e.createdAt
+          }));
+      }
+    }
+
+    const baseTimeMs = Date.parse(click?.firstOpenedAt || click?.createdAt || '');
+    const orderDetails = sortedOrders.map((o) => {
+      const ordMs = Date.parse(o.createdAt || '');
+      const syncDelayHours =
+        Number.isFinite(baseTimeMs) && Number.isFinite(ordMs) && ordMs >= baseTimeMs
+          ? Math.round(((ordMs - baseTimeMs) / 3600000) * 10) / 10
+          : null;
+      return {
+        orderSn: o.orderSn,
+        platform: o.platform,
+        status: String(o.status || 'pending').toLowerCase(),
+        userCode: o.userCode || '',
+        orderAmount: Number(o.orderAmount || 0),
+        grossCommission: Number(o.grossCommission || 0),
+        userCashbackAmount: Number(o.userCashbackAmount || 0),
+        merchant: o.merchant || null,
+        rejectReason: o.rejectReason || null,
+        networkItemsCount: Array.isArray(o.networkItems) ? o.networkItems.length : 0,
+        createdAt: o.createdAt || null,
+        updatedAt: o.updatedAt || null,
+        syncDelayHours
+      };
+    });
+
+    // Objective, evidence-based root-cause diagnosis
+    let diagnosis;
+    if (primaryOrder) {
+      const st = String(primaryOrder.status || 'pending').toLowerCase();
+      if (st === 'approved') {
+        diagnosis = {
+          code: 'ORDER_APPROVED',
+          severity: 'ok',
+          title: 'Đơn hàng đã được duyệt & ghi có hoàn tiền',
+          explanation: `Click đã chuyển đổi thành công sang đơn ${primaryOrder.orderSn} (${Number(primaryOrder.userCashbackAmount || 0).toLocaleString('vi-VN')}đ hoàn khách).`,
+          nextAction: 'Không cần xử lý thêm.'
+        };
+      } else if (st === 'cancelled') {
+        diagnosis = {
+          code: 'ORDER_CANCELLED',
+          severity: 'warn',
+          title: 'Đơn đã về LiLa nhưng bị sàn hủy / từ chối',
+          explanation: primaryOrder.rejectReason
+            ? `Lý do từ sàn: ${primaryOrder.rejectReason}`
+            : 'Đơn bị hủy, hoàn trả hàng hoặc không đủ điều kiện hoa hồng từ sàn.',
+          nextAction: 'Giải thích rõ cho khách (không phải lỗi tracking của LiLa).'
+        };
+      } else {
+        const ageDays = Math.floor((Date.now() - Date.parse(primaryOrder.createdAt || '')) / 86400000);
+        const isZeroComm = Number(primaryOrder.orderAmount || 0) > 0 && Number(primaryOrder.grossCommission || 0) <= 0;
+        diagnosis = {
+          code: isZeroComm ? 'ORDER_PENDING_ZERO_COMM' : 'ORDER_PENDING',
+          severity: isZeroComm || ageDays > 25 ? 'warn' : 'info',
+          title: isZeroComm
+            ? 'Đơn đã về nhưng hoa hồng đang 0đ'
+            : ageDays > 25
+            ? `Đơn chờ đối soát đã ${ageDays} ngày (>25 ngày)`
+            : 'Đơn đã ghi nhận — đang chờ sàn đối soát duyệt',
+          explanation: isZeroComm
+            ? 'Đơn có giá trị nhưng hoa hồng = 0đ (có thể sản phẩm 0đ hoa hồng hoặc dòng _bonus chưa đồng bộ).'
+            : `Đơn ${primaryOrder.orderSn} đang chờ đối soát (${Math.max(0, ageDays)} ngày).`,
+          nextAction:
+            primaryOrder.platform === 'shopee'
+              ? 'Nhập file CSV Shopee mới nhất để cập nhật trạng thái duyệt.'
+              : 'Chạy đồng bộ AccessTrade (Pass 2 quét đơn tồn >30 ngày) hoặc kiểm tra Báo cáo chuyển đổi AccessTrade.'
+        };
+      }
+    } else if (!click) {
+      diagnosis = {
+        code: 'NOT_FOUND',
+        severity: 'warn',
+        title: 'Không tìm thấy Click hoặc Đơn tương ứng',
+        explanation: 'Mã tra soát không tồn tại trong hệ thống.',
+        nextAction: 'Kiểm tra lại Click ID hoặc Mã đơn hàng.'
+      };
+    } else if (!click.userId || click.userCode === 'GUEST') {
+      diagnosis = {
+        code: 'GUEST_CLICK',
+        severity: 'warn',
+        title: 'Link được tạo khi chưa đăng nhập (GUEST)',
+        explanation: 'Khách dán link ở trạng thái GUEST nên không gắn được mã tài khoản lúc tạo link.',
+        nextAction: 'Kiểm tra mục "Chưa gắn khách" trong Quản lý Đơn hàng nếu đơn đã về.'
+      };
+    } else if (click.hasZeroCommission) {
+      diagnosis = {
+        code: 'ZERO_COMMISSION_PRODUCT',
+        severity: 'warn',
+        title: 'Sản phẩm TikTok đã báo hoa hồng 0đ ngay lúc dán link',
+        explanation: 'AccessTrade báo sản phẩm này có hoa hồng 0đ tại thời điểm tạo link nên có thể không phát sinh đơn thưởng.',
+        nextAction: 'Tư vấn khách kiểm tra nhãn "Sản phẩm này hiện có hoa hồng 0đ" trước khi mua.'
+      };
+    } else if (!isOpened) {
+      diagnosis = {
+        code: 'NEVER_OPENED',
+        severity: 'info',
+        title: 'Khách mới tạo link — CHƯA ghi nhận lượt bấm mở sang sàn',
+        explanation: 'Hệ thống ghi nhận khách đã dán link tạo mã hoàn tiền nhưng chưa phát hiện lượt bấm mở sàn (Tầng 2 = 0). Lưu ý: dữ liệu mở sàn chỉ áp dụng cho link tạo từ sau bản nâng cấp Đợt 3.',
+        nextAction: 'Hỏi xác nhận xem khách đã thực sự bấm nút "Mở Shopee/TikTok" trên LiLa chưa hay thoát ra mở app tay.'
+      };
+    } else if (click.isWebView) {
+      diagnosis = {
+        code: 'OPENED_IN_WEBVIEW_NO_ORDER',
+        severity: 'warn',
+        title: `Đã bấm mở sàn từ ${click.browser || 'In-App WebView'} nhưng chưa có đơn`,
+        explanation: 'Trình duyệt nhúng Zalo/Facebook/Messenger/TikTok rất dễ làm đứt phiên chuyển sang App sàn hoặc khiến khách tự mở app tay làm mất tracking.',
+        nextAction: 'Hướng dẫn khách mở LiLa bằng Chrome, Safari hoặc App PWA ngoài màn hình chính.'
+      };
+    } else {
+      diagnosis = {
+        code: 'OPENED_NO_ORDER_YET',
+        severity: 'info',
+        title: 'Đã bấm mở sàn nhưng chưa thấy đơn về LiLa',
+        explanation:
+          click.platform === 'shopee'
+            ? 'Đã mở sàn Shopee thành công. Lưu ý Shopee Production đối soát bằng nhập CSV thủ công (DEC-014); ngoài ra kiểm tra quy tắc Last-Click 7 ngày (Shopee Video/Live/KOL khác) hoặc shop không tham gia Affiliate.'
+            : 'Đã mở sàn TikTok thành công. Kiểm tra lại sau 6–48h, kiểm tra Báo cáo chuyển đổi AccessTrade, hoặc khách đã thêm sản phẩm sẵn vào giỏ từ video/live trước khi bấm link LiLa.',
+        nextAction:
+          click.platform === 'shopee'
+            ? 'Tải CSV mới nhất từ Shopee Affiliate Portal và nhập đối soát.'
+            : 'Bấm "Đồng bộ AccessTrade" hoặc đối chiếu trực tiếp UTM Source = Click ID trên AccessTrade.'
+      };
+    }
+
+    return {
+      ok: true,
+      mode: 'single_click',
+      click: click
+        ? {
+            clickId: click.clickId,
+            userCode: owner?.code || click.userCode || 'GUEST',
+            userName: owner?.name || (click.userCode === 'GUEST' ? 'Khách chưa đăng nhập' : ''),
+            platform: click.platform,
+            source: click.source || 'direct_convert',
+            usedMethod: click.usedMethod || null,
+            originalUrl: click.originalUrl || '',
+            cleanUrl: click.cleanUrl || '',
+            productId: click.productId || '',
+            productName: click.productName || '',
+            price: Number(click.price || 0),
+            estimatedCashback: Number(click.estimatedCashback || 0),
+            hasZeroCommission: Boolean(click.hasZeroCommission),
+            deviceType: click.deviceType || null,
+            os: click.os || null,
+            browser: click.browser || null,
+            isWebView: Boolean(click.isWebView),
+            isPwa: Boolean(click.isPwa),
+            createdAt: click.createdAt || null,
+            opened: isOpened,
+            firstOpenedAt: click.firstOpenedAt || null,
+            lastOpenedAt: click.lastOpenedAt || null,
+            openCount: Number(click.openCount || 0),
+            handoffMode: click.handoffMode || null,
+            appSwitchObserved: Boolean(click.appSwitchObserved)
+          }
+        : null,
+      orders: orderDetails,
+      analyticsTrail,
+      diagnosis
+    };
+  };
+
+  // 1. Try exact clickId lookup (supports >30-day PostgreSQL history via forAttribution: true)
+  const directClick = await findClickById(q, { forAttribution: true });
+  if (directClick) {
+    const matchedOrders = orders.filter((o) => o.clickId === directClick.clickId);
+    return buildClickDiagnosis(directClick, matchedOrders);
+  }
+
+  // 2. Try exact orderSn lookup (case-insensitive)
+  const qUpper = q.toUpperCase();
+  const matchedOrder = orders.find((o) => String(o.orderSn || '').toUpperCase() === qUpper);
+  if (matchedOrder) {
+    const linkedClick = matchedOrder.clickId
+      ? await findClickById(matchedOrder.clickId, { forAttribution: true })
+      : null;
+    const allOrders = linkedClick
+      ? orders.filter((o) => o.clickId === linkedClick.clickId)
+      : [matchedOrder];
+    return buildClickDiagnosis(linkedClick, allOrders);
+  }
+
+  // 3. Try member userCode or phone lookup -> return recent 20 clicks for quick drill-down
+  const normPhone = normalizePhoneNumber(q);
+  const member = users.find(
+    (u) =>
+      !u.isDeleted &&
+      ((u.code && String(u.code).toUpperCase() === qUpper) ||
+        (normPhone && u.phone && normalizePhoneNumber(u.phone) === normPhone))
+  );
+  if (member) {
+    let memberClicks = [];
+    if (pool) {
+      const cRes = await pool
+        .query(
+          `SELECT click_id, platform, source, product_id, product_name, used_method,
+                  device_type, os, browser, is_webview, has_zero_commission,
+                  first_opened_at, open_count, handoff_mode, created_at
+           FROM clicks WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20`,
+          [member.id]
+        )
+        .catch(() => ({ rows: [] }));
+      memberClicks = (cRes.rows || []).map((r) => ({
+        clickId: r.click_id,
+        platform: r.platform === 'tiktok' ? 'tiktok' : 'shopee',
+        source: r.source || 'direct_convert',
+        productId: r.product_id || '',
+        productName: r.product_name || '',
+        browser: r.browser || '',
+        isWebView: Boolean(r.is_webview),
+        hasZeroCommission: Boolean(r.has_zero_commission),
+        opened: Boolean(r.first_opened_at || Number(r.open_count || 0) > 0),
+        openCount: Number(r.open_count || 0),
+        handoffMode: r.handoff_mode || null,
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : null
+      }));
+    } else {
+      memberClicks = (Array.isArray(db.clicks) ? db.clicks : [])
+        .filter((c) => c.userId === member.id)
+        .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0))
+        .slice(0, 20)
+        .map((c) => ({
+          clickId: c.clickId,
+          platform: c.platform === 'tiktok' ? 'tiktok' : 'shopee',
+          source: c.source || 'direct_convert',
+          productId: c.productId || '',
+          productName: c.productName || '',
+          browser: c.browser || '',
+          isWebView: Boolean(c.isWebView),
+          hasZeroCommission: Boolean(c.hasZeroCommission),
+          opened: Boolean(c.firstOpenedAt || Number(c.openCount || 0) > 0),
+          openCount: Number(c.openCount || 0),
+          handoffMode: c.handoffMode || null,
+          createdAt: c.createdAt || null
+        }));
+    }
+
+    const items = memberClicks.map((c) => {
+      const linked = orders.filter((o) => o.clickId === c.clickId);
+      const topOrd =
+        linked.find((o) => o.status === 'approved') ||
+        linked.find((o) => o.status === 'pending') ||
+        linked[0] ||
+        null;
+      return {
+        ...c,
+        ordersCount: linked.length,
+        orderSn: topOrd?.orderSn || null,
+        orderStatus: topOrd?.status || null
+      };
+    });
+    return {
+      ok: true,
+      mode: 'member_clicks',
+      user: { id: member.id, code: member.code, name: member.name || '' },
+      items
+    };
+  }
+
+  return buildClickDiagnosis(null, []);
+}
+
 function clearMemoryAnalytics() {
   memSessions.clear();
   memEvents.clear();
@@ -2624,12 +3381,15 @@ module.exports = {
   parseUserAgentInfo,
   ingestAnalyticsBatch,
   recordServerAffiliateClick,
+  recordServerOutboundClick,
   getAnalyticsOverview,
   getAnalyticsMembers,
   getMemberActivityTimeline,
   getAnalyticsTopProducts,
   getAnalyticsRealtime,
   getAnalyticsFunnel,
+  getAffiliateAttributionFunnel,
+  diagnoseAffiliateClick,
   getAnalyticsDailyTrend,
   getAnalyticsDeviceBreakdown,
   rollupDailyAnalytics,

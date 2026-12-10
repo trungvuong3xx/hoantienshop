@@ -9,10 +9,17 @@ const {
   getAnalyticsTopProducts,
   getAnalyticsRealtime,
   getAnalyticsFunnel,
+  getAffiliateAttributionFunnel,
+  diagnoseAffiliateClick,
   getAnalyticsDailyTrend,
   getAnalyticsDeviceBreakdown,
-  buildAnalyticsCsv
+  buildAnalyticsCsv,
+  clearAnalyticsCache
 } = require('../services/analytics/analyticsService');
+const {
+  upsertPlatformClickSnapshot,
+  listPlatformClickSnapshots
+} = require('../services/dbService');
 
 function registerAnalyticsRoutes(app) {
   const analyticsCollectLimiter = createRateLimiter({
@@ -31,7 +38,8 @@ function registerAnalyticsRoutes(app) {
         events: Array.isArray(events) ? events : [],
         authUser,
         ip: req.ip || '',
-        userAgent: req.headers['user-agent'] || ''
+        userAgent: req.headers['user-agent'] || '',
+        fromClientCollect: true
       });
       return res.json({ ok: true, accepted: out.accepted });
     } catch (err) {
@@ -93,6 +101,50 @@ function registerAnalyticsRoutes(app) {
     const device = typeof req.query.device === 'string' ? req.query.device.trim() : '';
     const data = await getAnalyticsFunnel({ range, source, device });
     return res.json({ ok: true, ...data });
+  }));
+
+  // Đợt 3 (P3-1): Independent 5-stage Shopee vs TikTok attribution funnel
+  app.get('/api/admin/analytics/attribution-funnel', requireAdmin, asyncHandler(async (req, res) => {
+    const range = typeof req.query.range === 'string' ? req.query.range.trim() : '30';
+    const device = typeof req.query.device === 'string' ? req.query.device.trim() : '';
+    const data = await getAffiliateAttributionFunnel({ range, device });
+    return res.json({ ok: true, ...data });
+  }));
+
+  // Đợt 3 (P3-3): Manual daily platform click report reconciliation (Tầng 3: Shopee Portal / AccessTrade Click-Traffic)
+  app.get('/api/admin/analytics/platform-clicks', requireAdmin, asyncHandler(async (req, res) => {
+    const platform = typeof req.query.platform === 'string' ? req.query.platform.trim() : '';
+    const startDate = typeof req.query.startDate === 'string' ? req.query.startDate.trim() : null;
+    const endDate = typeof req.query.endDate === 'string' ? req.query.endDate.trim() : null;
+    const items = await listPlatformClickSnapshots({ startDate, endDate, platform });
+    return res.json({ ok: true, items });
+  }));
+
+  app.post('/api/admin/analytics/platform-clicks', requireAdmin, asyncHandler(async (req, res) => {
+    try {
+      const { dayVn, platform, platformClicks, sourceNote } = req.body || {};
+      const saved = await upsertPlatformClickSnapshot({
+        dayVn,
+        platform,
+        platformClicks,
+        sourceNote,
+        updatedBy: req.adminUser?.name || req.adminUser?.code || 'Admin'
+      });
+      clearAnalyticsCache();
+      return res.json({ ok: true, item: saved });
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err?.message || 'Dữ liệu đối chiếu click sàn không hợp lệ.' });
+    }
+  }));
+
+  // Đợt 3 (P3-2): Click Diagnostics Inspector ("Tra soát 1 Click / 1 Đơn / 1 Thành viên")
+  app.get('/api/admin/clicks/diagnose', requireAdmin, asyncHandler(async (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const data = await diagnoseAffiliateClick({ query });
+    if (!data.ok) {
+      return res.status(400).json(data);
+    }
+    return res.json(data);
   }));
 
   app.get('/api/admin/analytics/trend', requireAdmin, asyncHandler(async (req, res) => {

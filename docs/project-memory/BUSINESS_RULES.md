@@ -1,6 +1,6 @@
 # BUSINESS RULES — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-12-09
+> **Cập nhật lần cuối:** 2026-12-10
 > **Nguồn xác minh:** `src/services/dbService.js`, `src/services/cashbackController.js`, `src/routes/*`, `src/services/tiktokService.js`, `src/services/shopeeService.js`, `src/services/compare/*`, `src/services/loyalty/rewardEngine.js`, `src/services/avatarStorageService.js`.
 > **Cảnh báo:** Không được tự ý thay đổi bất kỳ công thức tài chính, tỷ lệ mặc định hay quy tắc khóa/lưu trữ nào dưới đây nếu chưa được chủ dự án phê duyệt.
 
@@ -39,8 +39,7 @@
 
 ## 3. Affiliate Tracking & Đối soát đơn hàng
 * **Shopee Affiliate (`shopeeService.js`, `converterService.js`):**
-  * Hỗ trợ 2 chế độ: `an_redir` (Universal Redirect gắn `sub_id = clickId`) và `openapi` (Shopee Open API GraphQL).
-  * Nhập đơn qua CSV Shopee (`csvImport.js` / `/api/admin/import-csv`) hỗ trợ trạng thái `pending` & hoa hồng thập phân, hoặc đồng bộ tự động qua Shopee Open API + Vercel Cron (`0 3 * * *` UTC).
+  * **Chế độ vận hành Production thực tế (`DEC-014`):** Shopee chỉ sử dụng **`an_redir`** (Universal Redirect gắn `sub_id = clickId`) và **nhập đơn thủ công bằng file CSV Shopee** (`csvImport.js` / `POST /api/admin/import-orders`, hỗ trợ `pending`, hoa hồng thập phân & gộp đa item quà tặng 0đ) — **KHÔNG có API kéo đơn Shopee tự động trên Production** (mã nguồn vẫn giữ nhánh `openapi` dự phòng khi cần về sau).
   * URL sản phẩm Shopee có dấu ngoặc cân bằng `()`/`[]` phải được giữ nguyên khi bóc tách (`cf00347`).
 * **TikTok Shop Affiliate (`tiktokService.js`):**
   * Sử dụng **AccessTrade TikTok Shop API v2** (`/v2/tiktokshop_product_feeds/create_link`), truyền đồng thời `sub1 = clickId` và `utm_source = clickId`.

@@ -428,12 +428,17 @@ async function apiFetch(url, options = {}) {
       ? window.lilaAnalytics.getVisitorId()
       : '';
   const expectsLinkAuth = Boolean(authToken && isLinkAttributionUrl(url));
+  const anPwa =
+    typeof window !== 'undefined' && window.lilaAnalytics && typeof window.lilaAnalytics.isPwa === 'function'
+      ? window.lilaAnalytics.isPwa() === true
+      : false;
   const headers = {
     'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
     ...(expectsLinkAuth ? { 'X-Lila-Session-Expected': '1' } : {}),
     ...(anSessionId ? { 'X-Analytics-Session': anSessionId } : {}),
     ...(anVisitorId ? { 'X-Analytics-Visitor': anVisitorId } : {}),
+    ...(anPwa ? { 'X-Lila-Pwa': '1' } : {}),
     ...(options.headers || {})
   };
 
@@ -586,11 +591,11 @@ function ensureAdminAssetsLoaded() {
 
   adminAssetsPromise = Promise.all([
     loadStyle('/adminMobile.css?v=9'),
-    loadScript('/csvImport.js?v=2.3.5'),
+    loadScript('/csvImport.js?v=2.3.6'),
     loadScript('/tiktokReply.js?v=2'),
     loadScript('/adminMobile.js?v=6'),
     loadScript('/adminSettingsHub.js?v=3'),
-    loadScript('/adminAnalytics.js?v=2')
+    loadScript('/adminAnalytics.js?v=3')
   ]).then(() => true);
 
   return adminAssetsPromise;
@@ -1074,8 +1079,14 @@ const accountPayoutState = { lastBank: '' };
 
 function isInAppWebView() {
   if (typeof navigator === 'undefined' || !navigator.userAgent) return false;
-  return /\b(Zalo|FBAN|FBAV|FB_IAB|Instagram|Line|MicroMessenger|BytedanceWebview|musical_ly|TikTok)\b/i.test(
-    navigator.userAgent
+  const ua = String(navigator.userAgent || '');
+  return (
+    /(?:Zalo|FBAN|FBAV|FB_IAB|Orca-Android|Instagram|MicroMessenger|BytedanceWebview|musical_ly|TikTok|Telegram)/i.test(
+      ua
+    ) ||
+    /\bLine\//i.test(ua) ||
+    /;\s*wv\)/i.test(ua) ||
+    (/Android/i.test(ua) && /Version\/[\d.]+\s+Chrome\//i.test(ua))
   );
 }
 
@@ -1350,9 +1361,77 @@ function syncAuthUi() {
   }
 }
 
+const PENDING_AFF_ACTION_KEY = 'lila_pending_aff_action_v1';
+const PENDING_AFF_ACTION_TTL_MS = 5 * 60 * 1000;
+let pendingAutoConvertAfterAuth = false;
+let resetHomeDealClientState = () => {};
+
+function getAffiliateCacheUserScope() {
+  if (!authToken) return 'guest';
+  const stableKey = String(currentUser?.code || currentUser?.id || '').trim();
+  return stableKey ? `u:${stableKey}` : '';
+}
+
+function savePendingAffiliateAction(action) {
+  if (!action || typeof action !== 'object') return;
+  try {
+    sessionStorage.setItem(
+      PENDING_AFF_ACTION_KEY,
+      JSON.stringify({ ...action, createdAt: Date.now() })
+    );
+  } catch (_) {}
+}
+
+function clearPendingAffiliateAction() {
+  try {
+    sessionStorage.removeItem(PENDING_AFF_ACTION_KEY);
+  } catch (_) {}
+}
+
+function consumePendingAffiliateAction() {
+  try {
+    const raw = sessionStorage.getItem(PENDING_AFF_ACTION_KEY);
+    sessionStorage.removeItem(PENDING_AFF_ACTION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (Date.now() - Number(parsed.createdAt || 0) > PENDING_AFF_ACTION_TTL_MS) return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function resetAllAffiliateClientCaches({ clearDom = true, clearCompareSection = true } = {}) {
+  if (typeof createdTikTokCompareLinks !== 'undefined' && createdTikTokCompareLinks) {
+    createdTikTokCompareLinks.clear();
+  }
+  if (clearDom && clearCompareSection && typeof resetTikTokComparison === 'function') {
+    resetTikTokComparison();
+  } else if (clearDom) {
+    document.querySelectorAll('#tiktokCompareSection .tt-compare-card-feedback').forEach((el) => {
+      el.innerHTML = '';
+    });
+  }
+  if (typeof resetHomeDealClientState === 'function') {
+    resetHomeDealClientState({ clearDom });
+  }
+}
+
 function setSession(_token, user, meta = {}) {
+  const prevUserCode = String(currentUser?.code || '').trim().toUpperCase();
+  const nextUserCode = String(user?.code || '').trim().toUpperCase();
+  const isDifferentAccount = Boolean(prevUserCode && nextUserCode && prevUserCode !== nextUserCode);
+  const isGuestToMember = !authToken && Boolean(nextUserCode);
+
   authToken = 'httponly_cookie_session';
   currentUser = user;
+  if (isDifferentAccount) {
+    resetAllAffiliateClientCaches({ clearDom: true, clearCompareSection: true });
+  } else if (isGuestToMember) {
+    // Wipe guest link caches & rendered feedback links without destroying product cards so pending action can resume
+    resetAllAffiliateClientCaches({ clearDom: true, clearCompareSection: false });
+  }
   if (typeof window !== 'undefined' && window.LilaSession && typeof window.LilaSession.markAuthenticated === 'function') {
     window.LilaSession.markAuthenticated(user, meta?.accessExpiresAt || null, {
       emitType: meta?.emitType || null
@@ -1375,12 +1454,25 @@ function setSession(_token, user, meta = {}) {
 
 async function clearSession({ skipLogoutApi = false, preserveHomeInputs = false } = {}) {
   const preservedInput = preserveHomeInputs ? (document.getElementById('productUrlInput')?.value?.trim() || '') : '';
+  const hadVisibleConversion = Boolean(
+    preserveHomeInputs &&
+    preservedInput &&
+    (
+      (conversionResultSection && !conversionResultSection.classList.contains('hidden')) ||
+      (instantPreviewArea && !instantPreviewArea.classList.contains('hidden')) ||
+      extractConvertibleUrlCandidate(preservedInput)
+    )
+  );
   authToken = '';
   currentUser = null;
   if (typeof window !== 'undefined' && window.LilaSession && typeof window.LilaSession.markLoggedOut === 'function') {
     window.LilaSession.markLoggedOut({ broadcast: !skipLogoutApi });
   }
   lastConvertedGuestText = preservedInput;
+  pendingAutoConvertAfterAuth = hadVisibleConversion;
+  if (!preserveHomeInputs) {
+    clearPendingAffiliateAction();
+  }
   lastPreviewedGuestUrl = '';
   walletPayoutState.lastBank = '';
   accountPayoutState.lastBank = '';
@@ -1388,6 +1480,8 @@ async function clearSession({ skipLogoutApi = false, preserveHomeInputs = false 
   latestUserActivitySnapshot = null;
   activeOrderStatusFilter = 'all';
   activeOrderPlatformFilter = 'all';
+  // ERR-06: Clear all client affiliate link caches & rendered Compare/Deals links so next user never inherits previous user's clickId
+  resetAllAffiliateClientCaches({ clearDom: true, clearCompareSection: true });
   safeStorage.remove(TOKEN_KEY);
   safeStorage.remove(USER_KEY);
   if (conversionResultSection) conversionResultSection.classList.add('hidden');
@@ -1840,6 +1934,8 @@ on('refreshOrdersBtn', 'click', () => loadUserDashboard());
 // ================= RECENT CLICKS (attribution stages) =================
 const RECENT_CLICKS_INITIAL_LIMIT = 5;
 const CLICK_STAGE_LABELS = {
+  link_created: { text: 'Đã tạo link — chưa bấm mở sàn', cls: 'is-created' },
+  opened: { text: 'Đã bấm mở sàn — chờ sàn báo đơn', cls: 'is-clicked' },
   clicked: { text: 'Đã ghi nhận lượt bấm — chờ sàn báo đơn', cls: 'is-clicked' },
   order_pending: { text: 'Sàn đã báo đơn — chờ đối soát', cls: 'is-pending' },
   order_approved: { text: 'Đã duyệt — tiền hoàn đã vào ví', cls: 'is-approved' },
@@ -1877,7 +1973,9 @@ function renderRecentClicksList() {
 
   body.innerHTML = `<ul class="recent-clicks-list">${visibleItems
     .map((c) => {
-      const stage = CLICK_STAGE_LABELS[c.stage] || CLICK_STAGE_LABELS.clicked;
+      const stageKey = c.telemetryStage || c.stage;
+      const stage = CLICK_STAGE_LABELS[stageKey] || CLICK_STAGE_LABELS.clicked;
+      const multiOrdersSuffix = Number(c.ordersCount || 0) > 1 ? ` (${c.ordersCount} đơn)` : '';
       const plat = c.platform === 'tiktok' ? 'TikTok Shop' : 'Shopee';
       const productHtml = c.productName
         ? `<span class="recent-click-product">${escapeHtml(c.productName)}</span>`
@@ -1885,13 +1983,13 @@ function renderRecentClicksList() {
         ? `<span class="recent-click-product is-fallback">Mã sản phẩm: ${escapeHtml(c.productId)}</span>`
         : '';
       const ticketBtnHtml =
-        c.platform === 'tiktok' && c.stage === 'clicked'
+        c.platform === 'tiktok' && (c.stage === 'clicked' || stageKey === 'opened' || stageKey === 'link_created')
           ? `<button type="button" class="recent-click-claim-btn" data-copy-tiktok-ticket="${escapeHtml(c.clickId)}" data-ticket-product="${escapeHtml(c.productName || c.productId || '')}" data-ticket-time="${escapeHtml(c.createdAt || '')}" title="Sao chép mẫu gửi tra soát đơn TikTok thiếu sau 24–48h">Mẫu tra soát</button>`
           : '';
       return `<li class="recent-click-item">
         <div class="recent-click-top"><span class="platform-pill ${c.platform === 'tiktok' ? 'tiktok' : 'shopee'}">${plat}</span><span class="recent-click-time">${escapeHtml(formatClickTimeAgo(c.createdAt))}</span></div>
         ${productHtml}
-        <span class="recent-click-stage ${stage.cls}">${stage.text}</span>
+        <span class="recent-click-stage ${stage.cls}">${stage.text}${multiOrdersSuffix}</span>
         <div class="recent-click-actions">
           <button type="button" class="recent-click-code-btn" data-copy-click-id="${escapeHtml(c.clickId)}" title="Bấm để sao chép mã lượt bấm">
             <code class="recent-click-code">${escapeHtml(c.clickId)}</code>
@@ -2217,15 +2315,22 @@ async function refreshGuestConversionAfterAuth(user) {
   if (user.role === 'admin') {
     lastConvertedGuestText = '';
     lastPreviewedGuestUrl = '';
+    pendingAutoConvertAfterAuth = false;
+    clearPendingAffiliateAction();
     conversionResultSection?.classList.add('hidden');
     instantPreviewArea?.classList.add('hidden');
     return;
   }
 
+  const shouldResumeExpiredConvert = Boolean(pendingAutoConvertAfterAuth && lastConvertedGuestText);
+  pendingAutoConvertAfterAuth = false;
+
   const hasVisibleGuestConversion =
     Boolean(lastConvertedGuestText) &&
-    conversionResultSection &&
-    !conversionResultSection.classList.contains('hidden');
+    (
+      shouldResumeExpiredConvert ||
+      (conversionResultSection && !conversionResultSection.classList.contains('hidden'))
+    );
 
   if (hasVisibleGuestConversion) {
     const targetText = lastConvertedGuestText;
@@ -2261,6 +2366,27 @@ async function refreshGuestConversionAfterAuth(user) {
   if (hasVisibleGuestPreview && extractConvertibleUrlCandidate(candidatePreviewText)) {
     instantPreviewCard?.querySelector('.ip-auth-notice')?.remove();
     await handleGetCashbackLink({ refreshAfterAuth: true, sourceText: candidatePreviewText });
+    return;
+  }
+
+  // P2-2: Resume pending Guest -> Login action from Compare or Home Deals (never creates GUEST clicks)
+  const pendingAction = consumePendingAffiliateAction();
+  if (pendingAction && pendingAction.productId) {
+    if (pendingAction.surface === 'compare') {
+      const btn = document.querySelector(
+        `.tt-compare-buy-btn[data-tt-buy-id="${escapeCssAttr(pendingAction.productId)}"][data-tt-target="${escapeCssAttr(pendingAction.platform || 'tiktok')}"]`
+      );
+      if (btn) {
+        btn.click();
+      }
+    } else if (pendingAction.surface === 'home_deal') {
+      const btn = document.querySelector(
+        `[data-hd-buy-platform="${escapeCssAttr(pendingAction.platform || 'shopee')}"][data-hd-buy-id="${escapeCssAttr(pendingAction.productId)}"]`
+      );
+      if (btn) {
+        btn.click();
+      }
+    }
   }
 }
 
@@ -2412,8 +2538,16 @@ async function handleGetCashbackLink(rawOptions) {
               : 'Sản phẩm TikTok Shop';
 
           const openLinkAttrs = getAffiliateLinkTargetAttrs(item.platform);
+          const safeClickId = escapeHtml(item.clickId || '');
+          const safeProductId = escapeHtml(item.productId || item.itemId || '');
+          const safePlatform = isTikTok ? 'tiktok' : 'shopee';
+          const directHandoffMode = androidShopeeIntent
+            ? 'intent'
+            : isMobileAppDeepLinkDevice()
+            ? 'universal'
+            : 'web';
           const ctaButtonHtml = safeOpenAffUrl
-            ? `<a href="${safeOpenAffUrl}" ${openLinkAttrs} class="btn ${isAuthenticated ? 'btn-cta' : 'btn-cta is-guest-cta'} btn-open-aff btn-icon-svg">
+            ? `<a href="${safeOpenAffUrl}" ${openLinkAttrs} data-click-id="${safeClickId}" data-platform="${safePlatform}" data-product-id="${safeProductId}" data-source-surface="direct_convert" data-handoff-mode="${directHandoffMode}" class="btn ${isAuthenticated ? 'btn-cta' : 'btn-cta is-guest-cta'} btn-open-aff btn-icon-svg">
                  ${UI_ICONS.shoppingCart}
                  <span>${isAuthenticated ? `${openAppBtnText} (Mua ngay)` : `Tiếp tục mở ${isShopee ? 'Shopee' : isTikTok ? 'TikTok' : 'app'} (Không hoàn tiền)`}</span>
                </a>`
@@ -2429,8 +2563,13 @@ async function handleGetCashbackLink(rawOptions) {
             safeAffUrl && isInAppWebView()
               ? `<div class="webview-open-hint">
                    ${UI_ICONS.alertTriangle}
-                   <span>Nếu đang mở trong Zalo / Messenger mà chưa tự chuyển sang App sàn, hãy nhấn nút <strong>•••</strong> góc trên chọn <strong>Mở bằng trình duyệt</strong> hoặc bấm Sao chép link bên dưới.</span>
+                   <span>Nếu đang mở trong Zalo / Messenger mà chưa tự chuyển sang App sàn, hãy nhấn nút <strong>•••</strong> góc trên chọn <strong>Mở bằng trình duyệt</strong> hoặc <button type="button" class="inline-link" data-copy="${safeAffUrl}" data-click-id="${safeClickId}" data-platform="${safePlatform}" data-product-id="${safeProductId}" data-source-surface="direct_convert" data-copy-msg="Đã sao chép link! Dán vào Chrome/Safari để mở App sàn.">Sao chép link mở App</button>.</span>
                  </div>`
+              : '';
+
+          const tiktokCartTipHtml =
+            isTikTok && isAuthenticated && !isZeroCommTikTok
+              ? `<div class="cp-tiktok-tip">Mẹo giữ đơn TikTok: nếu đã thêm sản phẩm vào giỏ từ video/live trước đó, hãy xóa khỏi giỏ cũ rồi mới bấm <strong>Mở TikTok</strong> đặt mua.</div>`
               : '';
 
           return `
@@ -2459,6 +2598,7 @@ async function handleGetCashbackLink(rawOptions) {
                 <div class="cp-cta-block">
                   ${ctaButtonHtml}
                   ${webviewHintHtml}
+                  ${tiktokCartTipHtml}
                 </div>
 
                 <!-- Rút gọn link aff thành 1 ô ngang duy nhất (Bỏ hoàn toàn mã QR) -->
@@ -2471,6 +2611,10 @@ async function handleGetCashbackLink(rawOptions) {
                       value="${safeAffUrl}"
                       readonly
                       data-copy="${safeAffUrl}"
+                      data-click-id="${safeClickId}"
+                      data-platform="${safePlatform}"
+                      data-product-id="${safeProductId}"
+                      data-source-surface="direct_convert"
                       data-copy-msg="Đã sao chép link mua hàng hoàn tiền!"
                     />
                   </div>
@@ -2478,6 +2622,10 @@ async function handleGetCashbackLink(rawOptions) {
                     type="button"
                     class="btn btn-copy-inline btn-icon-svg"
                     data-copy="${safeAffUrl}"
+                    data-click-id="${safeClickId}"
+                    data-platform="${safePlatform}"
+                    data-product-id="${safeProductId}"
+                    data-source-surface="direct_convert"
                     data-copy-msg="Đã sao chép link mua hàng hoàn tiền!"
                     title="Sao chép link mua hàng"
                   >
@@ -2917,6 +3065,14 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
           </div>
         </div>
       `;
+      feedbackEl.querySelector('[data-open-auth="login"]')?.addEventListener('click', () => {
+        savePendingAffiliateAction({
+          surface: 'compare',
+          platform: targetPlatform,
+          productId: cleanId,
+          shopId: shopId || ''
+        });
+      });
       feedbackEl.querySelector('[data-force-guest-compare]')?.addEventListener('click', () => {
         void handleBuyTikTokCompareItem(btnEl, productId, targetPlatform, shopId, { ...meta, allowGuest: true });
       });
@@ -2925,15 +3081,16 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
     return;
   }
 
-  const sessionKey = `${targetPlatform}:${cleanId}:${authToken ? currentUser?.id || 'auth' : 'guest'}`;
+  const userScope = getAffiliateCacheUserScope();
+  const sessionKey = userScope ? `${targetPlatform}:${cleanId}:${userScope}` : '';
 
-  // Reuse already-generated affiliate link for the same product & auth state within 15-min TTL
-  const cachedEntry = createdTikTokCompareLinks.get(sessionKey);
+  // Reuse already-generated affiliate link for the same product & exact user within 15-min TTL
+  const cachedEntry = sessionKey ? createdTikTokCompareLinks.get(sessionKey) : null;
   const cachedAffUrl =
     cachedEntry && Date.now() - Number(cachedEntry.createdAt || 0) < AFFILIATE_LINK_CACHE_TTL_MS
       ? cachedEntry.url
       : '';
-  if (cachedEntry && !cachedAffUrl) {
+  if (sessionKey && cachedEntry && !cachedAffUrl) {
     createdTikTokCompareLinks.delete(sessionKey);
   }
   const isMobileDeepLink = isMobileAppDeepLinkDevice();
@@ -2942,6 +3099,20 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
     const cachedMobileTarget = (ui.isShopee && rawCached ? buildAndroidShopeeIntentUrl(rawCached) : '') || rawCached;
     const cachedOpenTarget = isMobileDeepLink ? cachedMobileTarget : (getSafeGoPath(cachedEntry?.goUrl) || rawCached);
     if (cachedOpenTarget) {
+      const cachedMode = cachedOpenTarget.startsWith('intent://')
+        ? 'intent'
+        : cachedOpenTarget.startsWith('/go/')
+        ? 'go_redirect'
+        : isMobileDeepLink
+        ? 'universal'
+        : 'web';
+      window.lilaAnalytics?.trackClickOpen?.({
+        clickId: cachedEntry?.clickId || '',
+        platform: targetPlatform,
+        productId: cleanId,
+        sourceSurface: ui.isShopee ? 'compare_tt_to_sp' : 'compare_sp_to_tt',
+        handoffMode: cachedMode
+      });
       if (isMobileDeepLink) {
         window.location.assign(cachedOpenTarget);
       } else {
@@ -2989,11 +3160,14 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
       throw new Error(res?.error || `Không thể tạo link Affiliate ${ui.platformName} hợp lệ.`);
     }
 
-    createdTikTokCompareLinks.set(sessionKey, {
-      url: rawOpenAffUrl,
-      goUrl: safeGoPath,
-      createdAt: Date.now()
-    });
+    if (sessionKey) {
+      createdTikTokCompareLinks.set(sessionKey, {
+        url: rawOpenAffUrl,
+        goUrl: safeGoPath,
+        clickId: res?.clickId || '',
+        createdAt: Date.now()
+      });
+    }
     if (capturedSeq !== tiktokCompareRenderSeq) {
       if (preWin && !preWin.closed) {
         try { preWin.close(); } catch (_) {}
@@ -3003,10 +3177,28 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
 
     const mobileDirectTarget = (ui.isShopee && rawOpenAffUrl ? buildAndroidShopeeIntentUrl(rawOpenAffUrl) : '') || rawOpenAffUrl;
     const openTargetUrl = isMobileDeepLink ? mobileDirectTarget : (safeGoPath || rawOpenAffUrl);
+    const isAndroidIntentTarget = openTargetUrl.startsWith('intent://');
+    const compareHandoffMode = isAndroidIntentTarget
+      ? 'intent'
+      : openTargetUrl.startsWith('/go/')
+      ? 'go_redirect'
+      : isMobileDeepLink
+      ? 'universal'
+      : 'web';
+    const compareSurface = ui.isShopee ? 'compare_tt_to_sp' : 'compare_sp_to_tt';
     let opened = false;
     if (isMobileDeepLink) {
-      if (!isIosMobileDevice()) {
+      // ERR-10: Android Chrome blocks async intent:// after await apiFetch (expired user gesture) without throwing.
+      // Leave opened=false for intent:// & iOS so user taps the highlighted <a href="intent://..."> in a fresh gesture.
+      if (!isIosMobileDevice() && !isAndroidIntentTarget) {
         try {
+          window.lilaAnalytics?.trackClickOpen?.({
+            clickId: res?.clickId || '',
+            platform: targetPlatform,
+            productId: cleanId,
+            sourceSurface: compareSurface,
+            handoffMode: compareHandoffMode
+          });
           window.location.assign(openTargetUrl);
           opened = true;
         } catch (_) {
@@ -3025,9 +3217,19 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
       if (!opened) {
         opened = Boolean(window.open(openTargetUrl, '_blank', 'noopener,noreferrer'));
       }
+      if (opened && !openTargetUrl.startsWith('/go/')) {
+        window.lilaAnalytics?.trackClickOpen?.({
+          clickId: res?.clickId || '',
+          platform: targetPlatform,
+          productId: cleanId,
+          sourceSurface: compareSurface,
+          handoffMode: compareHandoffMode
+        });
+      }
     }
     const safeOpenUrlHtml = escapeHtml(openTargetUrl);
     const safeAffUrlHtml = escapeHtml(rawAffUrl);
+    const safeClickIdHtml = escapeHtml(res?.clickId || '');
     const openLinkAttrs = getAffiliateLinkTargetAttrs(targetPlatform);
     const guestHintHtml =
       res.isLoggedIn === false
@@ -3037,11 +3239,18 @@ async function handleBuyTikTokCompareItem(btnEl, productId, targetPlatform = 'ti
     if (feedbackEl) {
       feedbackEl.innerHTML = `
         <div class="tt-compare-ready-links ${!opened ? 'is-highlight' : ''}">
-          <a href="${safeOpenUrlHtml}" ${openLinkAttrs} class="tt-compare-open-now">${ui.openNowText}</a>
-          <button type="button" class="tt-compare-copy-btn" data-copy="${safeAffUrlHtml}" data-copy-msg="${ui.copyMsg}">Sao chép</button>
+          <a href="${safeOpenUrlHtml}" ${openLinkAttrs} data-click-id="${safeClickIdHtml}" data-platform="${escapeHtml(targetPlatform)}" data-product-id="${escapeHtml(cleanId)}" data-source-surface="${compareSurface}" data-handoff-mode="${compareHandoffMode}" class="tt-compare-open-now">${ui.openNowText}</a>
+          <button type="button" class="tt-compare-copy-btn" data-copy="${safeAffUrlHtml}" data-click-id="${safeClickIdHtml}" data-platform="${escapeHtml(targetPlatform)}" data-product-id="${escapeHtml(cleanId)}" data-source-surface="${compareSurface}" data-copy-msg="${ui.copyMsg}">Sao chép</button>
         </div>
         ${guestHintHtml}
       `;
+      if (isMobileDeepLink && opened && !isIosMobileDevice()) {
+        setTimeout(() => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+            feedbackEl.querySelector('.tt-compare-ready-links')?.classList.add('is-highlight');
+          }
+        }, 700);
+      }
     }
 
     if (opened) {
@@ -6726,14 +6935,31 @@ async function processAdminCsvImportText(text, filename = '', triggerEl = null) 
     totalRows = rows.length;
     phase = 'import';
 
-    // Batch requests in chunks of 500 rows to prevent payload exhaustion
-    const CHUNK_SIZE = 500;
+    // Batch requests with BOTH row cap (500) and UTF-8 byte budget (160KB < server 200KB limit) to prevent 413 on long Vietnamese titles
+    const MAX_ROWS_PER_CHUNK = 500;
+    const MAX_CHUNK_BYTES = 160 * 1024;
+    const utf8ByteLen = (str) =>
+      typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(str).length : new Blob([str]).size;
+    const chunks = [];
+    let curChunk = [];
+    let curBytes = 16; // {"rows":[]}
+    for (const row of rows) {
+      const rowBytes = utf8ByteLen(JSON.stringify(row)) + 1;
+      if (curChunk.length > 0 && (curChunk.length >= MAX_ROWS_PER_CHUNK || curBytes + rowBytes > MAX_CHUNK_BYTES)) {
+        chunks.push(curChunk);
+        curChunk = [];
+        curBytes = 16;
+      }
+      curChunk.push(row);
+      curBytes += rowBytes;
+    }
+    if (curChunk.length > 0) chunks.push(curChunk);
 
-    for (let c = 0; c < rows.length; c += CHUNK_SIZE) {
-      const chunk = rows.slice(c, c + CHUNK_SIZE);
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const chunk = chunks[idx];
       if (chunk.length === 0) continue;
       activeBatchSize = chunk.length;
-      showCsvImportReport(`Đang xử lý lô ${Math.floor(c / CHUNK_SIZE) + 1}/${Math.ceil(rows.length / CHUNK_SIZE)}. Đã xác nhận nhập ${totalImported}/${totalRows} đơn.`, allChunkErrors);
+      showCsvImportReport(`Đang xử lý lô ${idx + 1}/${chunks.length}. Đã xác nhận nhập ${totalImported}/${totalRows} đơn.`, allChunkErrors);
       const res = await apiFetch('/api/admin/import-orders', {
         method: 'POST',
         body: JSON.stringify({ rows: chunk })
@@ -7406,6 +7632,16 @@ function initPasswordVisibilityToggles() {
 async function initBoot() {
   initPasswordVisibilityToggles();
   syncAuthUi();
+  try {
+    const qs = new URLSearchParams(window.location.search || '');
+    if (qs.get('link_expired') === '1') {
+      showToast('Liên kết rút gọn đã hết hạn (sau 30 ngày). Hãy dán lại link sản phẩm để tạo link hoàn tiền mới nhé!');
+      qs.delete('link_expired');
+      const cleanQuery = qs.toString();
+      const nextUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash || ''}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  } catch (_) {}
   // Font download must not block the first paint or application scripts.
   const font = document.getElementById('webFont');
   if (font) {
@@ -10242,6 +10478,17 @@ renderRecentConvertedLinks();
   const createdDealLinks = new Map();
   const CLIENT_CACHE_TTL_MS = 5 * 60 * 1000;
 
+  // ERR-06: Expose clean reset hook so clearSession / account switch wipes cached deal links & DOM anchors
+  resetHomeDealClientState = ({ clearDom = true } = {}) => {
+    createdDealLinks.clear();
+    clientDealCache.clear();
+    if (clearDom && gridEl) {
+      gridEl.querySelectorAll('.hd-card-feedback').forEach((el) => {
+        el.innerHTML = '';
+      });
+    }
+  };
+
   function getInitialVisibleCount() {
     return window.innerWidth >= 900 ? 8 : 6;
   }
@@ -10367,6 +10614,14 @@ renderRecentConvertedLinks();
             </div>
           </div>
         `;
+        feedbackEl.querySelector('[data-open-auth="login"]')?.addEventListener('click', () => {
+          savePendingAffiliateAction({
+            surface: 'home_deal',
+            platform,
+            productId,
+            shopId: shopId || ''
+          });
+        });
         feedbackEl.querySelector('[data-force-guest-deal]')?.addEventListener('click', () => {
           void handleHomeDealBuy(btnEl, platform, productId, shopId, verifyToken, { ...options, allowGuest: true });
         });
@@ -10375,14 +10630,15 @@ renderRecentConvertedLinks();
       return;
     }
 
-    const sessionKey = `${uid}:${authToken ? currentUser?.id || 'auth' : 'guest'}`;
+    const userScope = getAffiliateCacheUserScope();
+    const sessionKey = userScope ? `${uid}:${userScope}` : '';
 
-    const cachedDealEntry = createdDealLinks.get(sessionKey);
+    const cachedDealEntry = sessionKey ? createdDealLinks.get(sessionKey) : null;
     const cachedUrl =
       cachedDealEntry && Date.now() - Number(cachedDealEntry.createdAt || 0) < AFFILIATE_LINK_CACHE_TTL_MS
         ? cachedDealEntry.url
         : '';
-    if (cachedDealEntry && !cachedUrl) {
+    if (sessionKey && cachedDealEntry && !cachedUrl) {
       createdDealLinks.delete(sessionKey);
     }
     const isMobileDeepLink = isMobileAppDeepLinkDevice();
@@ -10391,6 +10647,20 @@ renderRecentConvertedLinks();
       const cachedMobileTarget = (isShopee && rawCached ? buildAndroidShopeeIntentUrl(rawCached) : '') || rawCached;
       const cachedOpenTarget = isMobileDeepLink ? cachedMobileTarget : (getSafeGoPath(cachedDealEntry?.goUrl) || rawCached);
       if (cachedOpenTarget) {
+        if (!cachedOpenTarget.startsWith('/go/')) {
+          const cachedMode = cachedOpenTarget.startsWith('intent://')
+            ? 'intent'
+            : isMobileDeepLink
+            ? 'universal'
+            : 'web';
+          window.lilaAnalytics?.trackClickOpen?.({
+            clickId: cachedDealEntry?.clickId || '',
+            platform,
+            productId,
+            sourceSurface: 'home_deal_shelf',
+            handoffMode: cachedMode
+          });
+        }
         if (isMobileDeepLink) {
           window.location.assign(cachedOpenTarget);
         } else {
@@ -10438,17 +10708,37 @@ renderRecentConvertedLinks();
         throw new Error(res?.error || `Không thể tạo link hoàn tiền ${platName}.`);
       }
 
-      createdDealLinks.set(sessionKey, {
-        url: rawOpenUrl,
-        goUrl: safeGoPath,
-        createdAt: Date.now()
-      });
+      if (sessionKey) {
+        createdDealLinks.set(sessionKey, {
+          url: rawOpenUrl,
+          goUrl: safeGoPath,
+          clickId: res?.clickId || '',
+          createdAt: Date.now()
+        });
+      }
       const mobileDirectTarget = (isShopee && rawOpenUrl ? buildAndroidShopeeIntentUrl(rawOpenUrl) : '') || rawOpenUrl;
       const openTargetUrl = isMobileDeepLink ? mobileDirectTarget : (safeGoPath || rawOpenUrl);
+      const isAndroidIntentTarget = openTargetUrl.startsWith('intent://');
+      const dealHandoffMode = isAndroidIntentTarget
+        ? 'intent'
+        : openTargetUrl.startsWith('/go/')
+        ? 'go_redirect'
+        : isMobileDeepLink
+        ? 'universal'
+        : 'web';
       let opened = false;
       if (isMobileDeepLink) {
-        if (!isIosMobileDevice()) {
+        // ERR-10: Android Chrome blocks async intent:// after await apiFetch without throwing.
+        // Leave opened=false for intent:// & iOS so user taps the highlighted anchor in a fresh gesture.
+        if (!isIosMobileDevice() && !isAndroidIntentTarget) {
           try {
+            window.lilaAnalytics?.trackClickOpen?.({
+              clickId: res?.clickId || '',
+              platform,
+              productId,
+              sourceSurface: 'home_deal_shelf',
+              handoffMode: dealHandoffMode
+            });
             window.location.assign(openTargetUrl);
             opened = true;
           } catch (_) {
@@ -10467,8 +10757,18 @@ renderRecentConvertedLinks();
         if (!opened) {
           opened = Boolean(window.open(openTargetUrl, '_blank', 'noopener,noreferrer'));
         }
+        if (opened && !openTargetUrl.startsWith('/go/')) {
+          window.lilaAnalytics?.trackClickOpen?.({
+            clickId: res?.clickId || '',
+            platform,
+            productId,
+            sourceSurface: 'home_deal_shelf',
+            handoffMode: dealHandoffMode
+          });
+        }
       }
       const safeUrlHtml = escapeHtml(openTargetUrl);
+      const safeDealClickId = escapeHtml(res?.clickId || '');
       const openLinkAttrs = getAffiliateLinkTargetAttrs(platform);
       const guestNote =
         res.isLoggedIn === false
@@ -10477,9 +10777,16 @@ renderRecentConvertedLinks();
 
       if (feedbackEl) {
         feedbackEl.innerHTML = `
-          <a href="${safeUrlHtml}" ${openLinkAttrs} class="hd-open-now ${!opened ? 'is-highlight' : ''}">Mở ${platName} ngay</a>
+          <a href="${safeUrlHtml}" ${openLinkAttrs} data-click-id="${safeDealClickId}" data-platform="${escapeHtml(platform)}" data-product-id="${escapeHtml(productId)}" data-source-surface="home_deal_shelf" data-handoff-mode="${dealHandoffMode}" class="hd-open-now ${!opened ? 'is-highlight' : ''}">Mở ${platName} ngay</a>
           ${guestNote}
         `;
+        if (isMobileDeepLink && opened && !isIosMobileDevice()) {
+          setTimeout(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+              feedbackEl.querySelector('.hd-open-now')?.classList.add('is-highlight');
+            }
+          }, 700);
+        }
       }
       showToast(
         opened
@@ -10505,7 +10812,8 @@ renderRecentConvertedLinks();
     activeCategory = category;
     visibleCount = getInitialVisibleCount();
 
-    const cacheKey = `${group}:${category}:${authToken ? currentUser?.id || 'auth' : 'guest'}`;
+    const dealUserScope = getAffiliateCacheUserScope() || 'guest';
+    const cacheKey = `${group}:${category}:${dealUserScope}`;
     const hit = clientDealCache.get(cacheKey);
     if (hit && hit.expiresAt > Date.now()) {
       currentItems = hit.data.items || [];
@@ -10608,24 +10916,176 @@ renderRecentConvertedLinks();
   }, 200);
 })();
 
-// Customer outbound affiliate click tracker (kept in lean customer shell)
+// Customer outbound affiliate click & copy tracker (Đợt 3 P0-5 — captures clickId across Direct, Compare, Deals, /go/, intent:// & Copy)
 (() => {
   document.addEventListener('click', (e) => {
+    const tracker = window.lilaAnalytics;
+    if (!tracker) return;
+
+    const copyEl = e.target.closest('[data-copy][data-click-id]');
+    if (copyEl) {
+      const clickId = String(copyEl.getAttribute('data-click-id') || '').trim();
+      if (clickId && typeof tracker.trackClickOpen === 'function') {
+        tracker.trackClickOpen({
+          clickId,
+          platform: copyEl.getAttribute('data-platform') || 'shopee',
+          productId: copyEl.getAttribute('data-product-id') || '',
+          sourceSurface: copyEl.getAttribute('data-source-surface') || 'direct_convert',
+          handoffMode: 'copy'
+        });
+      }
+      return;
+    }
+
     const link = e.target.closest('a[href]');
-    if (!link || !window.lilaAnalytics?.trackOutboundClick) return;
+    if (!link) return;
     const href = String(link.getAttribute('href') || '');
-    const isShopeeOut = /s\.shopee\.vn\/an_redir|shopee\.vn/i.test(href);
+    const explicitClickId = String(link.getAttribute('data-click-id') || '').trim();
+    const isGoPath = /^\/go\/([A-Za-z0-9_-]{4,64})$/.test(href);
+    const isIntentShopee = /^intent:\/\/[^#]*shopee\.vn/i.test(href);
+    const isShopeeOut = isIntentShopee || /s\.shopee\.vn\/an_redir|shopee\.vn/i.test(href);
     const isTiktokOut = /go\.isclix\.com|shorten\.asia|shop\.tiktok\.com/i.test(href);
-    if (!isShopeeOut && !isTiktokOut) return;
-    window.lilaAnalytics.trackOutboundClick({
-      platform: isTiktokOut ? 'tiktok' : 'shopee',
-      sourceSurface: link.closest('.home-deals-section')
+    if (!explicitClickId && !isGoPath && !isShopeeOut && !isTiktokOut) return;
+
+    // Note: /go/:clickId already records open_count server-side on redirect, so skip duplicate /open beacon for /go/ links
+    if (isGoPath) return;
+
+    const platform =
+      link.getAttribute('data-platform') ||
+      (isTiktokOut ? 'tiktok' : 'shopee');
+    const sourceSurface =
+      link.getAttribute('data-source-surface') ||
+      (link.closest('.home-deals-section')
         ? 'home_deal_shelf'
         : link.closest('#tiktokCompareSection, .tt-compare-card')
           ? 'compare'
-          : 'direct_convert'
-    });
+          : 'direct_convert');
+    const handoffMode =
+      link.getAttribute('data-handoff-mode') ||
+      (isIntentShopee ? 'intent' : isMobileAppDeepLinkDevice() ? 'universal' : 'web');
+
+    if (explicitClickId && typeof tracker.trackClickOpen === 'function') {
+      tracker.trackClickOpen({
+        clickId: explicitClickId,
+        platform,
+        productId: link.getAttribute('data-product-id') || '',
+        sourceSurface,
+        handoffMode
+      });
+    } else if (typeof tracker.trackOutboundClick === 'function') {
+      tracker.trackOutboundClick({
+        platform,
+        productId: link.getAttribute('data-product-id') || '',
+        sourceSurface
+      });
+    }
   });
+})();
+
+// 12.12 Mega Sale Campaign Banner (auto-hides after 2026-12-12 23:59:59+07:00)
+(() => {
+  if (typeof document === 'undefined') return;
+  const banner = document.getElementById('sale1212Banner');
+  if (!banner) return;
+
+  const SALE_START_MS = Date.parse('2026-12-12T00:00:00+07:00');
+  const SALE_END_MS = Date.parse('2026-12-12T23:59:59+07:00');
+
+  if (Date.now() > SALE_END_MS) {
+    banner.classList.add('hidden');
+    return;
+  }
+
+  const badgeTextEl = document.getElementById('sale1212BadgeText');
+  const headlineEl = document.getElementById('sale1212Headline');
+  const timerLabelEl = document.getElementById('sale1212TimerLabel');
+  const dEl = document.getElementById('sale1212Days');
+  const hEl = document.getElementById('sale1212Hours');
+  const mEl = document.getElementById('sale1212Mins');
+  const sEl = document.getElementById('sale1212Secs');
+  const tipsModal = document.getElementById('sale1212TipsModal');
+
+  let timerId = null;
+  let lastPhase = '';
+
+  function pad2(n) {
+    return String(Math.max(0, n)).padStart(2, '0');
+  }
+
+  function renderCountdown() {
+    const now = Date.now();
+    if (now > SALE_END_MS) {
+      banner.classList.add('hidden');
+      if (timerId) {
+        clearInterval(timerId);
+        timerId = null;
+      }
+      return;
+    }
+
+    const isLive = now >= SALE_START_MS;
+    const phase = isLive ? 'live' : 'countdown';
+    if (phase !== lastPhase) {
+      lastPhase = phase;
+      if (badgeTextEl) badgeTextEl.textContent = isLive ? 'ĐANG DIỄN RA · 12.12' : '12.12 SIÊU SALE';
+      if (timerLabelEl) timerLabelEl.textContent = isLive ? 'Kết thúc Sale 12/12 sau' : 'Đếm ngược tới 0H · 12/12';
+      if (headlineEl) {
+        headlineEl.innerHTML = isLive
+          ? 'Siêu Sale 12/12 ĐANG MỞ — <span class="sale1212-accent">Áp full mã sàn, nhận thêm tiền hoàn về ví ngay!</span>'
+          : 'Săn Sale 12/12 qua LiLa — <span class="sale1212-accent">Áp full mã sàn, nhận thêm tiền hoàn về ví!</span>';
+      }
+    }
+
+    const targetMs = isLive ? SALE_END_MS : SALE_START_MS;
+    const diff = Math.max(0, targetMs - now);
+    const d = Math.floor(diff / 86400000);
+    const h = Math.floor((diff % 86400000) / 3600000);
+    const m = Math.floor((diff % 3600000) / 60000);
+    const s = Math.floor((diff % 60000) / 1000);
+
+    if (dEl) dEl.textContent = pad2(d);
+    if (hEl) hEl.textContent = pad2(h);
+    if (mEl) mEl.textContent = pad2(m);
+    if (sEl) sEl.textContent = pad2(s);
+  }
+
+  function closeTipsModal() {
+    tipsModal?.classList.add('hidden');
+  }
+
+  on('sale1212DismissBtn', 'click', () => {
+    banner.classList.add('hidden');
+    if (timerId) {
+      clearInterval(timerId);
+      timerId = null;
+    }
+  });
+
+  on('sale1212FocusBtn', 'click', () => {
+    const inp = document.getElementById('productUrlInput');
+    if (inp) {
+      inp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setTimeout(() => inp.focus(), 220);
+    }
+  });
+
+  on('sale1212TipsBtn', 'click', () => {
+    tipsModal?.classList.remove('hidden');
+  });
+  on('sale1212TipsCloseBtn', 'click', closeTipsModal);
+  on('sale1212TipsDoneBtn', 'click', closeTipsModal);
+  tipsModal?.addEventListener('click', (e) => {
+    if (e.target === tipsModal) closeTipsModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && tipsModal && !tipsModal.classList.contains('hidden')) {
+      closeTipsModal();
+    }
+  });
+
+  renderCountdown();
+  banner.classList.remove('hidden');
+  timerId = setInterval(renderCountdown, 1000);
 })();
 
 // Deferred bootstrap invocation at end of script so all top-level bindings are initialized before boot (LOW-06)

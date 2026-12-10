@@ -50,6 +50,15 @@ function buildSecretFallbacks(db) {
 function registerAdminSettingsRoutes(app, deps) {
   const { syncState, runAutoSyncAll, leaderboardCache } = deps;
   const adminRevealLimiter = createAdminRevealLimiter();
+  const maybeAdminRevealLimiter = (req, res, next) => {
+    const revealRequested = Boolean(
+      req.query?.reveal === 'true' ||
+      req.query?.revealSecrets === 'true' ||
+      req.headers['x-reveal-secrets'] === 'true'
+    );
+    if (!revealRequested) return next();
+    return adminRevealLimiter(req, res, next);
+  };
 
   // Reveal raw postback URL on explicit admin request (no-store + audit log)
   app.get('/api/admin/reveal-postback-url', requireAdmin, adminRevealLimiter, asyncHandler(async (req, res) => {
@@ -93,7 +102,7 @@ function registerAdminSettingsRoutes(app, deps) {
     }
   }));
 
-  app.get('/api/admin/settings', requireAdmin, asyncHandler(async (req, res) => {
+  app.get('/api/admin/settings', requireAdmin, maybeAdminRevealLimiter, asyncHandler(async (req, res) => {
     logger.logEnter('GET /api/admin/settings');
     res.setHeader('Cache-Control', 'no-store');
     const db = ensureDbLoaded();

@@ -1080,7 +1080,7 @@ async function withUserLock(userId, fn, { syncCache = false } = {}) {
   }
 }
 
-const CURRENT_SCHEMA_VERSION = '2026_12_09_accesstrade_v1';
+const CURRENT_SCHEMA_VERSION = '2026_12_10_dot3_telemetry_v1';
 
 /**
  * Runs idempotent PostgreSQL schema & index migrations under a single advisory lock.
@@ -1153,6 +1153,31 @@ async function runPostgresMigrations(pool = pgPool) {
       ALTER TABLE clicks ADD COLUMN IF NOT EXISTS source TEXT;
       ALTER TABLE clicks ADD COLUMN IF NOT EXISTS deal_group TEXT;
       ALTER TABLE clicks ADD COLUMN IF NOT EXISTS product_name TEXT;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS used_method TEXT;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS handoff_mode TEXT;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS device_type TEXT;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS os TEXT;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS browser TEXT;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS is_webview BOOLEAN DEFAULT FALSE;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS is_pwa BOOLEAN DEFAULT FALSE;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS session_id TEXT;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS visitor_id TEXT;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS price BIGINT DEFAULT 0;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS estimated_cashback BIGINT DEFAULT 0;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS has_zero_commission BOOLEAN DEFAULT FALSE;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS first_opened_at TIMESTAMPTZ;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS last_opened_at TIMESTAMPTZ;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS open_count INT DEFAULT 0;
+      ALTER TABLE clicks ADD COLUMN IF NOT EXISTS app_switch_observed BOOLEAN DEFAULT FALSE;
+      CREATE TABLE IF NOT EXISTS platform_click_snapshots (
+        day_vn DATE NOT NULL,
+        platform TEXT NOT NULL,
+        platform_clicks INT NOT NULL DEFAULT 0,
+        source_note TEXT DEFAULT '',
+        updated_by TEXT DEFAULT '',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (day_vn, platform)
+      );
       CREATE TABLE IF NOT EXISTS orders (
         order_sn TEXT PRIMARY KEY,
         platform TEXT,
@@ -1384,6 +1409,8 @@ async function runPostgresMigrations(pool = pgPool) {
       CREATE INDEX IF NOT EXISTS idx_withdrawals_active_status_created ON withdrawals(status, created_at DESC) WHERE archived_at IS NULL;
       CREATE INDEX IF NOT EXISTS idx_clicks_created_at ON clicks(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_clicks_user_created ON clicks(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_clicks_platform_created ON clicks(platform, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_pcs_platform_day ON platform_click_snapshots(platform, day_vn DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_logs_action_created ON audit_logs(action, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_notification_reads_user_id ON notification_reads(user_id);
@@ -1639,21 +1666,7 @@ async function loadAuthoritativeStateFromPostgres(client) {
     finalWithdrawals = payloadWithdrawals;
   }
 
-  const finalClicks = clicksRes.rows
-    .map((row) => ({
-      clickId: row.click_id,
-      userId: row.user_id || null,
-      userCode: row.user_code || 'GUEST',
-      platform: row.platform || 'shopee',
-      source: row.source || null,
-      dealGroup: row.deal_group || null,
-      originalUrl: row.original_url || '',
-      cleanUrl: row.clean_url || '',
-      productId: row.product_id || '',
-      productName: row.product_name || '',
-      affiliateUrl: row.affiliate_url || '',
-      createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString()
-    }));
+  const finalClicks = clicksRes.rows.map((row) => mapClickRow(row));
 
   const tableAuditLogs = (auditLogsRes?.rows || []).map((row) => ({
     id: row.id,
@@ -2014,15 +2027,15 @@ async function batchSyncOrders(client, orders) {
           ELSE orders.user_code
         END,
         gross_commission = CASE
-          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.gross_commission
+          WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.gross_commission
           ELSE EXCLUDED.gross_commission
         END,
         tax_amount = CASE
-          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.tax_amount
+          WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.tax_amount
           ELSE EXCLUDED.tax_amount
         END,
         net_commission = CASE
-          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.net_commission
+          WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.net_commission
           ELSE EXCLUDED.net_commission
         END,
         user_cashback_amount = CASE
@@ -2031,7 +2044,7 @@ async function batchSyncOrders(client, orders) {
           ELSE EXCLUDED.user_cashback_amount
         END,
         admin_share_amount = CASE
-          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.admin_share_amount
+          WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.admin_share_amount
           ELSE EXCLUDED.admin_share_amount
         END,
         status = CASE
@@ -2055,7 +2068,7 @@ async function batchSyncOrders(client, orders) {
           ELSE COALESCE(orders.locked_tax_rate, EXCLUDED.locked_tax_rate)
         END,
         has_custom_cashback = CASE
-          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.has_custom_cashback
+          WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.has_custom_cashback
           ELSE EXCLUDED.has_custom_cashback
         END,
         claim_pending = EXCLUDED.claim_pending,
@@ -2077,6 +2090,7 @@ async function batchSyncOrders(client, orders) {
         event_time = GREATEST(COALESCE(orders.event_time, 0), COALESCE(EXCLUDED.event_time, 0)),
         clawback_at = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.clawback_at
+          WHEN EXCLUDED.status = 'approved' AND EXCLUDED.clawback_at IS NULL THEN NULL
           ELSE COALESCE(orders.clawback_at, EXCLUDED.clawback_at)
         END,
         merchant = CASE
@@ -2108,6 +2122,39 @@ async function batchSyncOrders(client, orders) {
 // Clicks are immutable append-only records. Snapshot writes only INSERT ... DO NOTHING
 // for this table, so independent inserts neither overwrite financial state nor need
 // the financial snapshot version lock. Publish to memory only after database success.
+function mapClickRow(row) {
+  return {
+    clickId: row.click_id,
+    userId: row.user_id || null,
+    userCode: row.user_code || 'GUEST',
+    platform: row.platform || 'shopee',
+    source: row.source || null,
+    dealGroup: row.deal_group || null,
+    originalUrl: row.original_url || '',
+    cleanUrl: row.clean_url || '',
+    productId: row.product_id || '',
+    productName: row.product_name || '',
+    affiliateUrl: row.affiliate_url || '',
+    usedMethod: row.used_method || null,
+    handoffMode: row.handoff_mode || null,
+    deviceType: row.device_type || null,
+    os: row.os || null,
+    browser: row.browser || null,
+    isWebView: Boolean(row.is_webview),
+    isPwa: Boolean(row.is_pwa),
+    sessionId: row.session_id || null,
+    visitorId: row.visitor_id || null,
+    price: Number(row.price || 0),
+    estimatedCashback: Number(row.estimated_cashback || 0),
+    hasZeroCommission: Boolean(row.has_zero_commission),
+    firstOpenedAt: row.first_opened_at ? new Date(row.first_opened_at).toISOString() : null,
+    lastOpenedAt: row.last_opened_at ? new Date(row.last_opened_at).toISOString() : null,
+    openCount: Number(row.open_count || 0),
+    appSwitchObserved: Boolean(row.app_switch_observed),
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString()
+  };
+}
+
 let lastClickCachePruneAt = 0;
 async function appendClickRecords(records) {
   if (!Array.isArray(records) || records.length === 0) return;
@@ -2118,18 +2165,60 @@ async function appendClickRecords(records) {
   let inserted = valid;
   if (pgPool) {
     if (!pgSchemaReady) throw new Error('Postgres schema is not ready');
-    const rows = valid.map(c => ({ click_id: c.clickId, user_id: c.userId || null,
-      user_code: c.userCode || 'GUEST', platform: c.platform || 'shopee',
-      source: c.source || null, deal_group: c.dealGroup || null,
-      original_url: c.originalUrl || '', clean_url: c.cleanUrl || '',
-      product_id: c.productId || '', product_name: String(c.productName || '').trim().slice(0, 180),
-      affiliate_url: c.affiliateUrl, created_at: c.createdAt }));
+    const rows = valid.map(c => ({
+      click_id: c.clickId,
+      user_id: c.userId || null,
+      user_code: c.userCode || 'GUEST',
+      platform: c.platform || 'shopee',
+      source: c.source || null,
+      deal_group: c.dealGroup || null,
+      original_url: c.originalUrl || '',
+      clean_url: c.cleanUrl || '',
+      product_id: c.productId || '',
+      product_name: String(c.productName || '').trim().slice(0, 180),
+      affiliate_url: c.affiliateUrl,
+      used_method: c.usedMethod ? String(c.usedMethod).slice(0, 60) : null,
+      handoff_mode: c.handoffMode ? String(c.handoffMode).slice(0, 30) : null,
+      device_type: c.deviceType ? String(c.deviceType).slice(0, 20) : null,
+      os: c.os ? String(c.os).slice(0, 30) : null,
+      browser: c.browser ? String(c.browser).slice(0, 40) : null,
+      is_webview: Boolean(c.isWebView),
+      is_pwa: Boolean(c.isPwa),
+      session_id: c.sessionId ? String(c.sessionId).slice(0, 64) : null,
+      visitor_id: c.visitorId ? String(c.visitorId).slice(0, 64) : null,
+      price: Math.max(0, Math.round(Number(c.price || 0))) || 0,
+      estimated_cashback: Math.max(0, Math.round(Number(c.estimatedCashback || 0))) || 0,
+      has_zero_commission: Boolean(c.hasZeroCommission),
+      first_opened_at: c.firstOpenedAt || null,
+      last_opened_at: c.lastOpenedAt || null,
+      open_count: Math.max(0, Math.floor(Number(c.openCount || 0))) || 0,
+      app_switch_observed: Boolean(c.appSwitchObserved),
+      created_at: c.createdAt
+    }));
     const result = await pgPool.query(`
-      INSERT INTO clicks (click_id, user_id, user_code, platform, source, deal_group, original_url, clean_url, product_id, product_name, affiliate_url, created_at)
-      SELECT click_id, user_id, user_code, platform, source, deal_group, original_url, clean_url, product_id, product_name, affiliate_url, created_at
-      FROM jsonb_to_recordset($1::jsonb) AS c(click_id text, user_id text, user_code text, platform text,
+      INSERT INTO clicks (
+        click_id, user_id, user_code, platform, source, deal_group,
+        original_url, clean_url, product_id, product_name, affiliate_url,
+        used_method, handoff_mode, device_type, os, browser, is_webview, is_pwa,
+        session_id, visitor_id, price, estimated_cashback, has_zero_commission,
+        first_opened_at, last_opened_at, open_count, app_switch_observed, created_at
+      )
+      SELECT
+        click_id, user_id, user_code, platform, source, deal_group,
+        original_url, clean_url, product_id, product_name, affiliate_url,
+        used_method, handoff_mode, device_type, os, browser, is_webview, is_pwa,
+        session_id, visitor_id, price, estimated_cashback, has_zero_commission,
+        first_opened_at, last_opened_at, open_count, app_switch_observed, created_at
+      FROM jsonb_to_recordset($1::jsonb) AS c(
+        click_id text, user_id text, user_code text, platform text,
         source text, deal_group text,
-        original_url text, clean_url text, product_id text, product_name text, affiliate_url text, created_at timestamptz)
+        original_url text, clean_url text, product_id text, product_name text, affiliate_url text,
+        used_method text, handoff_mode text, device_type text, os text, browser text,
+        is_webview boolean, is_pwa boolean, session_id text, visitor_id text,
+        price bigint, estimated_cashback bigint, has_zero_commission boolean,
+        first_opened_at timestamptz, last_opened_at timestamptz, open_count int,
+        app_switch_observed boolean, created_at timestamptz
+      )
       ON CONFLICT (click_id) DO NOTHING RETURNING click_id
     `, [JSON.stringify(rows)]);
     const ids = new Set(result.rows.map(c => c.click_id));
@@ -2160,6 +2249,174 @@ async function appendClickRecords(records) {
   }
 }
 
+const VALID_HANDOFF_MODES = new Set(['intent', 'universal', 'go_redirect', 'web', 'copy']);
+
+/**
+ * Lightweight, non-blocking Tầng 2 telemetry update for clicks (does not hold financial locks).
+ * When countOpen === false, only upgrades appSwitchObserved (used by 1.5s visibilitychange follow-up).
+ */
+async function markClickOpened(
+  clickId,
+  { handoffMode = '', appSwitchObserved = false, countOpen = true, openedAt = null } = {}
+) {
+  const cleanId = String(clickId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{4,64}$/.test(cleanId)) return null;
+  const safeMode = VALID_HANDOFF_MODES.has(String(handoffMode || '').trim().toLowerCase())
+    ? String(handoffMode).trim().toLowerCase()
+    : '';
+  const tsIso = openedAt ? new Date(openedAt).toISOString() : new Date().toISOString();
+  const inc = countOpen ? 1 : 0;
+  const observed = Boolean(appSwitchObserved);
+
+  let updatedClick = null;
+  if (pgPool && pgSchemaReady) {
+    try {
+      const res = await pgPool.query(
+        `UPDATE clicks
+         SET open_count = COALESCE(open_count, 0) + $2,
+             first_opened_at = COALESCE(first_opened_at, $3::timestamptz),
+             last_opened_at = CASE WHEN $2 > 0 THEN $3::timestamptz ELSE COALESCE(last_opened_at, $3::timestamptz) END,
+             handoff_mode = CASE WHEN $4 <> '' THEN $4 ELSE handoff_mode END,
+             app_switch_observed = COALESCE(app_switch_observed, FALSE) OR $5
+         WHERE click_id = $1
+         RETURNING *`,
+        [cleanId, inc, tsIso, safeMode, observed]
+      );
+      if (res.rows[0]) {
+        updatedClick = mapClickRow(res.rows[0]);
+      }
+    } catch (err) {
+      logger.warning('markClickOpened', 'Failed updating click open telemetry in Postgres', {
+        clickId: cleanId,
+        error: err?.message
+      });
+    }
+  }
+
+  const db = ensureDbLoaded();
+  const memClick = (db.clicks || []).find((c) => c.clickId === cleanId);
+  if (memClick) {
+    memClick.openCount = Math.max(0, Number(memClick.openCount || 0)) + inc;
+    if (!memClick.firstOpenedAt) memClick.firstOpenedAt = tsIso;
+    if (inc > 0 || !memClick.lastOpenedAt) memClick.lastOpenedAt = tsIso;
+    if (safeMode) memClick.handoffMode = safeMode;
+    if (observed) memClick.appSwitchObserved = true;
+    updatedClick = updatedClick || memClick;
+    if (!pgPool) {
+      // Persist asynchronously/safely in local JSON mode without throwing on conflict
+      await saveDb(db).catch(() => {});
+    }
+  } else if (updatedClick) {
+    db.clicks.unshift(updatedClick);
+  }
+  return updatedClick;
+}
+
+const memoryPlatformClickSnapshots = new Map();
+
+async function upsertPlatformClickSnapshot({
+  dayVn,
+  platform,
+  platformClicks,
+  sourceNote = '',
+  updatedBy = ''
+}) {
+  const cleanDay = String(dayVn || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDay)) {
+    throw new Error('Ngày đối chiếu không hợp lệ (cần định dạng YYYY-MM-DD).');
+  }
+  const cleanPlatform = String(platform || '').trim().toLowerCase();
+  if (cleanPlatform !== 'shopee' && cleanPlatform !== 'tiktok') {
+    throw new Error('Nền tảng chỉ chấp nhận shopee hoặc tiktok.');
+  }
+  const count = Math.floor(Number(platformClicks));
+  if (!Number.isFinite(count) || count < 0 || count > 10000000) {
+    throw new Error('Số lượng click từ báo cáo sàn không hợp lệ.');
+  }
+  const note = String(sourceNote || '').trim().slice(0, 200);
+  const actor = String(updatedBy || '').trim().slice(0, 80);
+  const updatedAt = new Date().toISOString();
+
+  if (pgPool && pgSchemaReady) {
+    const res = await pgPool.query(
+      `INSERT INTO platform_click_snapshots (day_vn, platform, platform_clicks, source_note, updated_by, updated_at)
+       VALUES ($1::date, $2, $3, $4, $5, NOW())
+       ON CONFLICT (day_vn, platform) DO UPDATE SET
+         platform_clicks = EXCLUDED.platform_clicks,
+         source_note = EXCLUDED.source_note,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = NOW()
+       RETURNING to_char(day_vn, 'YYYY-MM-DD') AS day_vn, platform, platform_clicks, source_note, updated_by, updated_at`,
+      [cleanDay, cleanPlatform, count, note, actor]
+    );
+    const r = res.rows[0];
+    return {
+      dayVn: r.day_vn,
+      platform: r.platform,
+      platformClicks: Number(r.platform_clicks || 0),
+      sourceNote: r.source_note || '',
+      updatedBy: r.updated_by || '',
+      updatedAt: new Date(r.updated_at).toISOString()
+    };
+  }
+
+  const record = {
+    dayVn: cleanDay,
+    platform: cleanPlatform,
+    platformClicks: count,
+    sourceNote: note,
+    updatedBy: actor,
+    updatedAt
+  };
+  memoryPlatformClickSnapshots.set(`${cleanDay}:${cleanPlatform}`, record);
+  return record;
+}
+
+async function listPlatformClickSnapshots({ startDate = null, endDate = null, platform = null } = {}) {
+  const cleanPlat = platform === 'shopee' || platform === 'tiktok' ? platform : null;
+  if (pgPool && pgSchemaReady) {
+    const params = [];
+    const where = [];
+    if (startDate) {
+      params.push(startDate);
+      where.push(`day_vn >= $${params.length}::date`);
+    }
+    if (endDate) {
+      params.push(endDate);
+      where.push(`day_vn <= $${params.length}::date`);
+    }
+    if (cleanPlat) {
+      params.push(cleanPlat);
+      where.push(`platform = $${params.length}`);
+    }
+    const sql = `
+      SELECT to_char(day_vn, 'YYYY-MM-DD') AS day_vn, platform, platform_clicks, source_note, updated_by, updated_at
+      FROM platform_click_snapshots
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY day_vn DESC, platform ASC
+      LIMIT 365
+    `;
+    const res = await pgPool.query(sql, params).catch(() => ({ rows: [] }));
+    return (res.rows || []).map((r) => ({
+      dayVn: r.day_vn,
+      platform: r.platform,
+      platformClicks: Number(r.platform_clicks || 0),
+      sourceNote: r.source_note || '',
+      updatedBy: r.updated_by || '',
+      updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : null
+    }));
+  }
+
+  return Array.from(memoryPlatformClickSnapshots.values())
+    .filter((s) => {
+      if (cleanPlat && s.platform !== cleanPlat) return false;
+      if (startDate && s.dayVn < startDate) return false;
+      if (endDate && s.dayVn > endDate) return false;
+      return true;
+    })
+    .sort((a, b) => (b.dayVn > a.dayVn ? 1 : b.dayVn < a.dayVn ? -1 : a.platform.localeCompare(b.platform)));
+}
+
 async function findClickById(clickId, { forAttribution = false } = {}) {
   // Link expiry is not an attribution deadline: reports can arrive after settlement.
   // Old PostgreSQL records remain authoritative; do not extend public redirect TTL.
@@ -2171,13 +2428,76 @@ async function findClickById(clickId, { forAttribution = false } = {}) {
     : "SELECT * FROM clicks WHERE click_id = $1 AND created_at > NOW() - INTERVAL '30 days'", [clickId]);
   const row = result.rows[0];
   if (!row) return null;
-  const click = { clickId: row.click_id, userId: row.user_id, userCode: row.user_code,
-    platform: row.platform, source: row.source || null, dealGroup: row.deal_group || null,
-    originalUrl: row.original_url, cleanUrl: row.clean_url,
-    productId: row.product_id, productName: row.product_name || '', affiliateUrl: row.affiliate_url, createdAt: row.created_at };
+  const click = mapClickRow(row);
   const db = ensureDbLoaded();
   if (!db.clicks.some(c => c.clickId === clickId)) db.clicks.unshift(click);
   return click;
+}
+
+const SKIP_BATCH_CLICK_LOOKUP = new Set([
+  '',
+  'guest',
+  'sub1',
+  'sub_id',
+  'utm_source',
+  'clickid',
+  'click_id',
+  'null',
+  'undefined',
+  'none',
+  'n/a',
+  '-'
+]);
+
+/**
+ * Batch-resolve multiple clickIds from RAM / PostgreSQL in a single SQL query (eliminates N+1 lookups
+ * during CSV imports and order syncs) and hydrates found records into db.clicks for attribution.
+ */
+async function findClicksByIds(clickIds, { forAttribution = false } = {}) {
+  const found = new Map();
+  if (!Array.isArray(clickIds) || clickIds.length === 0) return found;
+
+  const cutoff = Date.now() - 30 * 86400000;
+  const db = ensureDbLoaded();
+  const cachedById = new Map();
+  for (const c of db.clicks || []) {
+    if (!c || !c.clickId) continue;
+    if (forAttribution || new Date(c.createdAt).getTime() > cutoff) {
+      cachedById.set(c.clickId, c);
+    }
+  }
+
+  const missingIds = [];
+  const seenMissing = new Set();
+  for (const raw of clickIds) {
+    const id = String(raw || '').split('-')[0].trim();
+    if (!id || SKIP_BATCH_CLICK_LOOKUP.has(id.toLowerCase())) continue;
+    if (cachedById.has(id)) {
+      found.set(id, cachedById.get(id));
+      continue;
+    }
+    if (!seenMissing.has(id)) {
+      seenMissing.add(id);
+      missingIds.push(id);
+    }
+  }
+
+  if (!pgPool || missingIds.length === 0) return found;
+
+  const sql = forAttribution
+    ? 'SELECT * FROM clicks WHERE click_id = ANY($1::text[])'
+    : "SELECT * FROM clicks WHERE click_id = ANY($1::text[]) AND created_at > NOW() - INTERVAL '30 days'";
+  const result = await pgPool.query(sql, [missingIds]);
+  const existingInRam = new Set((db.clicks || []).map(c => c.clickId));
+  for (const row of result.rows || []) {
+    const click = mapClickRow(row);
+    found.set(click.clickId, click);
+    if (!existingInRam.has(click.clickId)) {
+      db.clicks.unshift(click);
+      existingInRam.add(click.clickId);
+    }
+  }
+  return found;
 }
 
 async function batchSyncClicks(client, clicks) {
@@ -2313,15 +2633,15 @@ async function persistOrderToPostgres(order, customClient = null) {
           ELSE orders.user_code
         END,
         gross_commission = CASE
-          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.gross_commission
+          WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.gross_commission
           ELSE EXCLUDED.gross_commission
         END,
         tax_amount = CASE
-          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.tax_amount
+          WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.tax_amount
           ELSE EXCLUDED.tax_amount
         END,
         net_commission = CASE
-          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.net_commission
+          WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.net_commission
           ELSE EXCLUDED.net_commission
         END,
         user_cashback_amount = CASE
@@ -2330,7 +2650,7 @@ async function persistOrderToPostgres(order, customClient = null) {
           ELSE EXCLUDED.user_cashback_amount
         END,
         admin_share_amount = CASE
-          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.admin_share_amount
+          WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.admin_share_amount
           ELSE EXCLUDED.admin_share_amount
         END,
         status = CASE
@@ -2354,7 +2674,7 @@ async function persistOrderToPostgres(order, customClient = null) {
           ELSE COALESCE(orders.locked_tax_rate, EXCLUDED.locked_tax_rate)
         END,
         has_custom_cashback = CASE
-          WHEN EXCLUDED.status_source <> 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.has_custom_cashback
+          WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.has_custom_cashback
           ELSE EXCLUDED.has_custom_cashback
         END,
         claim_pending = EXCLUDED.claim_pending,
@@ -2376,6 +2696,7 @@ async function persistOrderToPostgres(order, customClient = null) {
         event_time = GREATEST(COALESCE(orders.event_time, 0), COALESCE(EXCLUDED.event_time, 0)),
         clawback_at = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.clawback_at
+          WHEN EXCLUDED.status = 'approved' AND EXCLUDED.clawback_at IS NULL THEN NULL
           ELSE COALESCE(orders.clawback_at, EXCLUDED.clawback_at)
         END,
         merchant = CASE
@@ -3291,11 +3612,17 @@ async function verifyAndConsumePasswordResetOtp(userId, rawOtp, { nowMs = Date.n
 async function pruneExpiredAuthRecords({
   sessionRetentionDays = 30,
   otpRetentionDays = 7,
+  webhookReceiptRetentionDays = 180,
   nowMs = Date.now()
 } = {}) {
-  logger.logEnter('pruneExpiredAuthRecords', { sessionRetentionDays, otpRetentionDays });
+  logger.logEnter('pruneExpiredAuthRecords', {
+    sessionRetentionDays,
+    otpRetentionDays,
+    webhookReceiptRetentionDays
+  });
   const sessionCutoffMs = nowMs - Math.max(1, sessionRetentionDays) * 24 * 3600 * 1000;
   const otpCutoffMs = nowMs - Math.max(1, otpRetentionDays) * 24 * 3600 * 1000;
+  const webhookCutoffMs = nowMs - Math.max(7, webhookReceiptRetentionDays) * 24 * 3600 * 1000;
 
   if (!pgPool) {
     let prunedSessions = 0;
@@ -3319,8 +3646,19 @@ async function pruneExpiredAuthRecords({
         memorySessionTokenHistory.delete(tokHash);
       }
     }
-    logger.logLeave('pruneExpiredAuthRecords', { mode: 'memory', prunedSessions, prunedOtps });
-    return { prunedSessions, prunedOtps };
+    let prunedWebhookReceipts = 0;
+    const activeDb = ensureDbLoaded();
+    if (activeDb && activeDb.webhookReceipts && typeof activeDb.webhookReceipts === 'object') {
+      for (const [k, v] of Object.entries(activeDb.webhookReceipts)) {
+        const ts = typeof v === 'object' && v ? Number(v.createdAt || v.ts || 0) : 0;
+        if (ts > 0 && ts < webhookCutoffMs) {
+          delete activeDb.webhookReceipts[k];
+          prunedWebhookReceipts++;
+        }
+      }
+    }
+    logger.logLeave('pruneExpiredAuthRecords', { mode: 'memory', prunedSessions, prunedOtps, prunedWebhookReceipts });
+    return { prunedSessions, prunedOtps, prunedWebhookReceipts };
   }
 
   const sessRes = await pgPool.query(
@@ -3338,7 +3676,14 @@ async function pruneExpiredAuthRecords({
         OR (used_at IS NOT NULL AND used_at < $1)`,
     [new Date(otpCutoffMs)]
   );
-  const result = { prunedSessions: sessRes.rowCount || 0, prunedOtps: otpRes.rowCount || 0 };
+  const receiptRes = await pgPool
+    .query('DELETE FROM webhook_receipts WHERE created_at < $1', [new Date(webhookCutoffMs)])
+    .catch(() => ({ rowCount: 0 }));
+  const result = {
+    prunedSessions: sessRes.rowCount || 0,
+    prunedOtps: otpRes.rowCount || 0,
+    prunedWebhookReceipts: receiptRes?.rowCount || 0
+  };
   logger.logLeave('pruneExpiredAuthRecords', { mode: 'postgres', ...result });
   return result;
 }
@@ -4495,7 +4840,11 @@ module.exports = {
   isValidVnPhone,
   getPgPool,
   appendClickRecords,
+  markClickOpened,
   findClickById,
+  findClicksByIds,
+  upsertPlatformClickSnapshot,
+  listPlatformClickSnapshots,
   resolveUserCashbackRate,
   DEFAULT_VIP_TIERS,
   getNormalizedVipTiers,

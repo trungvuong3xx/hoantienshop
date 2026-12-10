@@ -352,6 +352,21 @@ function parseShopeeReportNodes(reportNodes) {
           ord.orderTime ??
           nodePurchaseTime;
 
+        const completeTime =
+          ord.complete_time ??
+          ord.completeTime ??
+          ord.checkout_complete_time ??
+          ord.checkoutCompleteTime ??
+          ord.update_time ??
+          ord.updateTime ??
+          node.complete_time ??
+          node.completeTime ??
+          node.checkout_complete_time ??
+          node.checkoutCompleteTime ??
+          node.update_time ??
+          node.updateTime ??
+          null;
+
         const rawItems = Array.isArray(ord.item_list)
           ? ord.item_list
           : Array.isArray(ord.itemList)
@@ -448,7 +463,18 @@ function parseShopeeReportNodes(reportNodes) {
             explicitComm = 0;
           }
         } else if (hasItemBreakdown) {
-          explicitComm = Math.max(0, sanitizeFiniteNumber(sumItemComm, 0));
+          const parsedItemSum = Math.max(0, sanitizeFiniteNumber(sumItemComm, 0));
+          if (subOrders.length === 1 && nodeGrossComm > 0) {
+            // If Shopee reports a positive order/node totalCommission (possibly capped below sum of items,
+            // or items carry 0 while bonus/order total is at node level), trust nodeGrossComm.
+            if (parsedItemSum === 0 || parsedItemSum > nodeGrossComm) {
+              explicitComm = nodeGrossComm;
+            } else {
+              explicitComm = parsedItemSum;
+            }
+          } else {
+            explicitComm = parsedItemSum;
+          }
         }
 
         orderCandidates.push({
@@ -456,6 +482,7 @@ function parseShopeeReportNodes(reportNodes) {
           rawSubId: ordSubId,
           status,
           purchaseTime,
+          completeTime,
           orderAmount,
           productName,
           explicitComm,
@@ -520,12 +547,46 @@ function parseShopeeReportNodes(reportNodes) {
           platform: 'shopee',
           productName: o.productName,
           commissionEstimated: isEstimated,
+          eventTime: o.completeTime || null,
           purchaseTime: o.purchaseTime
         });
       }
     } catch (nodeErr) {
       logger.warning('parseShopeeReportNodes', 'Lỗi xử lý node báo cáo Shopee', { error: nodeErr.message });
     }
+  }
+
+  // Merge duplicate orderSn entries across multiple conversionReport nodes instead of overwriting
+  if (results.length > 1) {
+    const bySn = new Map();
+    for (const r of results) {
+      const prev = bySn.get(r.orderSn);
+      if (!prev) {
+        bySn.set(r.orderSn, { ...r });
+        continue;
+      }
+      prev.grossCommission = Math.round(prev.grossCommission + r.grossCommission);
+      prev.orderAmount = Math.round(prev.orderAmount + r.orderAmount);
+      if (!prev.rawSubId && r.rawSubId) prev.rawSubId = r.rawSubId;
+      if ((!prev.productName || prev.productName.startsWith('Đơn ')) && r.productName && !r.productName.startsWith('Đơn ')) {
+        prev.productName = r.productName;
+      }
+      if (prev.status === 'pending' || r.status === 'pending') {
+        prev.status = 'pending';
+      } else if (prev.status === 'approved' || r.status === 'approved') {
+        prev.status = 'approved';
+      } else {
+        prev.status = 'cancelled';
+      }
+      const prevEv = parseTimestamp(prev.eventTime);
+      const nextEv = parseTimestamp(r.eventTime);
+      if (nextEv > prevEv) prev.eventTime = r.eventTime;
+      if (!prev.purchaseTime && r.purchaseTime) prev.purchaseTime = r.purchaseTime;
+      prev.commissionEstimated = prev.commissionEstimated || r.commissionEstimated;
+    }
+    const merged = Array.from(bySn.values());
+    logger.logLeave('parseShopeeReportNodes', { parsedCount: merged.length, mergedDuplicates: results.length - merged.length });
+    return merged;
   }
 
   logger.logLeave('parseShopeeReportNodes', { parsedCount: results.length });

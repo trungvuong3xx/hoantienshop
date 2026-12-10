@@ -44,6 +44,17 @@
     return vid;
   }
 
+  function isPwaMode() {
+    try {
+      return Boolean(
+        window.matchMedia?.('(display-mode: standalone)')?.matches ||
+        window.navigator?.standalone === true
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function extractLandingMeta() {
     const params = new URLSearchParams(window.location.search || '');
     let referrerHost = '';
@@ -53,13 +64,13 @@
       }
     } catch { /* ignore */ }
 
-    const isPwa =
-      window.matchMedia?.('(display-mode: standalone)')?.matches ||
-      window.navigator?.standalone === true;
+    const isPwa = isPwaMode();
+    const ua = String(navigator?.userAgent || '');
     const isInAppWebView =
-      /\b(Zalo|FBAN|FBAV|FB_IAB|Instagram|Line|MicroMessenger|BytedanceWebview|musical_ly|TikTok)\b/i.test(
-        navigator?.userAgent || ''
-      );
+      /(?:Zalo|FBAN|FBAV|FB_IAB|Orca-Android|Instagram|MicroMessenger|BytedanceWebview|musical_ly|TikTok|Telegram)/i.test(ua) ||
+      /\bLine\//i.test(ua) ||
+      /;\s*wv\)/i.test(ua) ||
+      (/Android/i.test(ua) && /Version\/[\d.]+\s+Chrome\//i.test(ua));
 
     return {
       referrerHost,
@@ -210,6 +221,66 @@
     flush(true);
   }
 
+  // Đợt 3 (P0-5): Non-blocking Tầng 2 click-open telemetry (0ms delay on app handoff)
+  function sendClickOpenBeacon(clickId, body) {
+    try {
+      const sess = getOrCreateSession();
+      void fetch(`/api/clicks/${encodeURIComponent(clickId)}/open`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(sess.sessionId ? { 'X-Analytics-Session': sess.sessionId } : {}),
+          ...(sess.visitorId ? { 'X-Analytics-Visitor': sess.visitorId } : {}),
+          ...(isPwaMode() ? { 'X-Lila-Pwa': '1' } : {})
+        },
+        body: JSON.stringify(body)
+      }).catch(() => {});
+    } catch { /* non-fatal */ }
+  }
+
+  function trackClickOpen(payload = {}) {
+    if (isCurrentBrowserAdmin()) return;
+    const clickId = String(payload.clickId || '').trim();
+    const handoffMode = String(payload.handoffMode || 'web').trim().toLowerCase();
+    if (clickId) {
+      sendClickOpenBeacon(clickId, {
+        handoffMode,
+        appSwitchObserved: false,
+        countOpen: true
+      });
+      // Observe real app handoff (backgrounding within 1.5s) without double-counting open_count
+      if (handoffMode !== 'copy' && typeof document !== 'undefined') {
+        let settled = false;
+        const onVis = () => {
+          if (settled || document.visibilityState !== 'hidden') return;
+          settled = true;
+          document.removeEventListener('visibilitychange', onVis);
+          sendClickOpenBeacon(clickId, {
+            handoffMode,
+            appSwitchObserved: true,
+            countOpen: false
+          });
+        };
+        document.addEventListener('visibilitychange', onVis);
+        setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            document.removeEventListener('visibilitychange', onVis);
+          }
+        }, 1500);
+      }
+    }
+    trackOutboundClick({
+      platform: payload.platform || null,
+      productId: payload.productId || null,
+      sourceSurface: payload.sourceSurface || 'direct_convert',
+      clickId: clickId || null
+    });
+  }
+
   function trackProductClick(payload = {}) {
     trackEvent('product_click', payload);
   }
@@ -217,10 +288,12 @@
   window.lilaAnalytics = {
     getSessionId: () => getOrCreateSession().sessionId,
     getVisitorId: () => getVisitorId(),
+    isPwa: isPwaMode,
     trackEvent,
     trackPageView,
     trackProductClick,
     trackOutboundClick,
+    trackClickOpen,
     flush
   };
 

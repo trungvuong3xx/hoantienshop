@@ -48,7 +48,7 @@ function normalizeShopeeRawProduct(raw) {
 
   const detailLink =
     String(raw.productLink || '').trim() ||
-    (shopId ? `https://shopee.vn/product/${shopId}/${itemId}` : `https://shopee.vn/item-i.0.${itemId}`);
+    (shopId && shopId !== '0' ? `https://shopee.vn/product/${shopId}/${itemId}` : '');
 
   const rawRating = parseNumeric(raw.rating);
   const stockRaw = raw.stock ?? raw.stockQuantity;

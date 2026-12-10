@@ -62,7 +62,10 @@ const TEST_SUITES = [
   'test_p1_audit_remediation_2026_12_05.js',
   'test_p2_audit_remediation_2026_12_05.js',
   'test_accesstrade_postback_sync_2026_12_09.js',
-  'test_tiktok_drop_optimization_2026_12_09.js'
+  'test_tiktok_drop_optimization_2026_12_09.js',
+  'test_dot1_sync_integrity_2026_12_10.js',
+  'test_dot2_url_isolation_security_2026_12_10.js',
+  'test_dot3_telemetry_funnel_diagnostics_2026_12_10.js'
 ];
 
 async function runAllTests() {
