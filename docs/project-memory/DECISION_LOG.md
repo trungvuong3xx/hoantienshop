@@ -1,6 +1,6 @@
 # DECISION LOG — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-12-10
+> **Cập nhật lần cuối:** 2026-12-15
 > **Quy tắc:** Nếu AI Agent đề xuất giải pháp trái với bất kỳ quyết định `Đang hiệu lực` nào dưới đây, AI **phải**: (1) Chỉ rõ sự khác biệt, (2) Giải thích lý do, (3) Phân tích lợi ích & rủi ro, (4) Xin phê duyệt trước khi thay đổi. **Không tự ý đảo ngược quyết định cũ.**
 
 ---
@@ -90,3 +90,15 @@
 * **Phạm vi:** `src/services/shopeeService.js`, `src/services/cashbackController.js`, `public/csvImport.js`, Cron sync & vận hành đối soát.
 * **Nội dung:** Chủ dự án xác nhận trên Production, **Shopee Affiliate không có API kéo đơn tự động** — toàn bộ đơn Shopee được nhập thủ công qua file CSV xuất từ Shopee Affiliate (`AffiliateCommissionReport_*.csv` $\rightarrow$ `public/csvImport.js` $\rightarrow$ `POST /api/admin/import-orders`), và link Shopee tạo bằng chế độ **`an_redir`** chính chủ. Các job Cron tự động (`0 3 * * *` UTC Vercel & mỗi 4 giờ GitHub Actions) chủ yếu phục vụ đồng bộ **TikTok Shop (AccessTrade)** và bảo trì hệ thống.
 * **Lưu ý cho AI Agent:** Không đề xuất hoặc mặc định rằng Shopee Production đang kéo đơn tự động qua Shopee Open API GraphQL; mọi tối ưu đối soát Shopee ưu tiên độ chính xác, tốc độ và an toàn cho luồng nhập CSV thủ công (giữ nhánh Open API dự phòng nguyên vẹn nhưng không đặt làm phụ thuộc chính).
+
+## DEC-015 — Cơ chế Ưu đãi cộng thêm (Personal Boost v2.2) độc lập với Tỷ Lệ Riêng & Leaderboard Boost V2
+* **Ngày ghi nhận:** 2026-12-15 | **Trạng thái:** `Đang hiệu lực`
+* **Phạm vi:** `src/services/personalBoostPolicy.js`, `src/services/dbService.js`, `src/services/cashbackController.js`, `src/routes/webhookCronRoutes.js`, `src/routes/adminSettingsRoutes.js`, `src/services/adminHealthService.js`, `src/services/userMapper.js`, `src/services/orderMapper.js`, `src/repositories/postgresRepository.js`, `public/{index.html,app.js,styles.css,adminSettingsHub.js,csvImport.js,sw.js}`.
+* **Nội dung:**
+  * **Thứ tự ưu tiên bất biến:** `customOverrideRate (Tỷ Lệ Hoàn Tiền Riêng) > standardTierRate + appliedBoostPercent > standardTierRate`. Khi khách có `customCashbackPercent`, Personal Boost **không cộng chồng** và **không tiêu tốn lượt**.
+  * **Không đổi hạng VIP thật & kẹp trần 100%:** Tách biệt `configuredBoostPercent` và `appliedBoostPercent = min(configuredBoostPercent, max(0, 100 - standardTierRate))`; đơn mới lưu snapshot đầy đủ (`baseCashbackRate`, `personalBoostPercent`, `personalBoostCycleId`, `lockedCashbackRate`), đơn cũ không bao giờ bị tính lại.
+  * **Tính lượt từ dữ liệu đơn (không counter thủ công):** Đếm `usedOrders` trực tiếp từ bảng `orders` theo `personal_boost_cycle_id` với trạng thái chiếm lượt `pending`/`approved` (`grossCommission > 0`); đơn `cancelled` giải phóng lượt; đơn hoa hồng `0đ` không chiếm lượt; tắt/bật lại Boost giữ nguyên `cycleId` & `usedOrders` (chỉ tạo `cycleId` mới khi Admin chủ động xác nhận **Tạo đợt mới**).
+  * **3 sự kiện cấp lượt (E1/E2/E3) & Chống hồi tố (`purchaseTime >= startedAt`):** Chỉ cấp tại (E1) đơn mới hợp lệ, (E2) gắn khách lần đầu từ `GUEST` khi còn `pending`, (E3) đơn `pending` nhảy hoa hồng từ đúng `0đ` lên `> 0đ`. Mọi trường hợp bắt buộc `purchaseTime >= startedAt` (UTC+7); đơn thiếu `purchaseTime` không tự cấp Boost (chỉ có ngoại lệ Admin kèm `allowBoostException` + `boostExceptionReason` bắt buộc và audit log `personal_boost_exception_grant`).
+  * **Khôi phục đơn hủy (Overflow non-blocking) & Đổi khách `X -> Y`:** Khôi phục đơn hủy giữ nguyên snapshot tài chính cũ; nếu `usedOrders > maxOrders` chuyển trạng thái `overflow` (chặn cấp đơn mới, không làm lỗi webhook, bật cảnh báo Admin #10 `PERSONAL_BOOST_OVERFLOW`). Đổi khách `X -> Y` trên đơn `pending` thu hồi ngay snapshot Boost cũ của X, xét quyền Y theo quy tắc chuẩn, và lưu đủ `lastAssignmentSnapshot` để Hoàn tác khôi phục trọn vẹn.
+  * **Hiển thị ẩn mặc định & Kill-switch bảo toàn dữ liệu:** `showBadge` mặc định `false` (ẩn hoàn toàn `personalBoostPublic` & `cashbackPercent` khỏi API khách hàng trong khi tiền hoàn ước tính vẫn tính đúng mức thực tế); `displayRate` trên `/api/user/me` hiển thị `customCashbackPercent` nếu có, ngược lại hiển thị `standardTierRate` (Boost chỉ nằm ở badge riêng khi bật). Rollback vận hành dùng kill-switch `settings.personalBoostFeatureEnabled = false` hoặc rollback code, **không `DROP COLUMN`** để bảo toàn lịch sử snapshot.
+* **Lý do & Phương án đã loại bỏ:** Loại bỏ cột counter `boost_applied_orders` tăng/giảm thủ công (dễ drift khi retry/hủy/khôi phục); loại bỏ cộng chồng lên `customCashbackPercent`; loại bỏ đánh dấu webhook receipt hoàn tất trước khi OCC commit (`processing` tách riêng `committed`).

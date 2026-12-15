@@ -114,10 +114,10 @@
   function parseSalesTime(raw) {
     const s = cleanCell(raw);
     if (!s) return null;
-    // YYYY/MM/DD HH:mm:ss or YYYY-MM-DD HH:mm:ss (AccessTrade VN time UTC+7)
-    const ymd = /^(\d{4})[-/](\d{2})[-/](\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/.exec(s);
+    // YYYY/MM/DD HH:mm[:ss] or YYYY-MM-DD HH:mm[:ss] (AccessTrade / Shopee VN time UTC+7)
+    const ymd = /^(\d{4})[-/](\d{2})[-/](\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/.exec(s);
     if (ymd) {
-      const t = Date.parse(`${ymd[1]}-${ymd[2]}-${ymd[3]}T${ymd[4]}:${ymd[5]}:${ymd[6]}+07:00`);
+      const t = Date.parse(`${ymd[1]}-${ymd[2]}-${ymd[3]}T${ymd[4]}:${ymd[5]}:${ymd[6] || '00'}+07:00`);
       return Number.isFinite(t) && t > 0 ? Math.trunc(t) : null;
     }
     // DD/MM/YYYY HH:mm:ss (VN locale export)

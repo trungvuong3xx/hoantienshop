@@ -1,7 +1,8 @@
 const { mapOrderRow } = require('../services/orderMapper');
 const { mapUserRow } = require('../services/userMapper');
+const { orderId } = require('../services/orderIdentity');
 const logger = require('../utils/logger');
-const { sanitizeUser, getPgPool } = require('../services/dbService');
+const { sanitizeUserForAdmin, buildPersonalBoostUsageMap, getPgPool } = require('../services/dbService');
 const { buildVietQrImageUrl } = require('../utils/securityMiddleware');
 
 /**
@@ -177,7 +178,9 @@ async function queryOrdersPaginated(db, opts = {}) {
   const total = filtered.length;
   const pagination = buildPaginationMeta(total, page, limit);
   const offset = (pagination.page - 1) * pagination.limit;
-  const items = filtered.slice(offset, offset + pagination.limit);
+  const items = filtered
+    .slice(offset, offset + pagination.limit)
+    .map((o) => (o && !o.id ? { ...o, id: orderId(o) } : o));
 
   logger.logLeave('queryOrdersPaginated', { source: 'memory', total, returned: items.length });
   return { items, pagination };
@@ -268,7 +271,10 @@ function queryUsersPaginated(db, opts = {}) {
   const total = filtered.length;
   const pagination = buildPaginationMeta(total, page, limit);
   const offset = (pagination.page - 1) * pagination.limit;
-  const items = filtered.slice(offset, offset + pagination.limit).map(sanitizeUser);
+  const usageMap = buildPersonalBoostUsageMap(db?.orders || []);
+  const items = filtered
+    .slice(offset, offset + pagination.limit)
+    .map((u) => sanitizeUserForAdmin(u, db?.settings, usageMap));
 
   logger.logLeave('queryUsersPaginated', { total, returned: items.length });
   return { items, pagination };
@@ -444,7 +450,31 @@ async function queryUsersPaginatedSql(db, opts = {}) {
         `SELECT * FROM users ${whereClause} ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         [...params, pagination.limit, offset]
       );
-      return { items: listRes.rows.map((r) => sanitizeUser(mapUserRow(r))), pagination };
+      const mappedUsers = listRes.rows.map(mapUserRow);
+      const boostUserIds = mappedUsers
+        .filter((u) => u?.id && u.personalBoost?.cycleId)
+        .map((u) => u.id);
+      const usageMap = new Map();
+      if (boostUserIds.length > 0) {
+        const usageRes = await pool.query(
+          `SELECT user_id, personal_boost_cycle_id, COUNT(*)::int AS cnt
+           FROM orders
+           WHERE user_id = ANY($1::text[])
+             AND personal_boost_cycle_id IS NOT NULL
+             AND personal_boost_percent > 0
+             AND status IN ('pending', 'approved')
+             AND NOT COALESCE(claim_rejected, FALSE)
+           GROUP BY user_id, personal_boost_cycle_id`,
+          [boostUserIds]
+        );
+        for (const r of usageRes.rows || []) {
+          usageMap.set(`${r.user_id}:${r.personal_boost_cycle_id}`, Number(r.cnt || 0));
+        }
+      }
+      return {
+        items: mappedUsers.map((u) => sanitizeUserForAdmin(u, db?.settings, usageMap)),
+        pagination
+      };
     } catch (err) {
       logger.warning('queryUsersPaginatedSql', 'SQL fallback to in-memory state', { error: err.message });
     }

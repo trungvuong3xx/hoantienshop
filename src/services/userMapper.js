@@ -31,6 +31,22 @@ function mapUserRow(row) { return {
       leaderboardHideAmount: Boolean(row.leaderboard_hide_amount),
       lbNotifyDisabled: Boolean(row.lb_notify_disabled),
       activeCosmetics: row.active_cosmetics && typeof row.active_cosmetics === 'object' ? row.active_cosmetics : null,
+      personalBoost: {
+        configuredBoostPercent:
+          row.personal_boost_percent !== null && row.personal_boost_percent !== undefined
+            ? Number(row.personal_boost_percent)
+            : null,
+        maxOrders:
+          row.personal_boost_max_orders !== null && row.personal_boost_max_orders !== undefined
+            ? Math.trunc(Number(row.personal_boost_max_orders))
+            : null,
+        enabled: Boolean(row.personal_boost_enabled),
+        showBadge: Boolean(row.personal_boost_show_badge),
+        cycleId: row.personal_boost_cycle_id || null,
+        startedAt: row.personal_boost_started_at ? new Date(row.personal_boost_started_at).toISOString() : null,
+        endedAt: row.personal_boost_ended_at ? new Date(row.personal_boost_ended_at).toISOString() : null,
+        updatedAt: row.personal_boost_updated_at ? new Date(row.personal_boost_updated_at).toISOString() : null
+      },
       createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString()
     }; }
 module.exports = { mapUserRow };

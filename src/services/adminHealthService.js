@@ -3,6 +3,11 @@
  * Pure function over the in-memory state so it can be unit tested without a database.
  */
 
+const {
+  normalizePersonalBoostConfig,
+  buildPersonalBoostUsageMap
+} = require('./personalBoostPolicy');
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SEVERITY_ORDER = { critical: 0, warning: 1, info: 2 };
 
@@ -212,6 +217,28 @@ function computeSystemHealthAlerts(db, nowMs = Date.now()) {
         detail: `Phát hiện sụt giảm >50% so với nền 30 ngày ở: ${dropPlatforms.join('; ')}. Mở tab Truy vết đơn & Phễu 5 tầng để kiểm tra theo OS/WebView.`
       });
     }
+  }
+
+  // Alert 10: PERSONAL_BOOST_OVERFLOW (cycle usedOrders > maxOrders, e.g. cancelled order resurrected)
+  const boostUsageMap = buildPersonalBoostUsageMap(orders);
+  const overflowMembers = [];
+  for (const user of users) {
+    if (!user || user.isDeleted || !user.id) continue;
+    const cfg = normalizePersonalBoostConfig(user);
+    if (!cfg.cycleId || cfg.maxOrders === null) continue;
+    const used = Number(boostUsageMap.get(`${user.id}:${cfg.cycleId}`) || 0);
+    if (used > cfg.maxOrders) {
+      overflowMembers.push(`${user.code || user.id} (${used}/${cfg.maxOrders})`);
+    }
+  }
+  if (overflowMembers.length > 0) {
+    alerts.push({
+      code: 'PERSONAL_BOOST_OVERFLOW',
+      severity: 'warning',
+      count: overflowMembers.length,
+      title: 'Ưu đãi Boost riêng vượt hạn mức lượt (Overflow)',
+      detail: `${overflowMembers.length} thành viên vượt số lượt Boost (do khôi phục đơn đã hủy): ${overflowMembers.slice(0, 5).join(', ')}. Hệ thống đã tự dừng cấp thêm lượt cho tới khi quota trở lại hợp lệ.`
+    });
   }
 
   alerts.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);

@@ -38,6 +38,7 @@ const {
   verifyToken,
   createRefreshSession,
   sanitizeUser,
+  sanitizeUserForAdmin,
   getDatabaseStatus,
   getCurrentDbVersion,
   getPgPool,
@@ -53,6 +54,16 @@ const {
   normalizePhoneNumber,
   isValidVnPhone,
   resolveUserCashbackRate,
+  resolveBaseVipCashbackRate,
+  getPersonalBoostSummary,
+  resolveOrderCashbackPolicy,
+  generatePersonalBoostCycleId,
+  normalizePersonalBoostConfig,
+  getOccupiedBoostSlotKey,
+  buildPersonalBoostUsageMap,
+  prepareOrderedBatchEvents,
+  assertPersonalBoostQuotaInvariant,
+  detectPersonalBoostOverflow,
   getNormalizedVipTiers,
   resolveVipTier,
   setTierUpgradeListener,
@@ -493,7 +504,9 @@ function upsertNetworkOrder(db, {
   merchant,
   rejectReason,
   networkItems,
-  _resultMeta
+  _resultMeta,
+  _usageMap,
+  _newlyGrantedSlots
 }) {
   migrateLegacyOrderIdentity(db);
   const cleanSn = String(orderSn || '').trim().toUpperCase();
@@ -551,6 +564,17 @@ function upsertNetworkOrder(db, {
 
   const existing = db.orders.find((o) => sameOrder(o, cleanSn, normalizedPlatform));
 
+  // Keep provider eventTime strictly separate from immutable purchaseTime (sales_time).
+  // Falling back to purchaseTime breaks undated AccessTrade GET postbacks & CSV imports once
+  // /v1/order-list records a newer update_time, and breaks Shopee clawbacks (purchaseTime <= purchaseTime).
+  const incomingEventTime = parseAccessTradeTimestamp(eventTime);
+  const parsedPurchaseTime = parseAccessTradeTimestamp(purchaseTime);
+
+  const existingOwner = existing?.userId
+    ? db.users.find((u) => u.id === existing.userId) || null
+    : null;
+  const policyUser = matchedUser || existingOwner;
+
   const isFirstUserAttributionOnPending = Boolean(
     existing &&
     !existing.userId &&
@@ -559,12 +583,67 @@ function upsertNetworkOrder(db, {
     !existing.hasCustomCashback
   );
 
-  const cbRateToUse =
+  const isZeroToPositiveOnPending = Boolean(
+    existing &&
     !isFirstUserAttributionOnPending &&
-    existing?.lockedCashbackRate !== undefined &&
-    existing?.lockedCashbackRate !== null
-      ? existing.lockedCashbackRate
-      : resolveUserCashbackRate(matchedUser, db.settings);
+    existing.status === 'pending' &&
+    Number(existing.grossCommission || 0) === 0 &&
+    validGross > 0 &&
+    !existing.hasCustomCashback &&
+    !existing.personalBoostCycleId &&
+    policyUser
+  );
+
+  const triggerEvent = !existing
+    ? 'create'
+    : isFirstUserAttributionOnPending
+      ? 'first_user_attribution'
+      : isZeroToPositiveOnPending
+        ? 'zero_to_positive_commission'
+        : 'update';
+
+  let boostPolicy = null;
+  let cbRateToUse;
+  if (triggerEvent !== 'update') {
+    boostPolicy = resolveOrderCashbackPolicy({
+      user: policyUser,
+      settings: db.settings,
+      orders: db.orders,
+      usageMap: _usageMap || null,
+      grossCommission: validGross,
+      status: status || existing?.status || 'pending',
+      purchaseTime: parsedPurchaseTime || existing?.purchaseTime || null,
+      existingOrder: existing || null,
+      triggerEvent,
+      parseTimestampFn: parseAccessTradeTimestamp
+    });
+    if (
+      policyUser &&
+      normalizePersonalBoostConfig(policyUser).enabled &&
+      !boostPolicy.boostGranted &&
+      (boostPolicy.reason === 'missing_purchase_time' || boostPolicy.reason === 'purchase_before_cycle_start')
+    ) {
+      logger.log('resolvePersonalBoostEligibility', 'Personal Boost skipped by purchaseTime gate', {
+        orderSn: cleanSn,
+        reason: boostPolicy.reason,
+        effectivePurchaseTime: parsedPurchaseTime || parseTimestamp(existing?.purchaseTime) || 0,
+        cycleStartedAt: boostPolicy.summary?.startedAt || null
+      });
+    }
+    cbRateToUse =
+      triggerEvent === 'zero_to_positive_commission' &&
+      !boostPolicy.boostGranted &&
+      existing?.lockedCashbackRate !== undefined &&
+      existing?.lockedCashbackRate !== null
+        ? existing.lockedCashbackRate
+        : boostPolicy.cashbackRate;
+  } else {
+    cbRateToUse =
+      existing?.lockedCashbackRate !== undefined &&
+      existing?.lockedCashbackRate !== null
+        ? existing.lockedCashbackRate
+        : resolveUserCashbackRate(policyUser, db.settings);
+  }
   const taxRateToUse = existing?.lockedTaxRate !== undefined && existing?.lockedTaxRate !== null
     ? existing.lockedTaxRate
     : db.settings.taxDeductPercent;
@@ -574,12 +653,6 @@ function upsertNetworkOrder(db, {
     cbRateToUse,
     taxRateToUse
   );
-
-  // Keep provider eventTime strictly separate from immutable purchaseTime (sales_time).
-  // Falling back to purchaseTime breaks undated AccessTrade GET postbacks & CSV imports once
-  // /v1/order-list records a newer update_time, and breaks Shopee clawbacks (purchaseTime <= purchaseTime).
-  const incomingEventTime = parseAccessTradeTimestamp(eventTime);
-  const parsedPurchaseTime = parseAccessTradeTimestamp(purchaseTime);
 
   if (existing) {
     // 1. Guard against admin override if statusSource === 'admin' AND the order was already finalized by Admin.
@@ -726,10 +799,21 @@ function upsertNetworkOrder(db, {
     // 7. Update financial amounts and attribution
     if (
       isFirstUserAttributionOnPending ||
+      (isZeroToPositiveOnPending && boostPolicy?.boostGranted) ||
       existing.lockedCashbackRate === undefined ||
       existing.lockedCashbackRate === null
     ) {
       existing.lockedCashbackRate = split.cashbackRate;
+      if (boostPolicy && (isFirstUserAttributionOnPending || boostPolicy.boostGranted)) {
+        existing.baseCashbackRate = boostPolicy.baseCashbackRate;
+        existing.personalBoostPercent = boostPolicy.personalBoostPercent;
+        existing.personalBoostCycleId = boostPolicy.personalBoostCycleId;
+        if (boostPolicy.boostGranted && policyUser?.id && boostPolicy.personalBoostCycleId) {
+          const slotKey = `${policyUser.id}:${boostPolicy.personalBoostCycleId}`;
+          if (_newlyGrantedSlots instanceof Set) _newlyGrantedSlots.add(slotKey);
+          if (_resultMeta && typeof _resultMeta === 'object') _resultMeta.boostGrantedSlotKey = slotKey;
+        }
+      }
     }
     if (existing.lockedTaxRate === undefined || existing.lockedTaxRate === null) {
       existing.lockedTaxRate = split.taxDeductPercent;
@@ -815,6 +899,32 @@ function upsertNetworkOrder(db, {
       existing.userCode = cleanSub;
     }
     existing.updatedAt = new Date().toISOString();
+    if (
+      prevStatus === 'cancelled' &&
+      (existing.status === 'approved' || existing.status === 'pending') &&
+      existing.userId &&
+      existing.personalBoostCycleId &&
+      Number(existing.personalBoostPercent || 0) > 0
+    ) {
+      const overflow = detectPersonalBoostOverflow(db, existing.userId, existing.personalBoostCycleId);
+      if (overflow) {
+        logger.warning('upsertNetworkOrder', 'Personal Boost quota overflow detected after order resurrection', {
+          orderSn: cleanSn,
+          ...overflow
+        });
+        recordAuditLog(db, {
+          adminId: 'system',
+          adminName: 'Hệ thống',
+          action: 'personal_boost_overflow',
+          targetId: overflow.userId,
+          details: {
+            orderSn: cleanSn,
+            ...overflow,
+            trigger: 'order_resurrected'
+          }
+        });
+      }
+    }
     if (existing.userId && existing.status === 'approved') {
       applyBoostToApprovedOrder(existing, (db.users || []).find((u) => u.id === existing.userId), db);
     }
@@ -850,6 +960,9 @@ function upsertNetworkOrder(db, {
     cashbackRate: split.cashbackRate,
     lockedCashbackRate: split.cashbackRate,
     lockedTaxRate: split.taxDeductPercent,
+    baseCashbackRate: boostPolicy ? boostPolicy.baseCashbackRate : resolveBaseVipCashbackRate(matchedUser, db.settings),
+    personalBoostPercent: boostPolicy ? boostPolicy.personalBoostPercent : 0,
+    personalBoostCycleId: boostPolicy ? boostPolicy.personalBoostCycleId : null,
     userCashbackAmount: split.userCashbackAmount,
     adminShareAmount: split.adminShareAmount,
     status,
@@ -865,6 +978,11 @@ function upsertNetworkOrder(db, {
     updatedAt: new Date().toISOString()
   };
   db.orders.unshift(created);
+  if (boostPolicy?.boostGranted && matchedUser?.id && boostPolicy.personalBoostCycleId) {
+    const slotKey = `${matchedUser.id}:${boostPolicy.personalBoostCycleId}`;
+    if (_newlyGrantedSlots instanceof Set) _newlyGrantedSlots.add(slotKey);
+    if (_resultMeta && typeof _resultMeta === 'object') _resultMeta.boostGrantedSlotKey = slotKey;
+  }
   if (created.userId && created.status === 'approved' && matchedUser) {
     applyBoostToApprovedOrder(created, matchedUser, db);
   }
@@ -969,17 +1087,64 @@ async function fetchShopeeAutoSyncOrders(s, options = {}) {
   return parseShopeeReportNodes(reportNodes);
 }
 
-async function applyShopeeAutoSyncOrders(db, parsedOrders, affectedUsers) {
+function updateBoostUsageMapDelta(usageMap, beforeSlot, afterSlot) {
+  if (!(usageMap instanceof Map) || beforeSlot === afterSlot) return;
+  if (beforeSlot) {
+    usageMap.set(beforeSlot, Math.max(0, Number(usageMap.get(beforeSlot) || 0) - 1));
+  }
+  if (afterSlot) {
+    usageMap.set(afterSlot, Number(usageMap.get(afterSlot) || 0) + 1);
+  }
+}
+
+function sleepOccJitter(attempt) {
+  const ms = 25 * (attempt + 1) + Math.floor(Math.random() * 35);
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function resolveEstimationCashback(authUser, db) {
+  const s = db?.settings || {};
+  if (!authUser) {
+    const baseRate = resolveBaseVipCashbackRate(null, s);
+    return {
+      estimationRate: baseRate,
+      displayRate: baseRate,
+      hideCashbackPercent: false
+    };
+  }
+  const summary = getPersonalBoostSummary(authUser, s, db?.orders || []);
+  const hideCashbackPercent = Boolean(!summary.showBadge && summary.appliedBoostPercent > 0);
+  return {
+    estimationRate: summary.effectiveOrderRate,
+    displayRate: summary.displayRate,
+    hideCashbackPercent
+  };
+}
+
+async function applyShopeeAutoSyncOrders(db, parsedOrders, affectedUsers, { usageMap = null, newlyGrantedSlots = null } = {}) {
   const subIds = parsedOrders.map((p) => p?.rawSubId).filter(Boolean);
   if (subIds.length > 0) {
     await findClicksByIds(subIds, { forAttribution: true });
   }
+  const ordered = prepareOrderedBatchEvents(parsedOrders, {
+    normalizeStatus: normalizeNetworkStatus,
+    parseTimestampFn: parseTimestamp,
+    parsePurchaseTimeFn: parseAccessTradeTimestamp
+  });
+  const activeUsageMap = usageMap || buildPersonalBoostUsageMap(db.orders || []);
   let syncedCount = 0;
-  for (const parsed of parsedOrders) {
+  for (const parsed of ordered) {
     const prev = db.orders.find((o) => sameOrder(o, parsed.orderSn, parsed.platform));
+    const beforeSlot = getOccupiedBoostSlotKey(prev);
     if (prev?.userId) affectedUsers.add(prev.userId);
     if (prev?.userCode) affectedUsers.add(prev.userCode);
-    const syncedOrd = upsertNetworkOrder(db, parsed);
+    const syncedOrd = upsertNetworkOrder(db, {
+      ...parsed,
+      _usageMap: activeUsageMap,
+      _newlyGrantedSlots: newlyGrantedSlots
+    });
+    const afterSlot = getOccupiedBoostSlotKey(syncedOrd);
+    updateBoostUsageMapDelta(activeUsageMap, beforeSlot, afterSlot);
     if (syncedOrd?.userId) affectedUsers.add(syncedOrd.userId);
     if (syncedOrd?.userCode) affectedUsers.add(syncedOrd.userCode);
     syncedCount++;
@@ -992,10 +1157,13 @@ async function runShopeeAutoSync(options = {}) {
   const db = ensureDbLoaded();
   const parsedOrders = await fetchShopeeAutoSyncOrders(db.settings, options);
   const affectedUsers = new Set();
-  const syncedCount = await applyShopeeAutoSyncOrders(db, parsedOrders, affectedUsers);
+  const usageMap = buildPersonalBoostUsageMap(db.orders || []);
+  const newlyGrantedSlots = new Set();
+  const syncedCount = await applyShopeeAutoSyncOrders(db, parsedOrders, affectedUsers, { usageMap, newlyGrantedSlots });
 
   await flushPendingOrderBoosts(db);
   recalculateAffectedWallets(affectedUsers, { persist: false });
+  assertPersonalBoostQuotaInvariant(db, newlyGrantedSlots);
   await saveDb(db);
   logger.logLeave('runShopeeAutoSync', { syncedCount });
   return { syncedCount, orders: parsedOrders };
@@ -1150,77 +1318,80 @@ async function fetchAccessTradeAutoSyncRows(s, options = {}) {
   return Array.from(byKey.values());
 }
 
-async function applyAccessTradeAutoSyncRows(db, rows, affectedUsers) {
+async function applyAccessTradeAutoSyncRows(db, rows, affectedUsers, { usageMap = null, newlyGrantedSlots = null } = {}) {
   let syncedCount = 0;
   let skippedCount = 0;
 
   const candidateSubs = [];
+  const normalizedRows = [];
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
-    const sub = resolveAccessTradeRowSubId(row);
-    if (sub) candidateSubs.push(sub);
+    const orderSn = String(row.order_id || row.conversion_id || row.transaction_id || '')
+      .trim()
+      .toUpperCase();
+    if (!orderSn) continue;
+    const rawSubId = resolveAccessTradeRowSubId(row);
+    if (rawSubId) candidateSubs.push(rawSubId);
+    const grossComm = Number(row.pub_commission ?? row.reward ?? row.commission ?? 0);
+    const orderAmount = Number(row.billing ?? row.sales_amount ?? row.total_amount ?? row.amount ?? 0);
+    const status = resolveAccessTradeRowStatus(row);
+    const merchantRaw = String(row.merchant || '').toLowerCase();
+    const platform = merchantRaw.includes('shopee') ? 'shopee' : 'tiktok';
+    const firstProd = Array.isArray(row.products) && row.products.length > 0 ? row.products[0] : null;
+    const productName =
+      firstProd?.name ||
+      (row.product_name && row.product_name !== '-' ? row.product_name : '') ||
+      `Đơn ${platform === 'tiktok' ? 'TikTok' : 'Shopee'} #${orderSn}`;
+    const latestAtEventTime = Math.max(
+      parseAccessTradeTimestamp(row.update_time),
+      parseAccessTradeTimestamp(row.log_time),
+      parseAccessTradeTimestamp(row.confirmed_time)
+    ) || null;
+    normalizedRows.push({
+      orderSn,
+      rawSubId,
+      grossCommission: grossComm,
+      orderAmount,
+      status,
+      platform,
+      productName,
+      eventTime: latestAtEventTime,
+      purchaseTime: parseAccessTradeTimestamp(row.sales_time) || null,
+      merchant: row.merchant || null,
+      rejectReason: row.reason_rejected || row.reason_reject || null
+    });
   }
   if (candidateSubs.length > 0) {
     await findClicksByIds(candidateSubs, { forAttribution: true });
   }
 
-  for (const row of rows) {
-    if (!row || typeof row !== 'object') continue;
-    let orderSn = '';
+  const orderedRows = prepareOrderedBatchEvents(normalizedRows, {
+    normalizeStatus: normalizeNetworkStatus,
+    parseTimestampFn: parseTimestamp,
+    parsePurchaseTimeFn: parseAccessTradeTimestamp
+  });
+  const activeUsageMap = usageMap || buildPersonalBoostUsageMap(db.orders || []);
+
+  for (const item of orderedRows) {
     try {
-      orderSn = String(
-        row.order_id || row.conversion_id || row.transaction_id || ''
-      )
-        .trim()
-        .toUpperCase();
-      if (!orderSn) continue;
-
-      const rawSubId = resolveAccessTradeRowSubId(row);
-      const grossComm = Number(
-        row.pub_commission ?? row.reward ?? row.commission ?? 0
-      );
-      const orderAmount = Number(
-        row.billing ?? row.sales_amount ?? row.total_amount ?? row.amount ?? 0
-      );
-      const status = resolveAccessTradeRowStatus(row);
-      const merchantRaw = String(row.merchant || '').toLowerCase();
-      const platform = merchantRaw.includes('shopee') ? 'shopee' : 'tiktok';
-      const firstProd = Array.isArray(row.products) && row.products.length > 0 ? row.products[0] : null;
-      const productName =
-        firstProd?.name ||
-        (row.product_name && row.product_name !== '-' ? row.product_name : '') ||
-        `Đơn ${platform === 'tiktok' ? 'TikTok' : 'Shopee'} #${orderSn}`;
-
-      const prev = db.orders.find((o) => sameOrder(o, orderSn, platform));
+      const prev = db.orders.find((o) => sameOrder(o, item.orderSn, item.platform));
+      const beforeSlot = getOccupiedBoostSlotKey(prev);
       if (prev?.userId) affectedUsers.add(prev.userId);
       if (prev?.userCode) affectedUsers.add(prev.userCode);
-      // Only true mutation/confirmation timestamps belong in eventTime; never mix immutable sales_time here
-      // (mixing sales_time into eventTime causes same-sales_time clawbacks to fail `fromEventTime <= currentStatusUpdatedAt`).
-      const latestAtEventTime = Math.max(
-        parseAccessTradeTimestamp(row.update_time),
-        parseAccessTradeTimestamp(row.log_time),
-        parseAccessTradeTimestamp(row.confirmed_time)
-      ) || null;
       const syncedOrd = upsertNetworkOrder(db, {
-        orderSn,
-        rawSubId,
-        grossCommission: grossComm,
-        orderAmount,
-        status,
-        platform,
-        productName,
-        eventTime: latestAtEventTime,
-        purchaseTime: parseAccessTradeTimestamp(row.sales_time) || null,
-        merchant: row.merchant || null,
-        rejectReason: row.reason_rejected || row.reason_reject || null
+        ...item,
+        _usageMap: activeUsageMap,
+        _newlyGrantedSlots: newlyGrantedSlots
       });
+      const afterSlot = getOccupiedBoostSlotKey(syncedOrd);
+      updateBoostUsageMapDelta(activeUsageMap, beforeSlot, afterSlot);
       if (syncedOrd?.userId) affectedUsers.add(syncedOrd.userId);
       if (syncedOrd?.userCode) affectedUsers.add(syncedOrd.userCode);
       syncedCount++;
     } catch (rowErr) {
       skippedCount++;
       logger.warning('runAccessTradeAutoSync', 'Skipped row during AccessTrade sync', {
-        orderSn: orderSn || 'unknown',
+        orderSn: item.orderSn || 'unknown',
         error: rowErr.message
       });
     }
@@ -1283,11 +1454,13 @@ async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
   let errors = [...fetchErrors];
   let savedDb = null;
 
-  const MAX_SYNC_OCC_RETRIES = 2;
+  const MAX_SYNC_OCC_RETRIES = 3;
   for (let attempt = 0; attempt <= MAX_SYNC_OCC_RETRIES; attempt++) {
     await reloadStateFromPostgres({ strict: true });
     const db = ensureDbLoaded();
     const affectedUsers = new Set();
+    const usageMap = buildPersonalBoostUsageMap(db.orders || []);
+    const newlyGrantedSlots = new Set();
     shopeeSynced = 0;
     accesstradeSynced = 0;
     accesstradeSkipped = 0;
@@ -1295,7 +1468,7 @@ async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
 
     if (Array.isArray(shopeeOrders)) {
       try {
-        shopeeSynced = await applyShopeeAutoSyncOrders(db, shopeeOrders, affectedUsers);
+        shopeeSynced = await applyShopeeAutoSyncOrders(db, shopeeOrders, affectedUsers, { usageMap, newlyGrantedSlots });
       } catch (err) {
         errors.push(`Shopee: ${err.message}`);
       }
@@ -1303,7 +1476,7 @@ async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
 
     if (Array.isArray(atRows)) {
       try {
-        const res = await applyAccessTradeAutoSyncRows(db, atRows, affectedUsers);
+        const res = await applyAccessTradeAutoSyncRows(db, atRows, affectedUsers, { usageMap, newlyGrantedSlots });
         accesstradeSynced = res.syncedCount;
         accesstradeSkipped = res.skippedCount;
       } catch (err) {
@@ -1314,6 +1487,7 @@ async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
     if (shopeeSynced > 0 || accesstradeSynced > 0) {
       await flushPendingOrderBoosts(db);
       recalculateAffectedWallets(affectedUsers, { persist: false });
+      assertPersonalBoostQuotaInvariant(db, newlyGrantedSlots);
     }
 
     const nowIso = new Date().toISOString();
@@ -1337,6 +1511,7 @@ async function runAutoSyncAll({ requireAtLeastOne = false } = {}) {
         logger.warning('runAutoSyncAll', 'Retrying auto-sync save after STATE_CONFLICT', {
           attempt: attempt + 1
         });
+        await sleepOccJitter(attempt);
         continue;
       }
       throw saveErr;
@@ -1689,6 +1864,7 @@ function registerCashbackRoutes(app) {
   });
   app.get('/api/user/me', userMeLimiter, asyncHandler(async (req, res) => {
     logger.logEnter('GET /api/user/me');
+    res.setHeader('Cache-Control', 'no-store');
     const user = getAuthUser(req);
     if (!user) {
       return res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
@@ -1754,7 +1930,7 @@ function registerCashbackRoutes(app) {
     ).length;
     const referralBountyAmount = Math.max(0, Math.round(Number(db.settings?.referralBountyAmount ?? 10000)));
     const unreadNotificationCount = await getUnreadNotificationCount(user.id);
-    const effectiveCashbackPercent = resolveUserCashbackRate(user, db.settings);
+    const boostSummary = getPersonalBoostSummary(user, db.settings, db.orders);
     const vipTiers = getNormalizedVipTiers(db.settings);
     const vipEnabled = db.settings?.vipTiersEnabled !== false;
     const currentTier = resolveVipTier(user.totalApprovedSpend || 0, db.settings);
@@ -1766,7 +1942,13 @@ function registerCashbackRoutes(app) {
     logger.logLeave('GET /api/user/me', { userCode: user.code, referralCount, referralBountyAmount, unreadNotificationCount });
     return res.json({
       user: sanitizeUser(user),
-      effectiveCashbackPercent,
+      displayRate: boostSummary.displayRate,
+      cashbackRateSummary: {
+        standardTierRate: boostSummary.standardTierRate,
+        customOverrideRate: boostSummary.customOverrideRate,
+        displayRate: boostSummary.displayRate
+      },
+      personalBoostPublic: boostSummary.personalBoostPublic,
       unreadNotificationCount,
       vipInfo: {
         enabled: vipEnabled,
@@ -3055,7 +3237,8 @@ function registerCashbackRoutes(app) {
       const db = ensureDbLoaded();
       const s = db.settings;
       const authUser = getAuthUser(req);
-      const cbPct = resolveUserCashbackRate(authUser, s);
+      const estCb = resolveEstimationCashback(authUser, db);
+      const cbPct = estCb.estimationRate;
       const taxRate = Number(s.taxDeductPercent ?? 10);
 
       if (platform === 'shopee') {
@@ -3100,7 +3283,7 @@ function registerCashbackRoutes(app) {
             source: productMeta.dataSource || 'openapi'
           });
           const title = productMeta.productName || 'Đang cập nhật thông tin sản phẩm';
-          return res.json({
+          const previewPayload = {
             found: true,
             platform: 'shopee',
             hasOffer: Boolean(grossCommission || commRate),
@@ -3115,10 +3298,11 @@ function registerCashbackRoutes(app) {
             shopName: productMeta.shopName || '',
             ratingStar: productMeta.ratingStar || 5,
             sales: productMeta.sales || 0,
-            cashbackPercent: cbPct,
             cleanUrl: cleanInfo.cleanUrl,
             dataSource: productMeta.dataSource || 'shopee'
-          });
+          };
+          if (!estCb.hideCashbackPercent) previewPayload.cashbackPercent = cbPct;
+          return res.json(previewPayload);
         }
 
         logger.logLeave('POST /api/preview', { platform: 'shopee', hasOffer: false });
@@ -3126,7 +3310,7 @@ function registerCashbackRoutes(app) {
           cleanInfo.titleHint && !cleanInfo.titleHint.startsWith('Sản phẩm Shopee #')
             ? cleanInfo.titleHint
             : 'Đang cập nhật thông tin sản phẩm';
-        return res.json({
+        const noOfferPayload = {
           found: true,
           platform: 'shopee',
           hasOffer: false,
@@ -3135,10 +3319,11 @@ function registerCashbackRoutes(app) {
           imageUrl: '',
           price: 0,
           estimatedCashback: 0,
-          cashbackPercent: cbPct,
-          note: `Mức hoàn tùy đơn hàng (hoàn ${cbPct}% hoa hồng sàn khi đơn thành công)`,
+          note: `Mức hoàn tùy đơn hàng (hoàn ${estCb.displayRate}% hoa hồng sàn khi đơn thành công)`,
           cleanUrl: cleanInfo.cleanUrl
-        });
+        };
+        if (!estCb.hideCashbackPercent) noOfferPayload.cashbackPercent = estCb.displayRate;
+        return res.json(noOfferPayload);
       }
 
       if (platform === 'tiktok') {
@@ -3211,7 +3396,7 @@ function registerCashbackRoutes(app) {
           source: 'accesstrade_v2'
         });
         const title = productMeta.productName || cleanInfo.titleHint || 'Sản phẩm TikTok Shop';
-        return res.json({
+        const tiktokPreviewPayload = {
           found: true,
           platform: 'tiktok',
           hasOffer: Boolean(grossCommission || commRate),
@@ -3222,10 +3407,11 @@ function registerCashbackRoutes(app) {
           commissionRate: commRate,
           estimatedCashback: split.userCashbackAmount,
           shopName: '',
-          cashbackPercent: cbPct,
           cleanUrl: cleanInfo.cleanUrl,
           dataSource: 'accesstrade_v2'
-        });
+        };
+        if (!estCb.hideCashbackPercent) tiktokPreviewPayload.cashbackPercent = cbPct;
+        return res.json(tiktokPreviewPayload);
       }
     } catch (err) {
       logger.error('POST /api/preview', 'Preview error', { error: err.message });
@@ -3360,12 +3546,17 @@ function registerCashbackRoutes(app) {
       };
 
       const result = await convertTextLinks(text, effectiveConfig);
-      const cashbackPercent = resolveUserCashbackRate(authUser, s);
+      const estCb = resolveEstimationCashback(authUser, db);
+      const cashbackPercent = estCb.estimationRate;
       const taxDeductPercent = Number(s.taxDeductPercent ?? 10);
 
       const newClicks = [];
       for (const item of result.items) {
-        item.cashbackPercent = cashbackPercent;
+        if (!estCb.hideCashbackPercent) {
+          item.cashbackPercent = cashbackPercent;
+        } else {
+          delete item.cashbackPercent;
+        }
         // Never leak affiliateUrl + user sub_id to third-party QR image servers
         item.qrUrl = null;
 
@@ -3433,11 +3624,12 @@ function registerCashbackRoutes(app) {
       await appendClickRecords(newClicks);
 
       logger.logLeave('POST /api/convert', { total: result.summary.total });
-      return res.json({
+      const convertPayload = {
         ...result,
-        cashbackPercent,
         isLoggedIn: Boolean(authUser)
-      });
+      };
+      if (!estCb.hideCashbackPercent) convertPayload.cashbackPercent = cashbackPercent;
+      return res.json(convertPayload);
     } catch (err) {
       logger.error('POST /api/convert', 'Convert error', { error: err.message });
       return res.status(500).json({ error: 'Đã có lỗi xảy ra trên hệ thống.' });
@@ -3475,7 +3667,8 @@ function registerCashbackRoutes(app) {
       const db = ensureDbLoaded();
       const s = db.settings || {};
       const authUser = getAuthUser(req);
-      const cashbackPercent = resolveUserCashbackRate(authUser, s);
+      const estCb = resolveEstimationCashback(authUser, db);
+      const cashbackPercent = estCb.estimationRate;
       const taxDeductPercent = Number(s.taxDeductPercent ?? 10);
       const accesstradeApiKey = (process.env.ACCESSTRADE_API_KEY || s.accesstradeApiKey || '').trim();
 
@@ -3502,11 +3695,13 @@ function registerCashbackRoutes(app) {
         count: result.items.length,
         cached: result.cached
       });
-      return res.json({
+      const compareTtPayload = {
         ...result,
-        cashbackPercent,
         taxDeductPercent
-      });
+      };
+      if (!estCb.hideCashbackPercent) compareTtPayload.cashbackPercent = cashbackPercent;
+      else delete compareTtPayload.cashbackPercent;
+      return res.json(compareTtPayload);
     } catch (err) {
       const code = err?.code || 'UPSTREAM_ERROR';
       const status = code === 'RATE_LIMITED' ? 429 : code === 'TIMEOUT' ? 504 : code === 'CIRCUIT_OPEN' ? 503 : 502;
@@ -3687,7 +3882,8 @@ function registerCashbackRoutes(app) {
       const db = ensureDbLoaded();
       const s = db.settings || {};
       const authUser = getAuthUser(req);
-      const cashbackPercent = resolveUserCashbackRate(authUser, s);
+      const estCb = resolveEstimationCashback(authUser, db);
+      const cashbackPercent = estCb.estimationRate;
       const taxDeductPercent = Number(s.taxDeductPercent ?? 10);
       const appId = (process.env.SHOPEE_APP_ID || s.shopeeAppId || '').trim();
       const appSecret = (process.env.SHOPEE_APP_SECRET || s.shopeeAppSecret || '').trim();
@@ -3722,11 +3918,13 @@ function registerCashbackRoutes(app) {
         count: result.items.length,
         cached: result.cached
       });
-      return res.json({
+      const compareSpPayload = {
         ...result,
-        cashbackPercent,
         taxDeductPercent
-      });
+      };
+      if (!estCb.hideCashbackPercent) compareSpPayload.cashbackPercent = cashbackPercent;
+      else delete compareSpPayload.cashbackPercent;
+      return res.json(compareSpPayload);
     } catch (err) {
       const code = err?.code || 'UPSTREAM_ERROR';
       const status = code === 'RATE_LIMITED' ? 429 : code === 'TIMEOUT' ? 504 : code === 'CIRCUIT_OPEN' ? 503 : 502;
@@ -3914,7 +4112,8 @@ function registerCashbackRoutes(app) {
       const db = ensureDbLoaded();
       const s = db.settings || {};
       const authUser = getAuthUser(req);
-      const cashbackPercent = resolveUserCashbackRate(authUser, s);
+      const estCb = resolveEstimationCashback(authUser, db);
+      const cashbackPercent = estCb.estimationRate;
       const taxDeductPercent = Number(s.taxDeductPercent ?? 10);
       const addlivetagApiKey = (
         s.addlivetagApiKey ||
@@ -3940,7 +4139,9 @@ function registerCashbackRoutes(app) {
         cacheLayer: result.cacheLayer
       });
 
-      return res.json(result);
+      const dealsPayload = { ...result };
+      if (estCb.hideCashbackPercent) delete dealsPayload.cashbackPercent;
+      return res.json(dealsPayload);
     } catch (err) {
       logger.warning('GET /api/deals/home', 'Home deals fetch failed', { error: err?.message });
       return res.status(502).json({
@@ -4526,9 +4727,26 @@ function registerCashbackRoutes(app) {
       totalCommission,
       userCashbackAmount,
       status,
+      purchaseTime,
+      allowBoostException,
+      boostExceptionReason,
       expectedCurrentStatus,
       confirmNegativeWallet
     } = req.body || {};
+
+    const cleanBoostExceptionReason =
+      typeof boostExceptionReason === 'string' ? boostExceptionReason.trim() : '';
+    if (allowBoostException && (cleanBoostExceptionReason.length < 5 || cleanBoostExceptionReason.length > 200)) {
+      return res.status(400).json({
+        ok: false,
+        code: 'BOOST_EXCEPTION_REASON_REQUIRED',
+        error: 'Vui lòng nhập lý do đặc cách áp dụng Boost (từ 5 đến 200 ký tự).'
+      });
+    }
+    const parsedAdminPurchaseTime =
+      purchaseTime !== undefined && purchaseTime !== null && String(purchaseTime).trim() !== ''
+        ? parseAccessTradeTimestamp(purchaseTime)
+        : 0;
 
     const orderById = id ? db.orders.find(o => o.id === id || orderId(o) === id) : null;
     if (id && !orderById) return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
@@ -4579,6 +4797,13 @@ function registerCashbackRoutes(app) {
         id ? (o.id === id || orderId(o) === id) : sameOrder(o, cleanOrderSn, validPlatform)
     );
     if (id && !prelimOrder) return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
+    if (!prelimOrder && expectedCurrentStatus) {
+      return res.status(404).json({
+        ok: false,
+        code: 'ORDER_NOT_FOUND',
+        error: 'Không tìm thấy đơn hàng để cập nhật trạng thái.'
+      });
+    }
     if (prelimOrder && !sameOrder(prelimOrder, cleanOrderSn, validPlatform)) {
       return res.status(409).json({ error: 'Không thể đổi mã hoặc nền tảng của đơn đã tồn tại. Hãy tạo đơn riêng và đối soát đơn cũ.' });
     }
@@ -4613,6 +4838,16 @@ function registerCashbackRoutes(app) {
           id ? (o.id === id || orderId(o) === id) : sameOrder(o, cleanOrderSn, validPlatform)
       );
       if (id && !targetOrder) return { status: 404, body: { error: 'Không tìm thấy đơn hàng.' } };
+      if (!targetOrder && expectedCurrentStatus) {
+        return {
+          status: 404,
+          body: {
+            ok: false,
+            code: 'ORDER_NOT_FOUND',
+            error: 'Không tìm thấy đơn hàng để cập nhật trạng thái.'
+          }
+        };
+      }
       if (targetOrder && !sameOrder(targetOrder, cleanOrderSn, validPlatform)) {
         return {
           status: 409,
@@ -4654,6 +4889,16 @@ function registerCashbackRoutes(app) {
               }
             };
           }
+          if (isReassigningExistingOrder && String(targetOrder.status || 'pending').toLowerCase() === 'cancelled') {
+            return {
+              status: 409,
+              body: {
+                ok: false,
+                code: 'ORDER_CANCELLED_REASSIGN_BLOCKED',
+                error: 'Đơn hàng đã hủy không thể đổi người nhận.'
+              }
+            };
+          }
           if (!isReassigningExistingOrder && currentOrderCode && currentOrderCode !== matchedUser.code) {
             isReassigningExistingOrder = true;
           }
@@ -4675,7 +4920,26 @@ function registerCashbackRoutes(app) {
         ? db.users.find((u) => u.id === targetOrder.userId)
         : null);
 
-      const cbRateToUse = targetOrder?.lockedCashbackRate ?? resolveUserCashbackRate(effectiveOrderUser, db.settings);
+      const newlyGrantedSlots = new Set();
+      let createBoostPolicy = null;
+      let cbRateToUse;
+      if (!targetOrder) {
+        createBoostPolicy = resolveOrderCashbackPolicy({
+          user: effectiveOrderUser,
+          settings: db.settings,
+          orders: db.orders,
+          grossCommission: validComm,
+          status: validStatus,
+          purchaseTime: parsedAdminPurchaseTime || null,
+          existingOrder: null,
+          triggerEvent: 'create',
+          allowBoostException: Boolean(allowBoostException),
+          parseTimestampFn: parseAccessTradeTimestamp
+        });
+        cbRateToUse = createBoostPolicy.cashbackRate;
+      } else {
+        cbRateToUse = targetOrder?.lockedCashbackRate ?? resolveUserCashbackRate(effectiveOrderUser, db.settings);
+      }
       const taxRateToUse = targetOrder?.lockedTaxRate ?? db.settings.taxDeductPercent;
       const split = calculateCommissionSplit(
         validComm,
@@ -4754,6 +5018,7 @@ function registerCashbackRoutes(app) {
         }
       }
 
+      let grantedExceptionPolicy = null;
       if (targetOrder) {
         if (targetOrder.lockedCashbackRate === undefined || targetOrder.lockedCashbackRate === null) {
           targetOrder.lockedCashbackRate = targetOrder.cashbackRate ?? split.cashbackRate;
@@ -4764,6 +5029,9 @@ function registerCashbackRoutes(app) {
 
         targetOrder.orderSn = cleanOrderSn;
         targetOrder.platform = validPlatform;
+        if (parsedAdminPurchaseTime > 0 && !targetOrder.purchaseTime) {
+          targetOrder.purchaseTime = parsedAdminPurchaseTime;
+        }
         if (hasUserCodeInput && matchedUser) {
           if (isReassigningExistingOrder) {
             targetOrder.lastAssignmentSnapshot = {
@@ -4771,6 +5039,9 @@ function registerCashbackRoutes(app) {
               userCode: prevOrderUserCode || 'GUEST',
               cashbackRate: targetOrder.cashbackRate ?? null,
               lockedCashbackRate: targetOrder.lockedCashbackRate ?? null,
+              baseCashbackRate: targetOrder.baseCashbackRate ?? null,
+              personalBoostPercent: Number(targetOrder.personalBoostPercent || 0),
+              personalBoostCycleId: targetOrder.personalBoostCycleId || null,
               userCashbackAmount: Number(targetOrder.userCashbackAmount || 0),
               adminShareAmount: Number(targetOrder.adminShareAmount || 0),
               netCommission: Number(targetOrder.netCommission ?? targetOrder.totalCommission ?? 0),
@@ -4780,6 +5051,12 @@ function registerCashbackRoutes(app) {
             };
             targetOrder.assignedBy = admin?.id || 'admin';
             targetOrder.assignedAt = new Date().toISOString();
+            // Always revoke previous user's Personal Boost snapshot before evaluating new user
+            if (prevOrderUserId && prevOrderUserId !== matchedUser.id) {
+              targetOrder.baseCashbackRate = null;
+              targetOrder.personalBoostPercent = 0;
+              targetOrder.personalBoostCycleId = null;
+            }
           }
           targetOrder.userCode = matchedUser.code;
           targetOrder.userId = matchedUser.id;
@@ -4797,7 +5074,37 @@ function registerCashbackRoutes(app) {
           targetOrder.cashbackRate = split.cashbackRate;
         }
 
-        if (isExplicitPositiveCustom) {
+        if (isReassigningExistingOrder && matchedUser && !targetOrder.hasCustomCashback && !isExplicitPositiveCustom) {
+          const effectiveGrossForPolicy = Number(targetOrder.grossCommission || targetOrder.netCommission || 0);
+          const reassignPolicy = resolveOrderCashbackPolicy({
+            user: matchedUser,
+            settings: db.settings,
+            orders: db.orders,
+            grossCommission: effectiveGrossForPolicy,
+            status: status ? validStatus : targetOrder.status,
+            purchaseTime: targetOrder.purchaseTime || parsedAdminPurchaseTime || null,
+            existingOrder: targetOrder,
+            triggerEvent: prevOrderUserId ? 'reassign_user' : 'first_user_attribution',
+            allowBoostException: Boolean(allowBoostException),
+            parseTimestampFn: parseAccessTradeTimestamp
+          });
+          const netComm = Math.max(0, Number(targetOrder.netCommission ?? targetOrder.totalCommission ?? 0));
+          const cbBps = Math.round(reassignPolicy.cashbackRate * 100);
+          const newCashback = Math.round((netComm * cbBps) / 10000);
+          targetOrder.cashbackRate = reassignPolicy.cashbackRate;
+          targetOrder.lockedCashbackRate = reassignPolicy.cashbackRate;
+          targetOrder.baseCashbackRate = reassignPolicy.baseCashbackRate;
+          targetOrder.personalBoostPercent = reassignPolicy.personalBoostPercent;
+          targetOrder.personalBoostCycleId = reassignPolicy.personalBoostCycleId;
+          targetOrder.userCashbackAmount = Math.min(
+            netComm,
+            newCashback + Math.max(0, Number(targetOrder.boostAppliedVnd || 0))
+          );
+          if (reassignPolicy.boostGranted && reassignPolicy.personalBoostCycleId) {
+            newlyGrantedSlots.add(`${matchedUser.id}:${reassignPolicy.personalBoostCycleId}`);
+            if (allowBoostException) grantedExceptionPolicy = { user: matchedUser, policy: reassignPolicy };
+          }
+        } else if (isExplicitPositiveCustom) {
           targetOrder.userCashbackAmount = finalCustomVal;
           targetOrder.hasCustomCashback = true;
         } else if (!isProvidedCustom) {
@@ -4831,6 +5138,29 @@ function registerCashbackRoutes(app) {
         }
         targetOrder.statusSource = 'admin';
         targetOrder.updatedAt = new Date().toISOString();
+
+        if (
+          prevOrderStatus === 'cancelled' &&
+          (targetOrder.status === 'pending' || targetOrder.status === 'approved') &&
+          targetOrder.userId &&
+          targetOrder.personalBoostCycleId &&
+          Number(targetOrder.personalBoostPercent || 0) > 0
+        ) {
+          const overflow = detectPersonalBoostOverflow(db, targetOrder.userId, targetOrder.personalBoostCycleId);
+          if (overflow) {
+            logger.warning('POST /api/admin/orders', 'Personal Boost overflow after admin resurrected cancelled order', {
+              orderSn: targetOrder.orderSn,
+              ...overflow
+            });
+            recordAuditLog(db, {
+              adminId: admin?.id || 'admin',
+              adminName: admin?.name || admin?.phone || admin?.code || 'Admin',
+              action: 'personal_boost_overflow',
+              targetId: overflow.userId,
+              details: { orderSn: targetOrder.orderSn, ...overflow, trigger: 'admin_order_resurrected' }
+            });
+          }
+        }
       } else {
         let finalCashback = split.userCashbackAmount;
         let isCustom = false;
@@ -4838,6 +5168,7 @@ function registerCashbackRoutes(app) {
           finalCashback = finalCustomVal;
           isCustom = true;
         }
+        const applyCreateBoost = !isCustom && Boolean(createBoostPolicy?.boostGranted);
 
         targetOrder = {
           id: orderId({ orderSn: cleanOrderSn, platform: validPlatform }),
@@ -4855,6 +5186,10 @@ function registerCashbackRoutes(app) {
           cashbackRate: split.cashbackRate,
           lockedCashbackRate: split.cashbackRate,
           lockedTaxRate: split.taxDeductPercent,
+          purchaseTime: parsedAdminPurchaseTime > 0 ? parsedAdminPurchaseTime : null,
+          baseCashbackRate: createBoostPolicy ? createBoostPolicy.baseCashbackRate : resolveBaseVipCashbackRate(effectiveOrderUser, db.settings),
+          personalBoostPercent: applyCreateBoost ? createBoostPolicy.personalBoostPercent : 0,
+          personalBoostCycleId: applyCreateBoost ? createBoostPolicy.personalBoostCycleId : null,
           userCashbackAmount: finalCashback,
           adminShareAmount: Math.max(0, split.netCommission - finalCashback),
           status: validStatus,
@@ -4865,6 +5200,29 @@ function registerCashbackRoutes(app) {
           updatedAt: new Date().toISOString()
         };
         db.orders.unshift(targetOrder);
+        if (applyCreateBoost && matchedUser?.id && createBoostPolicy.personalBoostCycleId) {
+          newlyGrantedSlots.add(`${matchedUser.id}:${createBoostPolicy.personalBoostCycleId}`);
+          if (allowBoostException) grantedExceptionPolicy = { user: matchedUser, policy: createBoostPolicy };
+        }
+      }
+
+      if (grantedExceptionPolicy) {
+        recordAuditLog(db, {
+          adminId: admin?.id || 'admin',
+          adminName: admin?.name || admin?.phone || admin?.code || 'Admin',
+          action: 'personal_boost_exception_grant',
+          targetId: targetOrder.id,
+          details: {
+            orderSn: targetOrder.orderSn,
+            userId: grantedExceptionPolicy.user.id,
+            userCode: grantedExceptionPolicy.user.code,
+            cycleId: grantedExceptionPolicy.policy.personalBoostCycleId,
+            appliedBoostPercent: grantedExceptionPolicy.policy.personalBoostPercent,
+            reason: cleanBoostExceptionReason,
+            orderPurchaseTime: targetOrder.purchaseTime || null,
+            cycleStartedAt: grantedExceptionPolicy.policy.summary?.startedAt || null
+          }
+        });
       }
 
       if (targetOrder.userId && targetOrder.status === 'approved' && !isExplicitPositiveCustom) {
@@ -4888,6 +5246,8 @@ function registerCashbackRoutes(app) {
           previousCashbackAmount: prevOrderCashbackAmount,
           userCashbackAmount: targetOrder.userCashbackAmount,
           hasCustomCashback: targetOrder.hasCustomCashback,
+          personalBoostPercent: Number(targetOrder.personalBoostPercent || 0),
+          personalBoostCycleId: targetOrder.personalBoostCycleId || null,
           confirmNegativeWallet: Boolean(confirmNegativeWallet)
         }
       });
@@ -4903,6 +5263,7 @@ function registerCashbackRoutes(app) {
         ],
         { persist: false }
       );
+      assertPersonalBoostQuotaInvariant(db, newlyGrantedSlots);
       await saveDb(db);
 
       return {
@@ -4939,8 +5300,20 @@ function registerCashbackRoutes(app) {
       userCode,
       expectedCurrentStatus,
       expectedUserId,
-      recalculateVipRate = true
+      recalculateVipRate = true,
+      allowBoostException = false,
+      boostExceptionReason = ''
     } = req.body || {};
+
+    const cleanBoostExceptionReason =
+      typeof boostExceptionReason === 'string' ? boostExceptionReason.trim() : '';
+    if (allowBoostException && (cleanBoostExceptionReason.length < 5 || cleanBoostExceptionReason.length > 200)) {
+      return res.status(400).json({
+        ok: false,
+        code: 'BOOST_EXCEPTION_REASON_REQUIRED',
+        error: 'Vui lòng nhập lý do đặc cách áp dụng Boost (từ 5 đến 200 ký tự).'
+      });
+    }
 
     const cleanQuery = String(userQuery ?? userCode ?? '').trim();
     if (!cleanQuery || cleanQuery.toUpperCase() === 'GUEST') {
@@ -5035,6 +5408,11 @@ function registerCashbackRoutes(app) {
         const prevUserId = order.userId || null;
         const prevUserCode = order.userCode || 'GUEST';
         const prevCashback = Number(order.userCashbackAmount || 0);
+        const prevBoostSnapshot = {
+          baseCashbackRate: order.baseCashbackRate ?? null,
+          personalBoostPercent: Number(order.personalBoostPercent || 0),
+          personalBoostCycleId: order.personalBoostCycleId || null
+        };
         const nowIso = new Date().toISOString();
         const orderBackup = JSON.parse(JSON.stringify(order));
         const prevAuditLen = Array.isArray(db.auditLogs) ? db.auditLogs.length : 0;
@@ -5044,6 +5422,9 @@ function registerCashbackRoutes(app) {
           userCode: prevUserCode,
           cashbackRate: order.cashbackRate ?? null,
           lockedCashbackRate: order.lockedCashbackRate ?? null,
+          baseCashbackRate: prevBoostSnapshot.baseCashbackRate,
+          personalBoostPercent: prevBoostSnapshot.personalBoostPercent,
+          personalBoostCycleId: prevBoostSnapshot.personalBoostCycleId,
           userCashbackAmount: prevCashback,
           adminShareAmount: Number(order.adminShareAmount || 0),
           netCommission: Number(order.netCommission ?? order.totalCommission ?? 0),
@@ -5052,6 +5433,13 @@ function registerCashbackRoutes(app) {
           assignedBy: admin?.id || 'admin'
         };
 
+        // Revoke previous user's Personal Boost snapshot cleanly before evaluating target user
+        if (prevUserId && prevUserId !== targetUser.id) {
+          order.baseCashbackRate = null;
+          order.personalBoostPercent = 0;
+          order.personalBoostCycleId = null;
+        }
+
         order.userId = targetUser.id;
         order.userCode = targetUser.code;
         order.assignedBy = admin?.id || 'admin';
@@ -5059,14 +5447,53 @@ function registerCashbackRoutes(app) {
         order.statusSource = 'admin';
         order.updatedAt = nowIso;
 
+        const newlyGrantedSlots = new Set();
+        let assignPolicy = null;
         if (recalculateVipRate !== false && !order.hasCustomCashback) {
-          const newRate = resolveUserCashbackRate(targetUser, db.settings);
+          const effectiveGross = Number(order.grossCommission || order.netCommission || 0);
+          assignPolicy = resolveOrderCashbackPolicy({
+            user: targetUser,
+            settings: db.settings,
+            orders: db.orders,
+            grossCommission: effectiveGross,
+            status: order.status,
+            purchaseTime: order.purchaseTime || null,
+            existingOrder: order,
+            triggerEvent: prevUserId ? 'reassign_user' : 'first_user_attribution',
+            allowBoostException: Boolean(allowBoostException),
+            parseTimestampFn: parseAccessTradeTimestamp
+          });
           const netComm = Math.max(0, Number(order.netCommission ?? order.totalCommission ?? 0));
-          const newCashback = Math.round((netComm * newRate) / 100);
-          order.cashbackRate = newRate;
-          order.lockedCashbackRate = newRate;
+          const cbBps = Math.round(assignPolicy.cashbackRate * 100);
+          const newCashback = Math.round((netComm * cbBps) / 10000);
+          order.cashbackRate = assignPolicy.cashbackRate;
+          order.lockedCashbackRate = assignPolicy.cashbackRate;
+          order.baseCashbackRate = assignPolicy.baseCashbackRate;
+          order.personalBoostPercent = assignPolicy.personalBoostPercent;
+          order.personalBoostCycleId = assignPolicy.personalBoostCycleId;
           order.userCashbackAmount = newCashback;
           order.adminShareAmount = Math.max(0, netComm - newCashback);
+          if (assignPolicy.boostGranted && assignPolicy.personalBoostCycleId) {
+            newlyGrantedSlots.add(`${targetUser.id}:${assignPolicy.personalBoostCycleId}`);
+            if (allowBoostException) {
+              recordAuditLog(db, {
+                adminId: admin?.id || 'admin',
+                adminName: admin?.name || admin?.phone || admin?.code || 'Admin',
+                action: 'personal_boost_exception_grant',
+                targetId: order.id,
+                details: {
+                  orderSn: order.orderSn,
+                  userId: targetUser.id,
+                  userCode: targetUser.code,
+                  cycleId: assignPolicy.personalBoostCycleId,
+                  appliedBoostPercent: assignPolicy.personalBoostPercent,
+                  reason: cleanBoostExceptionReason,
+                  orderPurchaseTime: order.purchaseTime || null,
+                  cycleStartedAt: assignPolicy.summary?.startedAt || null
+                }
+              });
+            }
+          }
         }
 
         recordAuditLog(db, {
@@ -5082,12 +5509,20 @@ function registerCashbackRoutes(app) {
             newUserCode: order.userCode,
             previousCashbackAmount: prevCashback,
             newCashbackAmount: order.userCashbackAmount,
+            previousBoost: prevBoostSnapshot,
+            newBoost: {
+              baseCashbackRate: order.baseCashbackRate ?? null,
+              personalBoostPercent: Number(order.personalBoostPercent || 0),
+              personalBoostCycleId: order.personalBoostCycleId || null,
+              policyReason: assignPolicy?.reason || null
+            },
             recalculateVipRate: Boolean(recalculateVipRate !== false && !order.hasCustomCashback)
           }
         });
 
         recalculateAffectedWallets([prevUserId, prevUserCode, targetUser.id, targetUser.code], { persist: false });
         try {
+          assertPersonalBoostQuotaInvariant(db, newlyGrantedSlots);
           await saveDb(db);
         } catch (saveErr) {
           for (const k of Object.keys(order)) {
@@ -5174,6 +5609,11 @@ function registerCashbackRoutes(app) {
         const prevAssignedUserId = order.userId || null;
         const prevAssignedUserCode = order.userCode || null;
         const prevCashback = Number(order.userCashbackAmount || 0);
+        const prevAssignedBoost = {
+          baseCashbackRate: order.baseCashbackRate ?? null,
+          personalBoostPercent: Number(order.personalBoostPercent || 0),
+          personalBoostCycleId: order.personalBoostCycleId || null
+        };
         const orderBackup = JSON.parse(JSON.stringify(order));
         const prevAuditLen = Array.isArray(db.auditLogs) ? db.auditLogs.length : 0;
 
@@ -5185,11 +5625,32 @@ function registerCashbackRoutes(app) {
         if (snap.lockedCashbackRate !== undefined) {
           order.lockedCashbackRate = snap.lockedCashbackRate;
         }
+        order.baseCashbackRate = snap.baseCashbackRate !== undefined ? snap.baseCashbackRate : null;
+        order.personalBoostPercent = Number(snap.personalBoostPercent || 0);
+        order.personalBoostCycleId = snap.personalBoostCycleId || null;
         order.userCashbackAmount = Number(snap.userCashbackAmount || 0);
         order.adminShareAmount = Number(snap.adminShareAmount || 0);
         order.hasCustomCashback = Boolean(snap.hasCustomCashback);
         order.lastAssignmentSnapshot = null;
+        order.statusSource = 'admin';
         order.updatedAt = new Date().toISOString();
+
+        if (order.userId && order.personalBoostCycleId && Number(order.personalBoostPercent || 0) > 0) {
+          const overflow = detectPersonalBoostOverflow(db, order.userId, order.personalBoostCycleId);
+          if (overflow) {
+            logger.warning('POST /api/admin/orders/:id/revert-assignment', 'Personal Boost overflow after assignment revert', {
+              orderSn: order.orderSn,
+              ...overflow
+            });
+            recordAuditLog(db, {
+              adminId: admin?.id || 'admin',
+              adminName: admin?.name || admin?.phone || admin?.code || 'Admin',
+              action: 'personal_boost_overflow',
+              targetId: overflow.userId,
+              details: { orderSn: order.orderSn, ...overflow, trigger: 'revert_order_assignment' }
+            });
+          }
+        }
 
         recordAuditLog(db, {
           adminId: admin?.id || 'admin',
@@ -5203,7 +5664,13 @@ function registerCashbackRoutes(app) {
             restoredUserId: order.userId,
             restoredUserCode: order.userCode,
             previousCashbackAmount: prevCashback,
-            restoredCashbackAmount: order.userCashbackAmount
+            restoredCashbackAmount: order.userCashbackAmount,
+            previousBoost: prevAssignedBoost,
+            restoredBoost: {
+              baseCashbackRate: order.baseCashbackRate ?? null,
+              personalBoostPercent: Number(order.personalBoostPercent || 0),
+              personalBoostCycleId: order.personalBoostCycleId || null
+            }
           }
         });
 
@@ -5325,7 +5792,6 @@ function registerCashbackRoutes(app) {
 
     // Validate the entire batch before touching financial state. UI validation
     // alone is insufficient, including when an older client posts directly.
-    const uniqueRows = new Map();
     for (const row of rows) {
       if (!row || !/^[A-Za-z0-9_.-]{2,64}$/.test(String(row.orderSn || '')) ||
           !['shopee', 'tiktok'].includes(row.platform) ||
@@ -5335,15 +5801,20 @@ function registerCashbackRoutes(app) {
           (row.purchaseTime != null && (!Number.isSafeInteger(row.purchaseTime) || row.purchaseTime <= 0))) {
         return res.status(400).json({ error: 'Dữ liệu nhập không hợp lệ: kiểm tra mã đơn, sàn, trạng thái, số tiền và thời điểm báo cáo.' });
       }
-      const key = JSON.stringify([row.platform, row.orderSn.toUpperCase()]);
-      const previous = uniqueRows.get(key);
-      if (previous && ['status', 'userCode', 'totalCommission', 'orderAmount', 'eventTime'].some(k => previous[k] !== row[k])) {
-        return res.status(400).json({ error: 'Các dòng cùng mã đơn có dữ liệu đối soát mâu thuẫn.' });
-      }
-      uniqueRows.set(key, row);
     }
 
-    const preparedRows = [...uniqueRows.values()];
+    let preparedRows;
+    try {
+      preparedRows = prepareOrderedBatchEvents(rows, {
+        normalizeStatus: normalizeNetworkStatus,
+        parseTimestampFn: parseTimestamp,
+        parsePurchaseTimeFn: parseAccessTradeTimestamp,
+        rejectConflictingSameTimestamp: true
+      });
+    } catch (conflictErr) {
+      return res.status(conflictErr?.status || 400).json({ error: conflictErr.message });
+    }
+
     const BLOCKED_REASON_MESSAGES = {
       admin_locked: 'Đơn đã được Quản trị viên chốt trạng thái; bỏ qua cập nhật pending.',
       older_eventTime: 'Báo cáo cũ hơn dữ liệu đã nhập; đã bỏ qua.',
@@ -5353,7 +5824,7 @@ function registerCashbackRoutes(app) {
       pending_overwrite: 'Đơn đã duyệt/hủy; bỏ qua dữ liệu chờ duyệt.'
     };
 
-    const MAX_IMPORT_OCC_RETRIES = 2;
+    const MAX_IMPORT_OCC_RETRIES = 3;
     let importedCount = 0;
     let errors = [];
 
@@ -5365,6 +5836,8 @@ function registerCashbackRoutes(app) {
       importedCount = 0;
       errors = [];
       const affectedUsers = new Set();
+      const usageMap = buildPersonalBoostUsageMap(db.orders || []);
+      const newlyGrantedSlots = new Set();
 
       const candidateAttributionIds = preparedRows
         .map((r) => String(r?.userCode || r?.sub1 || '').split('-')[0].trim())
@@ -5387,6 +5860,7 @@ function registerCashbackRoutes(app) {
 
         try {
           const existing = db.orders.find(o => sameOrder(o, orderSn, r.platform));
+          const beforeSlot = getOccupiedBoostSlotKey(existing);
           const incomingTime = parseTimestamp(r.eventTime);
           const existingTime = parseTimestamp(existing?.eventTime);
           const incomingGross = Math.round(r.totalCommission);
@@ -5416,11 +5890,15 @@ function registerCashbackRoutes(app) {
             purchaseTime: r.purchaseTime || null,
             merchant: r.merchant ? String(r.merchant).trim().slice(0, 100) : null,
             rejectReason: r.rejectReason ? String(r.rejectReason).trim().slice(0, 500) : null,
-            _resultMeta: resultMeta
+            _resultMeta: resultMeta,
+            _usageMap: usageMap,
+            _newlyGrantedSlots: newlyGrantedSlots
           });
           if (resultMeta.blockedReason) {
             throw new Error(BLOCKED_REASON_MESSAGES[resultMeta.blockedReason] || 'Trạng thái đơn không cho phép cập nhật từ báo cáo này.');
           }
+          const afterSlot = getOccupiedBoostSlotKey(syncedOrd);
+          updateBoostUsageMapDelta(usageMap, beforeSlot, afterSlot);
           if (syncedOrd?.userId) affectedUsers.add(syncedOrd.userId);
           if (syncedOrd?.userCode) affectedUsers.add(syncedOrd.userCode);
           importedCount++;
@@ -5432,6 +5910,7 @@ function registerCashbackRoutes(app) {
       if (importedCount > 0) {
         await flushPendingOrderBoosts(db);
         recalculateAffectedWallets(affectedUsers, { persist: false });
+        assertPersonalBoostQuotaInvariant(db, newlyGrantedSlots);
         recordAuditLog(db, {
           adminId: req.adminUser.id, adminName: req.adminUser.name,
           action: 'import_orders', targetId: 'csv',
@@ -5445,6 +5924,7 @@ function registerCashbackRoutes(app) {
             logger.warning('POST /api/admin/import-orders', 'Retrying import save after STATE_CONFLICT', {
               attempt: attempt + 1
             });
+            await sleepOccJitter(attempt);
             continue;
           }
           throw saveErr;
@@ -5570,7 +6050,19 @@ function registerCashbackRoutes(app) {
   app.post('/api/admin/users/action', requireAdmin, asyncHandler(async (req, res) => {
     logger.logEnter('POST /api/admin/users/action');
 
-    const { userId, action, newPassword, amount, note, customCashbackPercent } = req.body || {};
+    const {
+      userId,
+      action,
+      newPassword,
+      amount,
+      note,
+      customCashbackPercent,
+      enabled,
+      configuredBoostPercent,
+      maxOrders,
+      showBadge,
+      resetCycle
+    } = req.body || {};
     if (!userId) return res.status(400).json({ error: 'Thiếu ID người dùng.' });
 
     const admin = req.adminUser || getAuthUser(req);
@@ -5741,13 +6233,156 @@ function registerCashbackRoutes(app) {
         details: { userCode: targetUser.code, oldRate, newRate: nextRate }
       });
       await saveDb(db);
+      const updatedAdminUser = sanitizeUserForAdmin(targetUser, db.settings, db.orders);
       logger.logLeave('POST /api/admin/users/action', { action, userCode: targetUser.code, newRate: nextRate });
       return res.json({
         status: 'ok',
         customCashbackPercent: nextRate,
+        user: updatedAdminUser,
+        personalBoost: updatedAdminUser?.personalBoost || null,
         message: nextRate === null
           ? `Đã đưa ${targetUser.code} về tỷ lệ hoàn tiền mặc định.`
           : `Đã cập nhật tỷ lệ hoàn riêng cho ${targetUser.code} thành ${nextRate}%.`
+      });
+    }
+
+    if (action === 'set_personal_boost') {
+      const nextEnabled = Boolean(enabled);
+      const shouldResetCycle = Boolean(resetCycle);
+      const prevCfg = normalizePersonalBoostConfig(targetUser);
+      const nextShowBadge = showBadge !== undefined ? Boolean(showBadge) : prevCfg.showBadge;
+
+      const hasRawPercent =
+        configuredBoostPercent !== undefined &&
+        configuredBoostPercent !== null &&
+        String(configuredBoostPercent).trim() !== '';
+
+      let nextPercent = prevCfg.configuredBoostPercent;
+      if (hasRawPercent) {
+        if (typeof configuredBoostPercent === 'boolean' || typeof configuredBoostPercent === 'object') {
+          return res.status(400).json({ error: 'Mức cộng thêm Boost phải là số dương hợp lệ.' });
+        }
+        const parsedPct = Number(configuredBoostPercent);
+        if (!Number.isFinite(parsedPct) || parsedPct <= 0 || parsedPct > 100) {
+          return res.status(400).json({ error: 'Mức cộng thêm Boost phải là số dương lớn hơn 0% và tối đa 100%.' });
+        }
+        nextPercent = Math.round(parsedPct * 100) / 100;
+      } else if (nextEnabled && !(prevCfg.configuredBoostPercent > 0)) {
+        return res.status(400).json({ error: 'Vui lòng nhập mức cộng thêm Boost lớn hơn 0% trước khi bật.' });
+      }
+
+      const standardTierRate = resolveBaseVipCashbackRate(targetUser, db.settings);
+      const isKeepingGrandfatheredPercent =
+        prevCfg.configuredBoostPercent !== null &&
+        nextPercent !== null &&
+        Math.round(nextPercent * 100) === Math.round(prevCfg.configuredBoostPercent * 100);
+      if (nextEnabled && nextPercent !== null && !isKeepingGrandfatheredPercent) {
+        const projectedTotal = Math.round((standardTierRate + nextPercent) * 100) / 100;
+        if (projectedTotal > 100) {
+          const maxAllowed = Math.max(0, Math.round((100 - standardTierRate) * 100) / 100);
+          return res.status(400).json({
+            error: `Tổng tỷ lệ (${standardTierRate}% + ${nextPercent}% = ${projectedTotal}%) vượt trần 100%. Tối đa cho hạng hiện tại là +${maxAllowed}%.`
+          });
+        }
+      }
+
+      let nextMaxOrders = prevCfg.maxOrders;
+      if (maxOrders !== undefined) {
+        const isUnlimited = maxOrders === null || String(maxOrders).trim() === '';
+        if (isUnlimited) {
+          nextMaxOrders = null;
+        } else {
+          if (typeof maxOrders === 'boolean' || typeof maxOrders === 'object') {
+            return res.status(400).json({ error: 'Giới hạn số đơn phải là số nguyên từ 1 đến 1000 hoặc để trống.' });
+          }
+          const parsedMax = Number(maxOrders);
+          if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > 1000) {
+            return res.status(400).json({ error: 'Giới hạn số đơn phải là số nguyên từ 1 đến 1000 hoặc để trống.' });
+          }
+          nextMaxOrders = parsedMax;
+        }
+      }
+
+      let adminUserOut = null;
+      await withUserLock(targetUser.id, async () => {
+        const lockedUser = db.users.find((u) => u.id === targetUser.id);
+        if (!lockedUser) return;
+        const currentCfg = normalizePersonalBoostConfig(lockedUser);
+        const nowIso = new Date().toISOString();
+
+        let nextCycleId = currentCfg.cycleId;
+        let nextStartedAt = currentCfg.startedAt;
+        let nextEndedAt = currentCfg.endedAt;
+
+        if (shouldResetCycle || (nextEnabled && !currentCfg.cycleId)) {
+          nextCycleId = generatePersonalBoostCycleId();
+          nextStartedAt = nowIso;
+          nextEndedAt = null;
+        } else if (nextEnabled) {
+          if (!nextStartedAt) nextStartedAt = nowIso;
+          nextEndedAt = null;
+        } else {
+          nextEndedAt = currentCfg.enabled ? nowIso : (currentCfg.endedAt || nowIso);
+        }
+
+        lockedUser.personalBoost = {
+          configuredBoostPercent: nextPercent,
+          maxOrders: nextMaxOrders,
+          enabled: nextEnabled,
+          showBadge: nextShowBadge,
+          cycleId: nextCycleId,
+          startedAt: nextStartedAt,
+          endedAt: nextEndedAt,
+          updatedAt: nowIso
+        };
+
+        adminUserOut = sanitizeUserForAdmin(lockedUser, db.settings, db.orders);
+        recordAuditLog(db, {
+          adminId,
+          adminName,
+          action: 'set_personal_boost',
+          targetId: lockedUser.id,
+          details: {
+            userCode: lockedUser.code,
+            resetCycle: shouldResetCycle,
+            before: {
+              enabled: currentCfg.enabled,
+              configuredBoostPercent: currentCfg.configuredBoostPercent,
+              maxOrders: currentCfg.maxOrders,
+              showBadge: currentCfg.showBadge,
+              cycleId: currentCfg.cycleId
+            },
+            after: {
+              enabled: nextEnabled,
+              configuredBoostPercent: nextPercent,
+              maxOrders: nextMaxOrders,
+              showBadge: nextShowBadge,
+              cycleId: nextCycleId,
+              usedOrders: adminUserOut?.personalBoost?.usedOrders ?? 0,
+              status: adminUserOut?.personalBoost?.status || 'not_configured'
+            }
+          }
+        });
+        await saveDb(db);
+      });
+
+      logger.logLeave('POST /api/admin/users/action', {
+        action,
+        userCode: targetUser.code,
+        enabled: nextEnabled,
+        configuredBoostPercent: nextPercent,
+        maxOrders: nextMaxOrders,
+        resetCycle: shouldResetCycle
+      });
+      return res.json({
+        status: 'ok',
+        user: adminUserOut,
+        personalBoost: adminUserOut?.personalBoost || null,
+        message: nextEnabled
+          ? shouldResetCycle
+            ? `Đã tạo đợt Boost riêng mới (+${nextPercent}%) cho ${targetUser.code}.`
+            : `Đã lưu cấu hình Boost riêng (+${nextPercent}%) cho ${targetUser.code}.`
+          : `Đã tắt Boost riêng cho ${targetUser.code}.`
       });
     }
 

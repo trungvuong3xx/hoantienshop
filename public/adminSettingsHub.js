@@ -59,6 +59,7 @@
     { key: 'cashbackPercent', inputId: 'admCashbackPercent', groupId: 'cashback', label: '% Hoa hồng hoàn mặc định', keywords: 'hoan tien cashback ty le chia se', requiresConfirm: true },
     { key: 'referralBountyAmount', inputId: 'admReferralBounty', groupId: 'cashback', label: 'Thưởng giới thiệu đơn đầu (VNĐ)', keywords: 'gioi thieu moi ban be referral thuong', requiresConfirm: true },
     { key: 'vipTiersEnabled', inputId: 'admVipTiersEnabled', groupId: 'vip', label: 'Bật tự động phân hạng VIP', keywords: 'vip hang thanh vien tu dong', requiresConfirm: true },
+    { key: 'personalBoostFeatureEnabled', inputId: 'admPersonalBoostFeatureEnabled', groupId: 'vip', label: 'Bật tính năng Ưu đãi cộng thêm (Boost riêng)', keywords: 'personal boost uu dai cong them kill switch', requiresConfirm: true },
     { key: 'vipTiers', inputId: 'admVipTiersTableBody', groupId: 'vip', label: 'Bảng 4 bậc VIP (Đồng, Bạc, Vàng, Kim Cương)', keywords: 'vip dong bac vang kim cuong nguong chi tieu', requiresConfirm: true },
     { key: 'minWithdrawAmount', inputId: 'admMinWithdraw', groupId: 'wallet', label: 'Số tiền rút tối thiểu (VNĐ)', keywords: 'rut tien vi han muc toi thieu withdraw', requiresConfirm: true },
     { key: 'leaderboardSeason.mode', inputId: 'admLbSeasonMode', groupId: 'leaderboard', label: 'Chu kỳ mùa giải BXH', keywords: 'bang xep hang bxh mua giai tuan thang nam', requiresConfirm: false },
@@ -196,6 +197,7 @@
       });
       return {
         vipTiersEnabled: chk('admVipTiersEnabled', true),
+        personalBoostFeatureEnabled: chk('admPersonalBoostFeatureEnabled', true),
         vipTiers
       };
     }
@@ -583,6 +585,7 @@
       setVal('admReferralBounty', s.referralBountyAmount ?? 10000);
     } else if (groupId === 'vip') {
       setChk('admVipTiersEnabled', s.vipTiersEnabled !== false);
+      setChk('admPersonalBoostFeatureEnabled', s.personalBoostFeatureEnabled !== false);
       if (typeof window.renderAdminVipTiersTable === 'function') {
         window.renderAdminVipTiersTable(s.vipTiers || []);
       }

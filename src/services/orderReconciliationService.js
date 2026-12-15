@@ -41,9 +41,10 @@ function parseAccessTradeTimestamp(val) {
   if (!val) return 0;
   if (typeof val === 'string') {
     const str = val.trim();
-    if (/^\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(str)) {
-      const normalized = str.replace(/\//g, '-').replace(' ', 'T');
-      const parsedVn = new Date(`${normalized}+07:00`).getTime();
+    const m = /^(\d{4})[-/](\d{2})[-/](\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/.exec(str);
+    if (m) {
+      const normalized = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6] || '00'}+07:00`;
+      const parsedVn = new Date(normalized).getTime();
       if (Number.isFinite(parsedVn) && parsedVn > 0) return Math.trunc(parsedVn);
     }
   }
@@ -131,7 +132,6 @@ function sanitizeOrderForUser(o) {
     platform: o.platform,
     productName: o.productName,
     orderAmount: o.orderAmount,
-    cashbackRate: o.cashbackRate,
     userCashbackAmount: o.userCashbackAmount,
     status: o.status,
     rejectReason: o.rejectReason || null,

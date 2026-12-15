@@ -8,8 +8,14 @@ const {
   reloadStateFromPostgres,
   findClickById,
   recalculateAffectedWallets,
-  pruneExpiredAuthRecords
+  pruneExpiredAuthRecords,
+  assertPersonalBoostQuotaInvariant
 } = require('../services/dbService');
+
+function sleepWithJitter(attempt) {
+  const delayMs = 25 * (attempt + 1) + Math.floor(Math.random() * 35);
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
 const { sameOrder } = require('../services/orderIdentity');
 const { parseAccessTradeTimestamp } = require('../services/orderReconciliationService');
 const { verifyWebhookRequest } = require('../services/webhookSecurityService');
@@ -354,7 +360,7 @@ function registerWebhookCronRoutes(app, deps) {
       return res.json({ status: 'ok', orderSn: cleanSn, idempotent: true });
     }
 
-    const MAX_OCC_RETRIES = 2;
+    const MAX_OCC_RETRIES = 5;
     try {
       let order;
       const cleanSub = String(rawSubId || '').split('-')[0].trim();
@@ -410,11 +416,6 @@ function registerWebhookCronRoutes(app, deps) {
               effectiveStatus = agg.status;
               effectiveAmount = agg.orderAmount;
               effectiveCommission = agg.grossCommission;
-              // Never let a stale pending reward=0 postback clobber a positive commission
-              // that was already reconciled from AccessTrade /v1/order-list.
-              // Also, if an order was originally synced from /v1/order-list (networkItems was empty)
-              // with a positive commission (e.g. main 0đ + _bonus 6,708đ), a lone main-item reward=0
-              // postback (pending OR approved) must NOT zero out the order's commission or shrink orderAmount.
               const shouldPreserveApiCommission =
                 effectiveStatus !== 'cancelled' &&
                 effectiveCommission === 0 &&
@@ -441,6 +442,7 @@ function registerWebhookCronRoutes(app, deps) {
               }
             }
 
+            const newlyGrantedSlots = new Set();
             order = upsertNetworkOrder(db, {
               orderSn: cleanSn,
               rawSubId,
@@ -453,7 +455,8 @@ function registerWebhookCronRoutes(app, deps) {
               purchaseTime: parsedPurchaseTime || null,
               merchant: resolvedMerchant || null,
               rejectReason: sanitizeWebhookString(src.reason_rejected || src.reason_reject, DISALLOWED_GENERIC_LITERALS) || null,
-              networkItems: nextNetworkItems
+              networkItems: nextNetworkItems,
+              _newlyGrantedSlots: newlyGrantedSlots
             });
 
             await flushPendingOrderBoosts(db);
@@ -461,15 +464,18 @@ function registerWebhookCronRoutes(app, deps) {
               [prevUserId, prevUserCode, order?.userId, order?.userCode],
               { persist: false }
             );
+            assertPersonalBoostQuotaInvariant(db, newlyGrantedSlots);
             await saveDb(db);
           });
           break;
         } catch (innerErr) {
           if (innerErr?.code === 'STATE_CONFLICT' && attempt < MAX_OCC_RETRIES) {
+            await releaseWebhookReceipt(db, 'accesstrade', src);
             logger.warning('AccessTradePostback', 'Retrying concurrent postback after STATE_CONFLICT', {
               orderSn: cleanSn,
               attempt: attempt + 1
             });
+            await sleepWithJitter(attempt);
             continue;
           }
           throw innerErr;
@@ -510,7 +516,7 @@ function registerWebhookCronRoutes(app, deps) {
 
   app.post('/api/webhooks/postback', webhookPostbackLimiter, asyncHandler(async (req, res) => {
     logger.logEnter('POST /api/webhooks/postback');
-    const db = ensureDbLoaded();
+    let db = ensureDbLoaded();
 
     const authResult = verifyWebhookRequest(req, db);
     if (!authResult.valid) {
@@ -532,8 +538,9 @@ function registerWebhookCronRoutes(app, deps) {
       billing
     } = req.body || {};
     if (!orderSn) return res.status(400).json({ error: 'Missing orderSn' });
-    const existing = db.orders.find((o) => sameOrder(o, orderSn, platform));
-    if (!(await acceptWebhookReceipt(db, 'postback', req.body, existing, normalizeNetworkStatus(status)))) {
+    const normalizedStatus = normalizeNetworkStatus(status);
+    const existingInitial = db.orders.find((o) => sameOrder(o, orderSn, platform));
+    if (!(await acceptWebhookReceipt(db, 'postback', req.body, existingInitial, normalizedStatus))) {
       return res.json({ status: 'ok', idempotent: true });
     }
 
@@ -541,36 +548,73 @@ function registerWebhookCronRoutes(app, deps) {
     const validComm = Number.isFinite(rawComm) && rawComm >= 0 ? rawComm : 0;
     const rawBilling = Number(orderAmount ?? billing ?? 0);
     const validBilling = Number.isFinite(rawBilling) && rawBilling >= 0 ? rawBilling : 0;
+    const parsedPurchaseTime =
+      parseAccessTradeTimestamp(req.body?.purchaseTime || req.body?.purchase_time || req.body?.sales_time) || null;
+    const rawEventTime = req.body?.eventTime || req.body?.event_time || req.body?.update_time || req.body?.timestamp;
 
+    const MAX_OCC_RETRIES = 5;
     try {
       const cleanSub = String(clickId || sub1 || sub_id || '').split('-')[0].trim();
-      const clickRecord = cleanSub ? await findClickById(cleanSub, { forAttribution: true }) : null;
-      const matchedUserId = clickRecord?.userId || db.users.find((u) => (u.code && String(u.code).toUpperCase() === cleanSub.toUpperCase()) || u.phone === cleanSub)?.id;
-      const lockKeys = [existing?.userId, matchedUserId].filter(Boolean);
-
       let order;
-      await withOrderedUserLocks(lockKeys.length ? lockKeys : ['global'], async () => {
-        const prevUserId = existing?.userId || null;
-        const prevUserCode = existing?.userCode || null;
-        order = upsertNetworkOrder(db, {
-          orderSn,
-          rawSubId: clickId || sub1 || sub_id || '',
-          grossCommission: validComm,
-          orderAmount: validBilling,
-          status: normalizeNetworkStatus(status),
-          platform,
-          productName,
-          eventTime: req.body?.eventTime || req.body?.event_time || req.body?.update_time || req.body?.timestamp,
-          purchaseTime: req.body?.purchaseTime || req.body?.purchase_time
-        });
 
-        await flushPendingOrderBoosts(db);
-        recalculateAffectedWallets(
-          [prevUserId, prevUserCode, order?.userId, order?.userCode],
-          { persist: false }
-        );
-        await saveDb(db);
-      });
+      for (let attempt = 0; attempt <= MAX_OCC_RETRIES; attempt++) {
+        if (attempt > 0) {
+          await reloadStateFromPostgres({ strict: true });
+          db = ensureDbLoaded();
+          const refreshedExisting = db.orders.find((o) => sameOrder(o, orderSn, platform));
+          if (!(await acceptWebhookReceipt(db, 'postback', req.body, refreshedExisting, normalizedStatus))) {
+            return res.json({ status: 'ok', idempotent: true });
+          }
+        }
+
+        const existing = db.orders.find((o) => sameOrder(o, orderSn, platform));
+        const clickRecord = cleanSub ? await findClickById(cleanSub, { forAttribution: true }) : null;
+        const matchedUserId =
+          clickRecord?.userId ||
+          db.users.find((u) => (u.code && String(u.code).toUpperCase() === cleanSub.toUpperCase()) || u.phone === cleanSub)?.id;
+        const lockKeys = [existing?.userId, matchedUserId].filter(Boolean);
+
+        try {
+          await withOrderedUserLocks(lockKeys.length ? lockKeys : ['global'], async () => {
+            const latestExisting = db.orders.find((o) => sameOrder(o, orderSn, platform));
+            const prevUserId = latestExisting?.userId || null;
+            const prevUserCode = latestExisting?.userCode || null;
+            const newlyGrantedSlots = new Set();
+            order = upsertNetworkOrder(db, {
+              orderSn,
+              rawSubId: clickId || sub1 || sub_id || '',
+              grossCommission: validComm,
+              orderAmount: validBilling,
+              status: normalizedStatus,
+              platform,
+              productName,
+              eventTime: rawEventTime,
+              purchaseTime: parsedPurchaseTime,
+              _newlyGrantedSlots: newlyGrantedSlots
+            });
+
+            await flushPendingOrderBoosts(db);
+            recalculateAffectedWallets(
+              [prevUserId, prevUserCode, order?.userId, order?.userCode],
+              { persist: false }
+            );
+            assertPersonalBoostQuotaInvariant(db, newlyGrantedSlots);
+            await saveDb(db);
+          });
+          break;
+        } catch (innerErr) {
+          if (innerErr?.code === 'STATE_CONFLICT' && attempt < MAX_OCC_RETRIES) {
+            await releaseWebhookReceipt(db, 'postback', req.body || {});
+            logger.warning('POST /api/webhooks/postback', 'Retrying concurrent postback after STATE_CONFLICT', {
+              orderSn,
+              attempt: attempt + 1
+            });
+            await sleepWithJitter(attempt);
+            continue;
+          }
+          throw innerErr;
+        }
+      }
 
       logger.logLeave('POST /api/webhooks/postback', { orderSn: order?.orderSn, status: order?.status });
       return res.json({ status: 'ok', orderSn: order?.orderSn });

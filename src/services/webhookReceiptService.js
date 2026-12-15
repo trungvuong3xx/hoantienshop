@@ -72,32 +72,45 @@ async function acceptWebhookReceipt(db, provider, payload, existing, nextStatus)
       throw error;
     }
     if (!localStored) {
-      (db.webhookReceipts ||= []).push({ key, hash });
+      (db.webhookReceipts ||= []).push({ key, hash, state: 'processing', createdAt: Date.now() });
     }
     return true;
   }
 
-  // In-memory / local JSON mode: synchronous check-and-push with zero awaits in between.
-  const stored = (db.webhookReceipts || []).find((r) => r.key === key)?.hash;
-  if (stored && stored !== hash) {
-    const error = new Error('Webhook event ID reused with a different payload');
-    error.status = 409;
-    throw error;
+  // In-memory / local JSON mode:
+  // 1) Check committed receipts first (equivalent to PG webhook_receipts table).
+  const committed = (db.committedWebhookReceipts || []).find((r) => r.key === key);
+  if (committed) {
+    if (committed.hash !== hash) {
+      const error = new Error('Webhook event ID reused with a different payload');
+      error.status = 409;
+      throw error;
+    }
+    return false;
   }
-  if (stored) return false;
+
+  // 2) Check request-scoped in-flight processing queue (cleared on releaseWebhookReceipt / reloadStateFromPostgres).
+  const processing = (db.webhookReceipts || []).find((r) => r.key === key);
+  if (processing) {
+    if (processing.hash !== hash) {
+      const error = new Error('Webhook event ID reused with a different payload');
+      error.status = 409;
+      throw error;
+    }
+    return false;
+  }
   if (requiresEventTime) {
     const error = new Error('A provider event time is required to change a finalized order; reconcile with provider API.');
     error.status = 409;
     throw error;
   }
-  (db.webhookReceipts ||= []).push({ key, hash });
+  (db.webhookReceipts ||= []).push({ key, hash, state: 'processing', createdAt: Date.now() });
   return true;
 }
 
 /**
- * Removes an uncommitted receipt entry from the in-memory request state if saveDb() fails.
- * In PostgreSQL mode, receipts are only inserted inside the saveDb() transaction so rollback
- * automatically releases them without risking deletion of an already-committed receipt.
+ * Removes an uncommitted processing receipt entry from request state if saveDb() fails or hits STATE_CONFLICT.
+ * Committed receipts (PG webhook_receipts / db.committedWebhookReceipts) are NEVER removed.
  */
 async function releaseWebhookReceipt(db, provider, payload) {
   const { key, hash } = computeWebhookReceipt(provider, payload);

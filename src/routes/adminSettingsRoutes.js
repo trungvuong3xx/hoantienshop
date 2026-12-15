@@ -128,6 +128,7 @@ function registerAdminSettingsRoutes(app, deps) {
     const safeSettings = { ...db.settings };
     safeSettings.zaloGroupUrl = db.settings.zaloGroupUrl || DEFAULT_ZALO_GROUP_URL;
     safeSettings.zaloWidgetEnabled = db.settings.zaloWidgetEnabled ?? true;
+    safeSettings.personalBoostFeatureEnabled = db.settings.personalBoostFeatureEnabled !== false;
     safeSettings.leaderboardSeason = getNormalizedLeaderboardSeason(db.settings);
     safeSettings.leaderboardRewards = getNormalizedLeaderboardRewards(db.settings);
     safeSettings.settingsVersion = Number(db.settings.settingsVersion || 1);
@@ -389,6 +390,10 @@ function registerAdminSettingsRoutes(app, deps) {
 
     if (body.vipTiersEnabled !== undefined) {
       db.settings.vipTiersEnabled = Boolean(body.vipTiersEnabled);
+    }
+
+    if (body.personalBoostFeatureEnabled !== undefined) {
+      db.settings.personalBoostFeatureEnabled = Boolean(body.personalBoostFeatureEnabled);
     }
 
     if (body.vipTiers !== undefined) {

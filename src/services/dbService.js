@@ -11,6 +11,7 @@ const logger = require('../utils/logger');
 const { orderKey, migrateLegacyOrderIdentity, ledgerOrderKey, orderLedgerRef } = require('./orderIdentity');
 const { cleanExpiredClicks } = require('../utils/clickManager');
 const { encryptSettingsObject, decryptSettingsObject } = require('../utils/secretCrypto');
+const personalBoostPolicy = require('./personalBoostPolicy');
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const IS_TEST_ENV = process.env.NODE_ENV === 'test';
@@ -535,6 +536,43 @@ function resolveUserCashbackRate(user, settings = {}) {
   return Number.isFinite(fallback) && fallback >= 0 ? fallback : 70;
 }
 
+function resolveBaseVipCashbackRate(user, settings = {}) {
+  return personalBoostPolicy.resolveBaseVipCashbackRate(user, settings, {
+    getNormalizedVipTiers,
+    resolveVipTier
+  });
+}
+
+function getPersonalBoostSummary(user, settings = {}, ordersOrUsageMap = null) {
+  return personalBoostPolicy.getPersonalBoostSummary(user, settings, ordersOrUsageMap, {
+    getNormalizedVipTiers,
+    resolveVipTier
+  });
+}
+
+function resolveOrderCashbackPolicy(options = {}) {
+  return personalBoostPolicy.resolveOrderCashbackPolicy({
+    ...options,
+    getNormalizedVipTiers,
+    resolveVipTier
+  });
+}
+
+/**
+ * Admin-only user serializer: extends sanitizeUser with full Personal Boost metadata.
+ * NEVER call this for customer-facing endpoints.
+ */
+function sanitizeUserForAdmin(user, settings = {}, ordersOrUsageMap = null) {
+  const base = sanitizeUser(user);
+  if (!base) return null;
+  const summary = getPersonalBoostSummary(user, settings, ordersOrUsageMap);
+  const { personalBoostPublic: _omitPublic, ...adminPersonalBoost } = summary;
+  return {
+    ...base,
+    personalBoost: adminPersonalBoost
+  };
+}
+
 // ================= COMMISSION & TAX CALCULATION (10% PIT + CASHBACK SPLIT) =================
 
 const MAX_COMMISSION_VND = 1e12;
@@ -603,6 +641,7 @@ function getDefaultSettings() {
     supportZalo: process.env.SUPPORT_ZALO || '',
     zaloGroupUrl: (process.env.ZALO_GROUP_URL || '').trim(),
     zaloWidgetEnabled: true,
+    personalBoostFeatureEnabled: true,
     lastAutoSyncAt: null,
     shortenerProvider: process.env.SHORTENER_PROVIDER || 'none'
   };
@@ -742,8 +781,14 @@ function normalizeState(raw, initial = null) {
     raw = {};
   }
   const defaultInit = initial || getInitialData();
+  const legacyCommitted = Array.isArray(raw.committedWebhookReceipts)
+    ? raw.committedWebhookReceipts
+    : Array.isArray(raw.webhookReceipts)
+      ? raw.webhookReceipts.filter((r) => r && r.key && r.hash && r.state !== 'processing')
+      : [];
   const state = {
-    webhookReceipts: Array.isArray(raw.webhookReceipts) ? raw.webhookReceipts : [],
+    webhookReceipts: [],
+    committedWebhookReceipts: legacyCommitted,
     settings: decryptSettingsObject(
       { ...defaultInit.settings, ...(raw.settings || {}) },
       getSettingsEncryptionSecret()
@@ -769,6 +814,9 @@ function normalizeState(raw, initial = null) {
   }
   if (typeof state.settings.zaloWidgetEnabled !== 'boolean') {
     state.settings.zaloWidgetEnabled = true;
+  }
+  if (typeof state.settings.personalBoostFeatureEnabled !== 'boolean') {
+    state.settings.personalBoostFeatureEnabled = true;
   }
   migrateReferralBountySetting(state.settings);
   return state;
@@ -878,7 +926,8 @@ async function runWithStateContext(fn, { incrementalOnly = false } = {}) {
   const data = incrementalOnly
     ? { ...base, users: structuredClone(base.users), settings: structuredClone(base.settings) }
     : {
-        ...structuredClone({ ...base, clicks: [] }),
+        ...structuredClone({ ...base, clicks: [], webhookReceipts: [] }),
+        webhookReceipts: [],
         clicks: Array.isArray(base.clicks) ? base.clicks.slice() : []
       };
   const context = {
@@ -936,6 +985,48 @@ async function performSaveDb(data, expectedVersion, deletedOrders = [], onBefore
 }
 
 /**
+ * Atomically promotes request-scoped processing receipts into committedWebhookReceipts
+ * for local/memory mode, providing strict parity with PostgreSQL webhook_receipts commits.
+ */
+function promoteLocalWebhookReceipts(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return;
+  const pending = Array.isArray(snapshot.webhookReceipts) ? snapshot.webhookReceipts : [];
+  if (!Array.isArray(snapshot.committedWebhookReceipts)) {
+    snapshot.committedWebhookReceipts = [];
+  }
+  if (pending.length === 0) return;
+
+  const existingByKey = new Map();
+  for (const r of snapshot.committedWebhookReceipts) {
+    if (r && r.key) existingByKey.set(r.key, r);
+  }
+  for (const receipt of pending) {
+    if (!receipt || !receipt.key) continue;
+    const prev = existingByKey.get(receipt.key);
+    if (prev) {
+      if (prev.hash !== receipt.hash) {
+        const conflictErr = new Error('Webhook receipt payload conflict');
+        conflictErr.status = 409;
+        throw conflictErr;
+      }
+      const dupErr = new Error('Webhook event already processed concurrently');
+      dupErr.status = 409;
+      dupErr.code = 'WEBHOOK_ALREADY_PROCESSED';
+      throw dupErr;
+    }
+    const committed = {
+      key: receipt.key,
+      hash: receipt.hash,
+      state: 'committed',
+      createdAt: Number(receipt.createdAt || Date.now())
+    };
+    snapshot.committedWebhookReceipts.push(committed);
+    existingByKey.set(committed.key, committed);
+  }
+  snapshot.webhookReceipts = [];
+}
+
+/**
  * Robust serialized save with internal queue error isolation and batch coalescing.
  * If a save fails, the caller receives the error, but the internal queue recovers immediately.
  */
@@ -954,12 +1045,16 @@ function saveDb(data = memoryCache, { deletedOrders = [], onBeforeCommit = null 
           const error = new Error('Dữ liệu đã thay đổi. Vui lòng tải lại và thử lại.');
           error.status = 409; error.code = 'STATE_CONFLICT'; throw error;
         }
+        if (!pgPool) {
+          promoteLocalWebhookReceipts(snapshot);
+        }
         await performSaveDb(snapshot, expectedVersion, deletionTargets, onBeforeCommit);
         if (!pgPool) currentDbVersion++;
         context.version = currentDbVersion;
-        if (pgPool) {
-          snapshot.webhookReceipts = [];
-          if (Array.isArray(context.data?.webhookReceipts)) context.data.webhookReceipts = [];
+        snapshot.webhookReceipts = [];
+        if (Array.isArray(context.data?.webhookReceipts)) context.data.webhookReceipts = [];
+        if (!pgPool && Array.isArray(snapshot.committedWebhookReceipts)) {
+          context.data.committedWebhookReceipts = structuredClone(snapshot.committedWebhookReceipts);
         }
         const published = structuredClone(snapshot);
         if (memoryCache) Object.assign(memoryCache, published);
@@ -1016,6 +1111,9 @@ function saveDb(data = memoryCache, { deletedOrders = [], onBeforeCommit = null 
       pendingSaveData = null;
       try {
         if (generation !== saveGeneration) throw cacheUnavailableError();
+        if (!pgPool) {
+          promoteLocalWebhookReceipts(snapshot);
+        }
         await performSaveDb(snapshot);
         if (!pgPool) currentDbVersion++;
         resolveCaller();
@@ -1080,7 +1178,19 @@ async function withUserLock(userId, fn, { syncCache = false } = {}) {
   }
 }
 
-const CURRENT_SCHEMA_VERSION = '2026_12_10_dot3_telemetry_v1';
+async function withOrderedUserLocks(keys, fn) {
+  const uniqueKeys = Array.from(
+    new Set((Array.isArray(keys) ? keys : [keys]).filter((k) => k !== null && k !== undefined && String(k).trim() !== '').map(String))
+  ).sort();
+  if (uniqueKeys.length === 0) return fn();
+  const acquire = (idx) => {
+    if (idx >= uniqueKeys.length) return fn();
+    return withUserLock(uniqueKeys[idx], () => acquire(idx + 1));
+  };
+  return acquire(0);
+}
+
+const CURRENT_SCHEMA_VERSION = '2026_12_15_personal_boost_v1';
 
 /**
  * Runs idempotent PostgreSQL schema & index migrations under a single advisory lock.
@@ -1093,6 +1203,7 @@ async function runPostgresMigrations(pool = pgPool) {
   try {
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(18471203)');
+    await client.query("SET LOCAL lock_timeout = '5s'");
     await client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         version TEXT PRIMARY KEY,
@@ -1349,6 +1460,24 @@ async function runPostgresMigrations(pool = pgPool) {
       ALTER TABLE users ADD COLUMN IF NOT EXISTS leaderboard_hide_amount BOOLEAN DEFAULT FALSE;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS lb_notify_disabled BOOLEAN DEFAULT FALSE;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS active_cosmetics JSONB;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_boost_percent NUMERIC NULL;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_boost_max_orders INTEGER NULL;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_boost_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_boost_show_badge BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_boost_cycle_id TEXT NULL;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_boost_started_at TIMESTAMPTZ NULL;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_boost_ended_at TIMESTAMPTZ NULL;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_boost_updated_at TIMESTAMPTZ NULL;
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_users_personal_boost_percent') THEN
+          ALTER TABLE users ADD CONSTRAINT chk_users_personal_boost_percent
+            CHECK (personal_boost_percent IS NULL OR (personal_boost_percent > 0 AND personal_boost_percent <= 100));
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_users_personal_boost_max_orders') THEN
+          ALTER TABLE users ADD CONSTRAINT chk_users_personal_boost_max_orders
+            CHECK (personal_boost_max_orders IS NULL OR personal_boost_max_orders >= 1);
+        END IF;
+      END $$;
       CREATE TABLE IF NOT EXISTS user_avatars (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
@@ -1392,6 +1521,16 @@ async function runPostgresMigrations(pool = pgPool) {
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS network_items JSONB;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_by TEXT;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_at TIMESTAMPTZ;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS purchase_time BIGINT NULL;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS base_cashback_rate NUMERIC NULL;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS personal_boost_percent NUMERIC NOT NULL DEFAULT 0;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS personal_boost_cycle_id TEXT NULL;
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_orders_personal_boost_percent') THEN
+          ALTER TABLE orders ADD CONSTRAINT chk_orders_personal_boost_percent
+            CHECK (personal_boost_percent >= 0 AND personal_boost_percent <= 100);
+        END IF;
+      END $$;
 
       -- Phase 4 & P1-02 Hot Performance Indexes (Idempotent) + Drop 4 Redundant Duplicate Indexes
       DROP INDEX IF EXISTS idx_users_phone;
@@ -1404,6 +1543,15 @@ async function runPostgresMigrations(pool = pgPool) {
       CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_orders_unassigned_created ON orders(created_at DESC) WHERE user_id IS NULL;
       CREATE INDEX IF NOT EXISTS idx_orders_click_id ON orders(click_id) WHERE click_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_orders_personal_boost_active_slot
+        ON orders (user_id, personal_boost_cycle_id)
+        WHERE personal_boost_cycle_id IS NOT NULL
+          AND personal_boost_percent > 0
+          AND status IN ('pending', 'approved')
+          AND NOT COALESCE(claim_rejected, FALSE);
+      CREATE INDEX IF NOT EXISTS idx_users_personal_boost_enabled
+        ON users (id)
+        WHERE personal_boost_enabled = TRUE;
       CREATE INDEX IF NOT EXISTS idx_ledger_user_created ON ledger(user_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_withdrawals_user_status ON withdrawals(user_id, status, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_withdrawals_active_status_created ON withdrawals(status, created_at DESC) WHERE archived_at IS NULL;
@@ -1603,6 +1751,9 @@ async function loadAuthoritativeStateFromPostgres(client) {
     if (Array.isArray(p.auditLogs)) payloadAuditLogs = p.auditLogs;
   }
   migrateReferralBountySetting(settings);
+  if (typeof settings.personalBoostFeatureEnabled !== 'boolean') {
+    settings.personalBoostFeatureEnabled = true;
+  }
 
   let finalUsers = [];
   if (usersRes.rows.length > 0) {
@@ -1684,6 +1835,7 @@ async function loadAuthoritativeStateFromPostgres(client) {
   return {
     settings,
     webhookReceipts: [],
+    committedWebhookReceipts: [],
     users: finalUsers,
     clicks: finalClicks,
     orders: finalOrders,
@@ -1779,8 +1931,9 @@ async function batchSyncUsers(client, users) {
 
     for (const u of chunk) {
       if (!u || !u.id) continue;
+      const pb = personalBoostPolicy.normalizePersonalBoostConfig(u);
       valuePlaceholders.push(
-        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11}, $${pIdx + 12}, $${pIdx + 13}, $${pIdx + 14}, $${pIdx + 15}, $${pIdx + 16}, $${pIdx + 17}, $${pIdx + 18}, $${pIdx + 19}, $${pIdx + 20}, $${pIdx + 21}, $${pIdx + 22}, $${pIdx + 23}, $${pIdx + 24}, $${pIdx + 25}, $${pIdx + 26}, $${pIdx + 27}, $${pIdx + 28}, $${pIdx + 29}::jsonb, $${pIdx + 30})`
+        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11}, $${pIdx + 12}, $${pIdx + 13}, $${pIdx + 14}, $${pIdx + 15}, $${pIdx + 16}, $${pIdx + 17}, $${pIdx + 18}, $${pIdx + 19}, $${pIdx + 20}, $${pIdx + 21}, $${pIdx + 22}, $${pIdx + 23}, $${pIdx + 24}, $${pIdx + 25}, $${pIdx + 26}, $${pIdx + 27}, $${pIdx + 28}, $${pIdx + 29}::jsonb, $${pIdx + 30}, $${pIdx + 31}, $${pIdx + 32}, $${pIdx + 33}, $${pIdx + 34}, $${pIdx + 35}, $${pIdx + 36}, $${pIdx + 37}, $${pIdx + 38})`
       );
       params.push(
         u.id,
@@ -1815,9 +1968,17 @@ async function batchSyncUsers(client, users) {
         Boolean(u.leaderboardHideAmount),
         Boolean(u.lbNotifyDisabled),
         u.activeCosmetics ? JSON.stringify(u.activeCosmetics) : null,
-        u.createdAt ? new Date(u.createdAt) : new Date()
+        u.createdAt ? new Date(u.createdAt) : new Date(),
+        pb.configuredBoostPercent,
+        pb.maxOrders,
+        Boolean(pb.enabled),
+        Boolean(pb.showBadge),
+        pb.cycleId,
+        pb.startedAt ? new Date(pb.startedAt) : null,
+        pb.endedAt ? new Date(pb.endedAt) : null,
+        pb.updatedAt ? new Date(pb.updatedAt) : null
       );
-      pIdx += 31;
+      pIdx += 39;
     }
 
     if (valuePlaceholders.length === 0) continue;
@@ -1828,7 +1989,9 @@ async function batchSyncUsers(client, users) {
         referred_by, balance_available, balance_pending, total_earned,
         total_withdrawn, bank_name, bank_account, bank_owner, account_locked,
         is_deleted, deleted_at, deleted_by_admin_id, has_negative_balance, custom_cashback_percent,
-        total_approved_spend, vip_tier, avatar_url, hide_from_leaderboard, leaderboard_anonymous, leaderboard_hide_amount, lb_notify_disabled, active_cosmetics, created_at
+        total_approved_spend, vip_tier, avatar_url, hide_from_leaderboard, leaderboard_anonymous, leaderboard_hide_amount, lb_notify_disabled, active_cosmetics, created_at,
+        personal_boost_percent, personal_boost_max_orders, personal_boost_enabled, personal_boost_show_badge,
+        personal_boost_cycle_id, personal_boost_started_at, personal_boost_ended_at, personal_boost_updated_at
       )
       VALUES ${valuePlaceholders.join(', ')}
       ON CONFLICT (id) DO UPDATE SET
@@ -1860,7 +2023,15 @@ async function batchSyncUsers(client, users) {
         leaderboard_anonymous = EXCLUDED.leaderboard_anonymous,
         leaderboard_hide_amount = EXCLUDED.leaderboard_hide_amount,
         lb_notify_disabled = EXCLUDED.lb_notify_disabled,
-        active_cosmetics = EXCLUDED.active_cosmetics
+        active_cosmetics = EXCLUDED.active_cosmetics,
+        personal_boost_percent = EXCLUDED.personal_boost_percent,
+        personal_boost_max_orders = EXCLUDED.personal_boost_max_orders,
+        personal_boost_enabled = EXCLUDED.personal_boost_enabled,
+        personal_boost_show_badge = EXCLUDED.personal_boost_show_badge,
+        personal_boost_cycle_id = EXCLUDED.personal_boost_cycle_id,
+        personal_boost_started_at = EXCLUDED.personal_boost_started_at,
+        personal_boost_ended_at = EXCLUDED.personal_boost_ended_at,
+        personal_boost_updated_at = EXCLUDED.personal_boost_updated_at
     `;
     await client.query(query, params);
   }
@@ -1938,8 +2109,18 @@ async function batchSyncOrders(client, orders) {
 
     for (const o of chunk) {
       if (!o || !o.orderSn) continue;
+      const purchaseMs = o.purchaseTime != null ? parseTimestamp(o.purchaseTime) : 0;
+      const baseCb = o.baseCashbackRate != null && Number.isFinite(Number(o.baseCashbackRate))
+        ? Number(o.baseCashbackRate)
+        : null;
+      const boostPct = Number.isFinite(Number(o.personalBoostPercent)) && Number(o.personalBoostPercent) > 0
+        ? Math.min(100, Number(o.personalBoostPercent))
+        : 0;
+      const boostCycleId = o.personalBoostCycleId && String(o.personalBoostCycleId).trim()
+        ? String(o.personalBoostCycleId).trim()
+        : null;
       valuePlaceholders.push(
-        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11}, $${pIdx + 12}, $${pIdx + 13}, $${pIdx + 14}, $${pIdx + 15}, $${pIdx + 16}, $${pIdx + 17}, $${pIdx + 18}, $${pIdx + 19}, $${pIdx + 20}, $${pIdx + 21}, $${pIdx + 22}, $${pIdx + 23}, $${pIdx + 24}, $${pIdx + 25}, $${pIdx + 26}, $${pIdx + 27}, $${pIdx + 28}, $${pIdx + 29}, $${pIdx + 30}, $${pIdx + 31}::jsonb, $${pIdx + 32}, $${pIdx + 33}, $${pIdx + 34}::jsonb)`
+        `($${pIdx}, $${pIdx + 1}, $${pIdx + 2}, $${pIdx + 3}, $${pIdx + 4}, $${pIdx + 5}, $${pIdx + 6}, $${pIdx + 7}, $${pIdx + 8}, $${pIdx + 9}, $${pIdx + 10}, $${pIdx + 11}, $${pIdx + 12}, $${pIdx + 13}, $${pIdx + 14}, $${pIdx + 15}, $${pIdx + 16}, $${pIdx + 17}, $${pIdx + 18}, $${pIdx + 19}, $${pIdx + 20}, $${pIdx + 21}, $${pIdx + 22}, $${pIdx + 23}, $${pIdx + 24}, $${pIdx + 25}, $${pIdx + 26}, $${pIdx + 27}, $${pIdx + 28}, $${pIdx + 29}, $${pIdx + 30}, $${pIdx + 31}::jsonb, $${pIdx + 32}, $${pIdx + 33}, $${pIdx + 34}::jsonb, $${pIdx + 35}, $${pIdx + 36}, $${pIdx + 37}, $${pIdx + 38})`
       );
       params.push(
         o.orderSn,
@@ -1976,9 +2157,13 @@ async function batchSyncOrders(client, orders) {
         o.lastAssignmentSnapshot ? JSON.stringify(o.lastAssignmentSnapshot) : null,
         o.assignedBy || null,
         o.assignedAt ? new Date(o.assignedAt) : null,
-        o.networkItems && typeof o.networkItems === 'object' ? JSON.stringify(o.networkItems) : null
+        o.networkItems && typeof o.networkItems === 'object' ? JSON.stringify(o.networkItems) : null,
+        purchaseMs > 0 ? purchaseMs : null,
+        baseCb,
+        boostPct,
+        boostCycleId
       );
-      pIdx += 35;
+      pIdx += 39;
     }
 
     if (valuePlaceholders.length === 0) continue;
@@ -1991,7 +2176,8 @@ async function batchSyncOrders(client, orders) {
         cashback_rate, locked_cashback_rate, locked_tax_rate, has_custom_cashback,
         claim_pending, claimed_by_user_id, submitted_by_user_id, status_source,
         event_time, clawback_at, created_at, updated_at, claim_verified, claim_rejected, claim_reject_reason,
-        merchant, reject_reason, boost_applied_vnd, last_assignment_snapshot, assigned_by, assigned_at, network_items
+        merchant, reject_reason, boost_applied_vnd, last_assignment_snapshot, assigned_by, assigned_at, network_items,
+        purchase_time, base_cashback_rate, personal_boost_percent, personal_boost_cycle_id
       )
       VALUES ${valuePlaceholders.join(', ')}
       ON CONFLICT (platform, order_sn) DO UPDATE SET
@@ -2055,17 +2241,46 @@ async function batchSyncOrders(client, orders) {
         cashback_rate = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN COALESCE(EXCLUDED.cashback_rate, orders.cashback_rate)
           WHEN orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.cashback_rate
+          WHEN orders.personal_boost_cycle_id IS NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE) AND EXCLUDED.personal_boost_cycle_id IS NOT NULL
+            THEN COALESCE(EXCLUDED.cashback_rate, orders.cashback_rate)
           ELSE COALESCE(EXCLUDED.cashback_rate, orders.cashback_rate)
         END,
         locked_cashback_rate = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.locked_cashback_rate
           WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE)
             THEN COALESCE(EXCLUDED.locked_cashback_rate, orders.locked_cashback_rate)
+          WHEN orders.personal_boost_cycle_id IS NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE) AND EXCLUDED.personal_boost_cycle_id IS NOT NULL
+            THEN COALESCE(EXCLUDED.locked_cashback_rate, orders.locked_cashback_rate)
           ELSE COALESCE(orders.locked_cashback_rate, EXCLUDED.locked_cashback_rate)
         END,
         locked_tax_rate = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.locked_tax_rate
           ELSE COALESCE(orders.locked_tax_rate, EXCLUDED.locked_tax_rate)
+        END,
+        purchase_time = COALESCE(orders.purchase_time, EXCLUDED.purchase_time),
+        base_cashback_rate = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.base_cashback_rate
+          WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE)
+            THEN COALESCE(EXCLUDED.base_cashback_rate, orders.base_cashback_rate)
+          WHEN orders.personal_boost_cycle_id IS NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE) AND EXCLUDED.personal_boost_cycle_id IS NOT NULL
+            THEN COALESCE(EXCLUDED.base_cashback_rate, orders.base_cashback_rate)
+          ELSE COALESCE(orders.base_cashback_rate, EXCLUDED.base_cashback_rate)
+        END,
+        personal_boost_percent = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN COALESCE(EXCLUDED.personal_boost_percent, 0)
+          WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE)
+            THEN COALESCE(EXCLUDED.personal_boost_percent, orders.personal_boost_percent, 0)
+          WHEN orders.personal_boost_cycle_id IS NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE) AND EXCLUDED.personal_boost_cycle_id IS NOT NULL
+            THEN COALESCE(EXCLUDED.personal_boost_percent, orders.personal_boost_percent, 0)
+          ELSE COALESCE(orders.personal_boost_percent, 0)
+        END,
+        personal_boost_cycle_id = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.personal_boost_cycle_id
+          WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE)
+            THEN COALESCE(EXCLUDED.personal_boost_cycle_id, orders.personal_boost_cycle_id)
+          WHEN orders.personal_boost_cycle_id IS NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE) AND EXCLUDED.personal_boost_cycle_id IS NOT NULL
+            THEN EXCLUDED.personal_boost_cycle_id
+          ELSE orders.personal_boost_cycle_id
         END,
         has_custom_cashback = CASE
           WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.has_custom_cashback
@@ -2589,6 +2804,16 @@ async function persistOrderToPostgres(order, customClient = null) {
   if (!pgPool || !pgSchemaReady || !order || !order.orderSn) return null;
   const client = customClient || (await pgPool.connect());
   try {
+    const purchaseMs = order.purchaseTime != null ? parseTimestamp(order.purchaseTime) : 0;
+    const baseCb = order.baseCashbackRate != null && Number.isFinite(Number(order.baseCashbackRate))
+      ? Number(order.baseCashbackRate)
+      : null;
+    const boostPct = Number.isFinite(Number(order.personalBoostPercent)) && Number(order.personalBoostPercent) > 0
+      ? Math.min(100, Number(order.personalBoostPercent))
+      : 0;
+    const boostCycleId = order.personalBoostCycleId && String(order.personalBoostCycleId).trim()
+      ? String(order.personalBoostCycleId).trim()
+      : null;
     const query = `
       INSERT INTO orders (
         order_sn, platform, click_id, user_id, user_code, product_name,
@@ -2597,9 +2822,10 @@ async function persistOrderToPostgres(order, customClient = null) {
         cashback_rate, locked_cashback_rate, locked_tax_rate, has_custom_cashback,
         claim_pending, claimed_by_user_id, submitted_by_user_id, status_source,
         event_time, clawback_at, created_at, updated_at, claim_verified, claim_rejected, claim_reject_reason,
-        merchant, reject_reason, boost_applied_vnd, last_assignment_snapshot, assigned_by, assigned_at, network_items
+        merchant, reject_reason, boost_applied_vnd, last_assignment_snapshot, assigned_by, assigned_at, network_items,
+        purchase_time, base_cashback_rate, personal_boost_percent, personal_boost_cycle_id
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32::jsonb, $33, $34, $35::jsonb)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32::jsonb, $33, $34, $35::jsonb, $36, $37, $38, $39)
       ON CONFLICT (platform, order_sn) DO UPDATE SET
         platform = COALESCE(NULLIF(EXCLUDED.platform, ''), orders.platform),
         click_id = CASE
@@ -2661,17 +2887,46 @@ async function persistOrderToPostgres(order, customClient = null) {
         cashback_rate = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN COALESCE(EXCLUDED.cashback_rate, orders.cashback_rate)
           WHEN orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.cashback_rate
+          WHEN orders.personal_boost_cycle_id IS NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE) AND EXCLUDED.personal_boost_cycle_id IS NOT NULL
+            THEN COALESCE(EXCLUDED.cashback_rate, orders.cashback_rate)
           ELSE COALESCE(EXCLUDED.cashback_rate, orders.cashback_rate)
         END,
         locked_cashback_rate = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.locked_cashback_rate
           WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE)
             THEN COALESCE(EXCLUDED.locked_cashback_rate, orders.locked_cashback_rate)
+          WHEN orders.personal_boost_cycle_id IS NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE) AND EXCLUDED.personal_boost_cycle_id IS NOT NULL
+            THEN COALESCE(EXCLUDED.locked_cashback_rate, orders.locked_cashback_rate)
           ELSE COALESCE(orders.locked_cashback_rate, EXCLUDED.locked_cashback_rate)
         END,
         locked_tax_rate = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.locked_tax_rate
           ELSE COALESCE(orders.locked_tax_rate, EXCLUDED.locked_tax_rate)
+        END,
+        purchase_time = COALESCE(orders.purchase_time, EXCLUDED.purchase_time),
+        base_cashback_rate = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.base_cashback_rate
+          WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE)
+            THEN COALESCE(EXCLUDED.base_cashback_rate, orders.base_cashback_rate)
+          WHEN orders.personal_boost_cycle_id IS NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE) AND EXCLUDED.personal_boost_cycle_id IS NOT NULL
+            THEN COALESCE(EXCLUDED.base_cashback_rate, orders.base_cashback_rate)
+          ELSE COALESCE(orders.base_cashback_rate, EXCLUDED.base_cashback_rate)
+        END,
+        personal_boost_percent = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN COALESCE(EXCLUDED.personal_boost_percent, 0)
+          WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE)
+            THEN COALESCE(EXCLUDED.personal_boost_percent, orders.personal_boost_percent, 0)
+          WHEN orders.personal_boost_cycle_id IS NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE) AND EXCLUDED.personal_boost_cycle_id IS NOT NULL
+            THEN COALESCE(EXCLUDED.personal_boost_percent, orders.personal_boost_percent, 0)
+          ELSE COALESCE(orders.personal_boost_percent, 0)
+        END,
+        personal_boost_cycle_id = CASE
+          WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.personal_boost_cycle_id
+          WHEN orders.user_id IS NULL AND EXCLUDED.user_id IS NOT NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE)
+            THEN COALESCE(EXCLUDED.personal_boost_cycle_id, orders.personal_boost_cycle_id)
+          WHEN orders.personal_boost_cycle_id IS NULL AND orders.status = 'pending' AND NOT COALESCE(orders.has_custom_cashback, FALSE) AND EXCLUDED.personal_boost_cycle_id IS NOT NULL
+            THEN EXCLUDED.personal_boost_cycle_id
+          ELSE orders.personal_boost_cycle_id
         END,
         has_custom_cashback = CASE
           WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.has_custom_cashback
@@ -2757,7 +3012,11 @@ async function persistOrderToPostgres(order, customClient = null) {
       order.lastAssignmentSnapshot ? JSON.stringify(order.lastAssignmentSnapshot) : null,
       order.assignedBy || null,
       order.assignedAt ? new Date(order.assignedAt) : null,
-      order.networkItems && typeof order.networkItems === 'object' ? JSON.stringify(order.networkItems) : null
+      order.networkItems && typeof order.networkItems === 'object' ? JSON.stringify(order.networkItems) : null,
+      purchaseMs > 0 ? purchaseMs : null,
+      baseCb,
+      boostPct,
+      boostCycleId
     ];
     const res = await client.query(query, params);
     return res.rows[0];
@@ -2770,15 +3029,18 @@ async function persistUserToPostgres(user, customClient = null) {
   if (!pgPool || !pgSchemaReady || !user || !user.id) return null;
   const client = customClient || (await pgPool.connect());
   try {
+    const pb = personalBoostPolicy.normalizePersonalBoostConfig(user);
     const query = `
       INSERT INTO users (
         id, code, name, phone, email, password_hash, role, token_version,
         referred_by, balance_available, balance_pending, total_earned,
         total_withdrawn, bank_name, bank_account, bank_owner, account_locked,
         is_deleted, deleted_at, deleted_by_admin_id, has_negative_balance, custom_cashback_percent,
-        total_approved_spend, vip_tier, avatar_url, hide_from_leaderboard, leaderboard_anonymous, leaderboard_hide_amount, lb_notify_disabled, active_cosmetics, created_at
+        total_approved_spend, vip_tier, avatar_url, hide_from_leaderboard, leaderboard_anonymous, leaderboard_hide_amount, lb_notify_disabled, active_cosmetics, created_at,
+        personal_boost_percent, personal_boost_max_orders, personal_boost_enabled, personal_boost_show_badge,
+        personal_boost_cycle_id, personal_boost_started_at, personal_boost_ended_at, personal_boost_updated_at
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30::jsonb, $31)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30::jsonb, $31, $32, $33, $34, $35, $36, $37, $38, $39)
       ON CONFLICT (id) DO UPDATE SET
         code = EXCLUDED.code,
         name = EXCLUDED.name,
@@ -2808,7 +3070,15 @@ async function persistUserToPostgres(user, customClient = null) {
         leaderboard_anonymous = EXCLUDED.leaderboard_anonymous,
         leaderboard_hide_amount = EXCLUDED.leaderboard_hide_amount,
         lb_notify_disabled = EXCLUDED.lb_notify_disabled,
-        active_cosmetics = EXCLUDED.active_cosmetics
+        active_cosmetics = EXCLUDED.active_cosmetics,
+        personal_boost_percent = EXCLUDED.personal_boost_percent,
+        personal_boost_max_orders = EXCLUDED.personal_boost_max_orders,
+        personal_boost_enabled = EXCLUDED.personal_boost_enabled,
+        personal_boost_show_badge = EXCLUDED.personal_boost_show_badge,
+        personal_boost_cycle_id = EXCLUDED.personal_boost_cycle_id,
+        personal_boost_started_at = EXCLUDED.personal_boost_started_at,
+        personal_boost_ended_at = EXCLUDED.personal_boost_ended_at,
+        personal_boost_updated_at = EXCLUDED.personal_boost_updated_at
       RETURNING *;
     `;
     const params = [
@@ -2844,7 +3114,15 @@ async function persistUserToPostgres(user, customClient = null) {
       Boolean(user.leaderboardHideAmount),
       Boolean(user.lbNotifyDisabled),
       user.activeCosmetics ? JSON.stringify(user.activeCosmetics) : null,
-      user.createdAt ? new Date(user.createdAt) : new Date()
+      user.createdAt ? new Date(user.createdAt) : new Date(),
+      pb.configuredBoostPercent,
+      pb.maxOrders,
+      Boolean(pb.enabled),
+      Boolean(pb.showBadge),
+      pb.cycleId,
+      pb.startedAt ? new Date(pb.startedAt) : null,
+      pb.endedAt ? new Date(pb.endedAt) : null,
+      pb.updatedAt ? new Date(pb.updatedAt) : null
     ];
     const res = await client.query(query, params);
     return res.rows[0];
@@ -3087,6 +3365,7 @@ async function reloadStateFromPostgres({ strict = false } = {}) {
     const context = stateContext.getStore();
     if (context) {
       Object.assign(context.data, structuredClone(memoryCache));
+      context.data.webhookReceipts = [];
       context.version = currentDbVersion;
       context.invalid = false;
     }
@@ -3118,6 +3397,7 @@ async function reloadStateFromPostgres({ strict = false } = {}) {
           memoryCache.ledger = sharedCopy.ledger;
           memoryCache.withdrawals = sharedCopy.withdrawals;
           memoryCache.auditLogs = sharedCopy.auditLogs || [];
+          memoryCache.webhookReceipts = [];
         } else {
           memoryCache = sharedCopy;
         }
@@ -3127,6 +3407,7 @@ async function reloadStateFromPostgres({ strict = false } = {}) {
       const context = stateContext.getStore();
       if (context) {
         Object.assign(context.data, fresh);
+        context.data.webhookReceipts = [];
         context.version = loadedVer;
         context.baseFingerprints = freshFp;
         context.invalid = false;
@@ -3648,12 +3929,29 @@ async function pruneExpiredAuthRecords({
     }
     let prunedWebhookReceipts = 0;
     const activeDb = ensureDbLoaded();
-    if (activeDb && activeDb.webhookReceipts && typeof activeDb.webhookReceipts === 'object') {
-      for (const [k, v] of Object.entries(activeDb.webhookReceipts)) {
+    if (activeDb && Array.isArray(activeDb.committedWebhookReceipts)) {
+      const before = activeDb.committedWebhookReceipts.length;
+      activeDb.committedWebhookReceipts = activeDb.committedWebhookReceipts.filter((v) => {
         const ts = typeof v === 'object' && v ? Number(v.createdAt || v.ts || 0) : 0;
-        if (ts > 0 && ts < webhookCutoffMs) {
-          delete activeDb.webhookReceipts[k];
-          prunedWebhookReceipts++;
+        return !(ts > 0 && ts < webhookCutoffMs);
+      });
+      prunedWebhookReceipts += before - activeDb.committedWebhookReceipts.length;
+    }
+    if (activeDb && activeDb.webhookReceipts && typeof activeDb.webhookReceipts === 'object') {
+      if (Array.isArray(activeDb.webhookReceipts)) {
+        const before = activeDb.webhookReceipts.length;
+        activeDb.webhookReceipts = activeDb.webhookReceipts.filter((v) => {
+          const ts = typeof v === 'object' && v ? Number(v.createdAt || v.ts || 0) : 0;
+          return !(ts > 0 && ts < webhookCutoffMs);
+        });
+        prunedWebhookReceipts += before - activeDb.webhookReceipts.length;
+      } else {
+        for (const [k, v] of Object.entries(activeDb.webhookReceipts)) {
+          const ts = typeof v === 'object' && v ? Number(v.createdAt || v.ts || 0) : 0;
+          if (ts > 0 && ts < webhookCutoffMs) {
+            delete activeDb.webhookReceipts[k];
+            prunedWebhookReceipts++;
+          }
         }
       }
     }
@@ -4824,10 +5122,12 @@ module.exports = {
   verifyAndConsumePasswordResetOtp,
   pruneExpiredAuthRecords,
   sanitizeUser,
+  sanitizeUserForAdmin,
   getDatabaseStatus,
   reloadStateFromPostgres,
   getDefaultPostbackToken,
   withUserLock,
+  withOrderedUserLocks,
   getCurrentDbVersion,
   persistOrderToPostgres,
   persistUserToPostgres,
@@ -4846,6 +5146,19 @@ module.exports = {
   upsertPlatformClickSnapshot,
   listPlatformClickSnapshots,
   resolveUserCashbackRate,
+  resolveBaseVipCashbackRate,
+  getPersonalBoostSummary,
+  resolveOrderCashbackPolicy,
+  generatePersonalBoostCycleId: personalBoostPolicy.generatePersonalBoostCycleId,
+  getCustomOverrideRate: personalBoostPolicy.getCustomOverrideRate,
+  normalizePersonalBoostConfig: personalBoostPolicy.normalizePersonalBoostConfig,
+  isOrderOccupyingBoostSlot: personalBoostPolicy.isOrderOccupyingBoostSlot,
+  getOccupiedBoostSlotKey: personalBoostPolicy.getOccupiedBoostSlotKey,
+  buildPersonalBoostUsageMap: personalBoostPolicy.buildPersonalBoostUsageMap,
+  countPersonalBoostUsedOrders: personalBoostPolicy.countPersonalBoostUsedOrders,
+  prepareOrderedBatchEvents: personalBoostPolicy.prepareOrderedBatchEvents,
+  assertPersonalBoostQuotaInvariant: personalBoostPolicy.assertPersonalBoostQuotaInvariant,
+  detectPersonalBoostOverflow: personalBoostPolicy.detectPersonalBoostOverflow,
   DEFAULT_VIP_TIERS,
   getNormalizedVipTiers,
   resolveVipTier,

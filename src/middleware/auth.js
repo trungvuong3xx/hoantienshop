@@ -144,6 +144,7 @@ function requireAdmin(req, res, next) {
     res.status(403).json({ error: 'Chỉ Quản trị viên mới có quyền truy cập.' });
     return null;
   }
+  res.setHeader('Cache-Control', 'no-store');
   req.adminUser = user;
   if (typeof next === 'function') return next();
   return user;

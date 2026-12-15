@@ -9,6 +9,8 @@
     "db:migrate": "node scripts/migrate.js",
     "test": "node tests/run_all_tests.js",
     "test:postgres": "node tests/postgres.integration.js",
+    "test:personal-boost:postgres": "node tests/personal-boost-postgres.integration.js",
+    "test:personal-boost:browser": "node tests/personal-boost-ui.e2e.js",
     "test:analytics:postgres": "node tests/analytics-postgres.integration.js",
     "test:rotation": "node tests/settings-rotation.integration.js",
     "lint": "eslint .",

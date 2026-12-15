@@ -65,12 +65,12 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link id="webFont" media="print" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <noscript><link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" /></noscript>
-  <link rel="stylesheet" href="/styles.css?v=2.9.64" />
+  <link rel="stylesheet" href="/styles.css?v=2.9.67" />
   <link rel="stylesheet" href="/selectPopup.css?v=6" />
   <script src="/analytics.js?v=1.0.6" defer></script>
   <script src="/loyaltyRewards.js?v=2.0.2" defer></script>
   <script src="/sessionManager.js?v=1.0.4" defer></script>
-  <script src="/app.js?v=2.9.66" defer></script>
+  <script src="/app.js?v=2.9.69" defer></script>
   <script src="/selectPopup.js?v=5" defer></script>
 </head>
 <body>
@@ -679,6 +679,10 @@
             <div class="vip-badge-pill inline-icon-row" id="userVipBadge">Thành viên Đồng</div>
             <div class="vip-rate-pill" id="userEffectiveRateBadge">Hoàn 70%</div>
           </div>
+          <div id="userPersonalBoostRow" class="pb-vip-row hidden">
+            <span id="userPersonalBoostBadge" class="pb-vip-badge"></span>
+            <div id="userPersonalBoostNote" class="pb-vip-note hidden"></div>
+          </div>
           <div class="vip-progress-track">
             <div class="vip-progress-fill" id="userVipProgressFill" style="width: 0%;"></div>
           </div>
@@ -897,6 +901,7 @@
               <div class="profile-name-row">
                 <h2 id="accountUserName">Thành viên</h2>
                 <span id="accountUserVipBadge" class="account-vip-pill hidden"></span>
+                <span id="accountPersonalBoostBadge" class="pb-account-pill hidden"></span>
               </div>
               <div class="profile-sub-row">
                 <span id="accountUserPhone" class="profile-phone-txt">—</span>
@@ -2521,6 +2526,16 @@
                   </label>
                 </div>
 
+                <div class="form-group" data-setting-field="personalBoostFeatureEnabled" style="margin-bottom:14px;">
+                  <label for="admPersonalBoostFeatureEnabled" class="adm-set-toggle-row">
+                    <input type="checkbox" id="admPersonalBoostFeatureEnabled" checked />
+                    <span>
+                      <strong>Bật tính năng Ưu đãi cộng thêm (Boost riêng) toàn sàn</strong>
+                      <small>Tắt để ngừng tức thì việc cấp Personal Boost cho đơn mới và ẩn badge trên thẻ VIP (vẫn giữ nguyên cấu hình &amp; lịch sử các đơn đã chốt).</small>
+                    </span>
+                  </label>
+                </div>
+
                 <div class="table-responsive adm-set-vip-table-wrap" data-setting-field="vipTiers">
                   <table class="data-table admin-data-table adm-vip-responsive-table">
                     <thead>
@@ -2957,9 +2972,9 @@
           </div>
         </div>
 
-        <!-- 2-Column Desktop Grid / 1-Column Mobile Stack -->
+        <!-- 2-Column Desktop Grid + Full-Width Account Strip / 1-Column Mobile Stack -->
         <div class="manage-sections-grid um-sections-grid">
-          <!-- LEFT COLUMN: Financial & Cashback Policy -->
+          <!-- LEFT COLUMN: Balance & Password -->
           <div class="um-col um-col-primary">
             <!-- C. Điều chỉnh số dư thủ công -->
             <details class="um-card um-card-balance" open data-um-section="balance">
@@ -2985,14 +3000,14 @@
                   </button>
                 </div>
 
-                <div class="um-field-grid">
+                <div class="um-field-grid um-field-grid-balance">
                   <div class="admin-adjust-field">
                     <label for="manageAdjustAmount">Số tiền (VNĐ)</label>
                     <input type="number" id="manageAdjustAmount" inputmode="numeric" min="1" step="1000" placeholder="VD: 50000" />
                   </div>
                   <div class="admin-adjust-field">
                     <label for="manageAdjustNote">Lý do điều chỉnh</label>
-                    <input type="text" id="manageAdjustNote" maxlength="200" placeholder="Thưởng sự kiện, đền bù, trừ sai lệch..." />
+                    <input type="text" id="manageAdjustNote" maxlength="200" placeholder="Thưởng sự kiện, đền bù..." />
                   </div>
                 </div>
 
@@ -3031,35 +3046,6 @@
               </div>
             </details>
 
-            <!-- D. Tỷ lệ hoàn tiền riêng -->
-            <details class="um-card" open data-um-section="rate">
-              <summary class="um-card-summary">
-                <span class="um-card-title-wrap">
-                  <span class="um-card-icon is-blue" aria-hidden="true">
-                    <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>
-                  </span>
-                  <span class="um-card-title">Tỷ Lệ Hoàn Tiền Riêng</span>
-                  <span id="manageRateHeaderBadge" class="um-summary-pill"></span>
-                </span>
-                <svg class="um-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
-              </summary>
-              <div class="um-card-body">
-                <div id="manageRateStatusBox" class="um-rate-status-box"></div>
-                <div class="admin-adjust-field">
-                  <label for="manageCustomCashbackRate">Tỷ lệ hoàn riêng (%)</label>
-                  <input type="number" id="manageCustomCashbackRate" min="0" max="100" step="0.5" placeholder="VD: 80 (để trống = mặc định)" />
-                </div>
-                <div class="um-btn-row-2">
-                  <button type="button" class="btn btn-primary btn-sm" id="btnSaveCustomCashbackRate">Lưu % Riêng</button>
-                  <button type="button" class="btn btn-outline btn-sm" id="btnResetCustomCashbackRate">Về Mặc Định</button>
-                </div>
-                <p class="um-helper-note">Chỉ áp dụng cho đơn hàng phát sinh mới, không thay đổi hoa hồng của các đơn cũ.</p>
-              </div>
-            </details>
-          </div>
-
-          <!-- RIGHT COLUMN: Security & Account Controls -->
-          <div class="um-col um-col-secondary">
             <!-- B. Đổi / Cấp lại mật khẩu -->
             <details class="um-card" open data-um-section="password">
               <summary class="um-card-summary">
@@ -3109,19 +3095,105 @@
                 </div>
               </div>
             </details>
+          </div>
 
-            <!-- E. Kiểm soát trạng thái tài khoản -->
-            <details class="um-card um-card-danger" open data-um-section="account">
+          <!-- RIGHT COLUMN: Cashback Policy (Custom Rate + Personal Boost right below) -->
+          <div class="um-col um-col-secondary">
+            <!-- D. Tỷ lệ hoàn tiền riêng -->
+            <details class="um-card" open data-um-section="rate">
               <summary class="um-card-summary">
                 <span class="um-card-title-wrap">
-                  <span class="um-card-icon is-danger" aria-hidden="true">
-                    <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  <span class="um-card-icon is-blue" aria-hidden="true">
+                    <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>
                   </span>
-                  <span class="um-card-title">Trạng Thái &amp; Kiểm Soát Tài Khoản</span>
+                  <span class="um-card-title">Tỷ Lệ Hoàn Tiền Riêng</span>
+                  <span id="manageRateHeaderBadge" class="um-summary-pill"></span>
                 </span>
                 <svg class="um-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
               </summary>
               <div class="um-card-body">
+                <div id="manageRateStatusBox" class="um-rate-status-box"></div>
+                <div class="admin-adjust-field">
+                  <label for="manageCustomCashbackRate">Tỷ lệ hoàn riêng (%)</label>
+                  <div class="um-rate-inline-row">
+                    <input type="number" id="manageCustomCashbackRate" min="0" max="100" step="0.5" placeholder="VD: 80" />
+                    <button type="button" class="btn btn-primary btn-sm" id="btnSaveCustomCashbackRate">Lưu % Riêng</button>
+                    <button type="button" class="btn btn-outline btn-sm" id="btnResetCustomCashbackRate">Mặc Định</button>
+                  </div>
+                </div>
+                <p class="um-helper-note">Để trống để về mặc định; chỉ áp dụng đơn mới, không đổi hoa hồng đơn cũ.</p>
+              </div>
+            </details>
+
+            <!-- E. Ưu đãi cộng thêm (Boost riêng) -->
+            <details class="um-card um-card-boost" open data-um-section="personal-boost">
+              <summary class="um-card-summary">
+                <span class="um-card-title-wrap">
+                  <span class="um-card-icon is-amber" aria-hidden="true">
+                    <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                  </span>
+                  <span class="um-card-title">Ưu đãi cộng thêm (Boost riêng)</span>
+                  <span id="manageBoostHeaderBadge" class="um-summary-pill"></span>
+                </span>
+                <svg class="um-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+              </summary>
+              <div class="um-card-body">
+                <div id="manageBoostStatusBox" class="um-boost-status-box"></div>
+                <div id="manageBoostWarningBox" class="um-boost-warn-box hidden" role="status"></div>
+
+                <div class="um-boost-metrics" id="manageBoostMetrics">
+                  <div class="um-boost-metric"><span>Tỷ lệ chuẩn</span><strong id="manageBoostBaseRate">70%</strong></div>
+                  <div class="um-boost-metric"><span>Đơn mới</span><strong id="manageBoostEffectiveRate">70%</strong></div>
+                  <div class="um-boost-metric"><span>Đã dùng</span><strong id="manageBoostUsed">0</strong></div>
+                  <div class="um-boost-metric"><span>Còn lại</span><strong id="manageBoostRemaining">—</strong></div>
+                </div>
+
+                <div class="um-field-grid um-field-grid-2">
+                  <div class="admin-adjust-field">
+                    <label for="manageBoostPercent">Mức cộng thêm (+%)</label>
+                    <input type="number" id="manageBoostPercent" min="0.5" max="100" step="0.5" inputmode="decimal" placeholder="VD: 10" />
+                  </div>
+                  <div class="admin-adjust-field">
+                    <label for="manageBoostMaxOrders">Giới hạn N đơn đầu</label>
+                    <input type="number" id="manageBoostMaxOrders" min="1" max="1000" step="1" inputmode="numeric" placeholder="Trống = không giới hạn" />
+                  </div>
+                </div>
+
+                <p id="manageBoostLiveValidation" class="um-boost-live-err hidden" role="alert"></p>
+
+                <label class="um-boost-switch-row" for="manageBoostShowBadge">
+                  <input type="checkbox" id="manageBoostShowBadge" />
+                  <span class="um-boost-switch-copy">
+                    <strong>Hiển thị ưu đãi Boost cho khách hàng</strong>
+                    <small>Mặc định tắt (vẫn hoàn đủ tiền, không hiện badge % Boost).</small>
+                  </span>
+                </label>
+
+                <div class="um-btn-row-2">
+                  <button type="button" class="btn btn-primary btn-sm" id="btnSavePersonalBoost">Lưu &amp; Áp Dụng</button>
+                  <button type="button" class="btn btn-outline btn-sm" id="btnTogglePersonalBoost">Tắt Boost</button>
+                </div>
+                <button type="button" class="btn btn-outline btn-sm um-full-btn hidden" id="btnResetPersonalBoostCycle">
+                  Tạo đợt mới (Đặt lại bộ đếm về 0)
+                </button>
+                <p class="um-helper-note">Áp dụng cho đơn đặt sau thời điểm bật; giữ hạng VIP thật, không cộng chồng lên Tỷ lệ riêng.</p>
+              </div>
+            </details>
+          </div>
+
+          <!-- FULL-WIDTH BOTTOM STRIP: Account Status & Safety Controls -->
+          <details class="um-card um-card-danger um-card-span-full" open data-um-section="account">
+            <summary class="um-card-summary">
+              <span class="um-card-title-wrap">
+                <span class="um-card-icon is-danger" aria-hidden="true">
+                  <svg class="svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                </span>
+                <span class="um-card-title">Trạng Thái &amp; Kiểm Soát Tài Khoản</span>
+              </span>
+              <svg class="um-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </summary>
+            <div class="um-card-body">
+              <div class="um-control-grid">
                 <div class="um-control-item">
                   <div class="um-control-info">
                     <strong id="manageLockTitle">Khóa tài khoản tạm thời</strong>
@@ -3144,8 +3216,8 @@
                   </button>
                 </div>
               </div>
-            </details>
-          </div>
+            </div>
+          </details>
         </div>
       </div>
     </div>
@@ -3218,6 +3290,19 @@
             <option value="approved">Đã duyệt (approved - cộng vào ví khả dụng)</option>
             <option value="cancelled">Đã huỷ (cancelled - thu hồi tiền hoàn)</option>
           </select>
+        </div>
+        <div id="editOrdBoostExceptionWrap" class="um-boost-exc-wrap hidden">
+          <label class="um-boost-switch-row" for="editOrdAllowBoostException">
+            <input type="checkbox" id="editOrdAllowBoostException" />
+            <span>
+              <strong>Đặc cách áp dụng Boost riêng (bỏ qua kiểm tra thời điểm mua)</strong>
+              <small>Dùng khi đơn thiếu thời điểm mua hoặc cần đặc cách có lý do ghi nhật ký kiểm toán.</small>
+            </span>
+          </label>
+          <div id="editOrdBoostReasonWrap" class="form-group hidden" style="margin-top:8px;">
+            <label for="editOrdBoostExceptionReason">Lý do đặc cách (bắt buộc 5–200 ký tự)</label>
+            <input type="text" id="editOrdBoostExceptionReason" maxlength="200" placeholder="VD: Đơn TikTok postback thiếu sales_time, đã đối chiếu ảnh đặt hàng..." />
+          </div>
         </div>
         <div class="modal-foot">
           <button type="button" class="btn btn-outline" id="cancelOrderEditBtn">Đóng</button>

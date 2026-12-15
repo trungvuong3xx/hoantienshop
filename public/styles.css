@@ -116,7 +116,7 @@ body {
   flex-shrink: 0;
   background: var(--bg-card);
   border-bottom: 1px solid var(--border);
-  padding: 14px 20px;
+  padding: 12px 18px;
 }
 
 #userManageModal .um-title-stack {
@@ -149,8 +149,8 @@ body {
   -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 18px 20px 22px;
+  gap: 12px;
+  padding: 14px 18px 18px;
   background: var(--bg-page);
 }
 
@@ -159,8 +159,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 14px 16px;
+  gap: 14px;
+  padding: 11px 14px;
   border-radius: var(--radius-lg);
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -170,7 +170,7 @@ body {
 #userManageModal .um-summary-identity {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
   min-width: 0;
   flex: 1;
 }
@@ -287,14 +287,14 @@ body {
 #userManageModal .um-sections-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: 12px;
   align-items: start;
 }
 
 #userManageModal .um-col {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -316,11 +316,11 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 13px 16px;
+  gap: 8px;
+  padding: 10px 14px;
   cursor: pointer;
   user-select: none;
-  min-height: 48px;
+  min-height: 44px;
 }
 
 #userManageModal .um-card-summary::-webkit-details-marker {
@@ -335,14 +335,19 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex: 1;
   min-width: 0;
 }
 
+#userManageModal .um-card-title-wrap .um-summary-pill {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
 #userManageModal .um-card-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -370,9 +375,14 @@ body {
 }
 
 #userManageModal .um-card-title {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--text-main);
+  line-height: 1.25;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #userManageModal .um-chevron {
@@ -388,42 +398,67 @@ body {
 #userManageModal .um-card-body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 14px 16px 16px;
+  gap: 10px;
+  padding: 12px 14px 14px;
 }
 
-/* Consistent Inputs & Buttons */
+/* Consistent Inputs & Buttons (override adminMobile.css flex: 1 1 150px) */
 #userManageModal .admin-adjust-field {
+  flex: 0 0 auto;
   display: grid;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 
 #userManageModal .admin-adjust-field label {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--text-sub);
+  line-height: 1.3;
 }
 
 #userManageModal .um-field-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: 10px;
 }
 
-#userManageModal input:not([type="hidden"]),
+#userManageModal .um-field-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+#userManageModal .um-rate-inline-row {
+  display: grid;
+  grid-template-columns: minmax(96px, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+}
+
+#userManageModal .um-rate-inline-row .btn {
+  white-space: nowrap;
+  padding-inline: 12px;
+}
+
+#userManageModal .um-control-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+#userManageModal input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),
 #userManageModal select,
 #userManageModal .btn {
   min-height: 44px;
   height: auto;
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-radius: var(--radius-md);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 20px;
   box-sizing: border-box;
 }
 
-#userManageModal input:not([type="hidden"]) {
+#userManageModal input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]) {
   width: 100%;
   min-width: 0;
 }
@@ -10587,14 +10622,45 @@ details.faq-accordion[open] p {
 @media (min-width: 768px) {
   #userManageModal .modal-box.modal-lg,
   #userManageModal .um-modal-box {
-    max-width: 860px;
-    width: min(860px, calc(100vw - 32px));
+    max-width: 900px;
+    width: min(900px, calc(100vw - 32px));
   }
 
   #userManageModal .um-sections-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
+    gap: 12px;
     align-items: start;
+  }
+
+  #userManageModal .um-card-span-full {
+    grid-column: 1 / -1;
+  }
+
+  #userManageModal .um-control-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  #userManageModal .um-control-item {
+    justify-content: space-between;
+  }
+
+  #userManageModal input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]),
+  #userManageModal select,
+  #userManageModal .btn {
+    min-height: 38px;
+    padding: 7px 11px;
+    font-size: 13.5px;
+  }
+
+  #userManageModal .um-seg-btn {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+
+  #userManageModal .manage-advanced summary {
+    min-height: 36px;
+    padding: 8px 0;
   }
 
   #userManageModal .um-card-summary {
@@ -15411,5 +15477,285 @@ details.faq-accordion[open] p {
   .adm-attr-grid,
   .adm-attr-breakdowns {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ================= PERSONAL BOOST (v2.2) ================= */
+.pb-vip-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  margin-bottom: 4px;
+}
+.pb-vip-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.35;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+  white-space: normal;
+  word-break: break-word;
+}
+.pb-vip-badge.is-exhausted {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+  font-weight: 600;
+}
+.pb-vip-note {
+  font-size: 11.5px;
+  color: #64748b;
+  line-height: 1.4;
+}
+.pb-account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+  max-width: 100%;
+}
+.pb-account-pill.is-exhausted {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+  font-weight: 600;
+}
+
+.um-card-icon.is-amber {
+  background: #fef3c7;
+  color: #b45309;
+}
+.um-boost-status-box {
+  padding: 8px 11px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #334155;
+}
+.um-boost-status-box.is-active {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+.um-boost-status-box.is-exhausted {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+.um-boost-status-box.is-overflow {
+  background: #fff7ed;
+  border-color: #fdba74;
+  color: #9a3412;
+}
+.um-boost-meta-line {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+.um-boost-warn-box {
+  padding: 8px 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.4;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+}
+.um-boost-warn-box.is-danger {
+  background: #fff7ed;
+  border-color: #fb923c;
+  color: #9a3412;
+}
+.um-boost-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.um-boost-metric {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 6px 6px;
+  text-align: center;
+  min-width: 0;
+}
+.um-boost-metric span {
+  display: block;
+  font-size: 10.5px;
+  color: #64748b;
+  margin-bottom: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.um-boost-metric strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 800;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.um-boost-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 11px;
+  min-height: 42px;
+  border-radius: 9px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  cursor: pointer;
+}
+#userManageModal .um-boost-switch-row {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+}
+.um-boost-switch-copy {
+  flex: 1;
+  min-width: 0;
+}
+.um-boost-switch-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  margin: 0;
+  accent-color: #f97316;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+#userManageModal .um-boost-switch-row input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 38px;
+  min-width: 38px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: #cbd5e1;
+  position: relative;
+  transition: background 0.18s ease;
+}
+#userManageModal .um-boost-switch-row input[type="checkbox"]::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+  transition: transform 0.18s ease;
+}
+#userManageModal .um-boost-switch-row input[type="checkbox"]:checked {
+  background: #f97316;
+}
+#userManageModal .um-boost-switch-row input[type="checkbox"]:checked::after {
+  transform: translateX(16px);
+}
+#userManageModal .um-boost-switch-row input[type="checkbox"]:focus-visible {
+  outline: 2px solid #f97316;
+  outline-offset: 2px;
+}
+.um-boost-switch-row strong {
+  display: block;
+  font-size: 12.5px;
+  color: #0f172a;
+  line-height: 1.3;
+}
+.um-boost-switch-row small {
+  display: block;
+  font-size: 11px;
+  color: #64748b;
+  line-height: 1.35;
+  margin-top: 2px;
+}
+.um-boost-live-err {
+  margin: -4px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #dc2626;
+}
+.um-boost-exc-wrap {
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px dashed #f59e0b;
+  background: #fffbeb;
+}
+.um-boost-exc-wrap .um-boost-switch-row {
+  margin-bottom: 0;
+  background: transparent;
+  border: none;
+  padding: 2px 0;
+}
+.usr-boost-badge {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+.usr-boost-badge.is-exhausted,
+.usr-boost-badge.is-disabled {
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #cbd5e1;
+}
+.usr-boost-badge.is-overflow {
+  background: #ffedd5;
+  color: #9a3412;
+  border-color: #fb923c;
+}
+.ord-boost-sub {
+  color: #b45309;
+  font-weight: 700;
+}
+
+@media (max-width: 600px) {
+  .um-boost-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .um-card-boost .btn {
+    min-height: 44px;
+  }
+}
+@media (max-width: 420px) {
+  #userManageModal .um-field-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #userManageModal .um-rate-inline-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  #userManageModal .um-rate-inline-row input {
+    grid-column: 1 / -1;
   }
 }

@@ -472,7 +472,15 @@ async function run() {
     assert.ok(appJs.includes('pendingAutoConvertAfterAuth'));
     assert.ok(appJs.includes('MAX_CHUNK_BYTES = 160 * 1024'));
     assert.ok(appJs.includes("qs.get('link_expired') === '1'"));
-    assert.ok(appJs.includes("loadScript('/csvImport.js?v=2.3.6')"));
+    const csvVerMatch = appJs.match(/loadScript\('\/csvImport\.js\?v=(\d+)\.(\d+)\.(\d+)'\)/);
+    assert.ok(
+      csvVerMatch && (
+        Number(csvVerMatch[1]) > 2
+        || (Number(csvVerMatch[1]) === 2 && Number(csvVerMatch[2]) > 3)
+        || (Number(csvVerMatch[1]) === 2 && Number(csvVerMatch[2]) === 3 && Number(csvVerMatch[3]) >= 6)
+      ),
+      'app.js must load /csvImport.js?v>=2.3.6'
+    );
 
     // PWA cache sync check (lila-pwa-v93)
     const swVer = swJs.match(/CACHE_NAME\s*=\s*['"]lila-pwa-v(\d+)['"]/);

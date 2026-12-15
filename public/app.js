@@ -32,6 +32,7 @@ const USER_KEY = 'hoantienshop_user_v1';
 safeStorage.remove(TOKEN_KEY);
 
 let currentUser = null;
+let currentPersonalBoostPublic = null;
 // Leaderboard state initialized at top to prevent TDZ ReferenceError on direct /#leaderboard reload
 let latestLeaderboardData = null;
 let activeLeaderboardTab = 'spend';
@@ -591,10 +592,10 @@ function ensureAdminAssetsLoaded() {
 
   adminAssetsPromise = Promise.all([
     loadStyle('/adminMobile.css?v=9'),
-    loadScript('/csvImport.js?v=2.3.6'),
+    loadScript('/csvImport.js?v=2.3.7'),
     loadScript('/tiktokReply.js?v=2'),
     loadScript('/adminMobile.js?v=6'),
-    loadScript('/adminSettingsHub.js?v=3'),
+    loadScript('/adminSettingsHub.js?v=4'),
     loadScript('/adminAnalytics.js?v=3')
   ]).then(() => true);
 
@@ -1250,6 +1251,7 @@ function syncAccountProfileUi({ populateForm = false } = {}) {
     vipBadgeEl.innerHTML = `${renderVipBadgeSvg(tierCode, false)}<span>Hạng ${escapeHtml(getVipTierLabel(tierCode))}</span>`;
     vipBadgeEl.classList.remove('hidden');
   }
+  renderAccountPersonalBoostBadge(currentPersonalBoostPublic);
 
   const bankSummaryEl = document.getElementById('accountBankSummary');
   if (bankSummaryEl) {
@@ -1465,6 +1467,20 @@ async function clearSession({ skipLogoutApi = false, preserveHomeInputs = false 
   );
   authToken = '';
   currentUser = null;
+  currentPersonalBoostPublic = null;
+  renderAccountPersonalBoostBadge(null);
+  const pbRowOnLogout = document.getElementById('userPersonalBoostRow');
+  const pbBadgeOnLogout = document.getElementById('userPersonalBoostBadge');
+  const pbNoteOnLogout = document.getElementById('userPersonalBoostNote');
+  if (pbBadgeOnLogout) {
+    pbBadgeOnLogout.textContent = '';
+    pbBadgeOnLogout.classList.remove('is-exhausted');
+  }
+  if (pbNoteOnLogout) {
+    pbNoteOnLogout.textContent = '';
+    pbNoteOnLogout.classList.add('hidden');
+  }
+  if (pbRowOnLogout) pbRowOnLogout.classList.add('hidden');
   if (typeof window !== 'undefined' && window.LilaSession && typeof window.LilaSession.markLoggedOut === 'function') {
     window.LilaSession.markLoggedOut({ broadcast: !skipLogoutApi });
   }
@@ -4204,6 +4220,7 @@ async function loadUserDashboard(prefetchedData = null) {
       prefetchedData && prefetchedData.user
         ? prefetchedData
         : await apiFetch('/api/user/me?' + params.toString());
+    if (!authToken) return;
     currentUser = data.user;
     if (typeof window !== 'undefined' && window.LilaSession && typeof window.LilaSession.markAuthenticated === 'function') {
       window.LilaSession.markAuthenticated(data.user, data.accessExpiresAt || null);
@@ -4217,7 +4234,8 @@ async function loadUserDashboard(prefetchedData = null) {
           : 0)
     );
     updateNotificationBadge(data.unreadNotificationCount ?? 0);
-    renderUserVipProgress(data.vipInfo, data.effectiveCashbackPercent);
+    currentPersonalBoostPublic = data.personalBoostPublic || null;
+    renderUserVipProgress(data.vipInfo, data.displayRate, data.personalBoostPublic);
     safeStorage.set(
       USER_KEY,
       JSON.stringify({
@@ -4815,6 +4833,10 @@ function loadAdminSettings(settings) {
   if (vipEnabledEl) {
     vipEnabledEl.checked = s.vipTiersEnabled !== false;
   }
+  const pbFeatureEl = document.getElementById('admPersonalBoostFeatureEnabled');
+  if (pbFeatureEl) {
+    pbFeatureEl.checked = s.personalBoostFeatureEnabled !== false;
+  }
   renderAdminVipTiersTable(s.vipTiers || []);
 
   const lbSeason = s.leaderboardSeason || {};
@@ -4970,26 +4992,27 @@ function renderAdminOrdersTable(orders) {
       const ordSnEsc = escapeHtml(o.orderSn);
       const stNorm = String(o.status || 'pending').toLowerCase();
       const plat = String(o.platform || 'shopee').toLowerCase() === 'tiktok' ? 'tiktok' : 'shopee';
+      const platEsc = escapeHtml(plat);
       const platLabel = plat === 'tiktok' ? 'TikTok' : 'Shopee';
 
       const primaryBtn =
         stNorm === 'pending'
-          ? `<button type="button" class="btn btn-success btn-xs btn-icon-svg ord-primary-btn" data-ord-action="approve" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-status="pending" title="Duyệt đơn và cộng tiền hoàn vào ví khách">${ADMIN_SVG.check}<span>Duyệt</span></button>`
+          ? `<button type="button" class="btn btn-success btn-xs btn-icon-svg ord-primary-btn" data-ord-action="approve" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}" data-ord-status="pending" title="Duyệt đơn và cộng tiền hoàn vào ví khách">${ADMIN_SVG.check}<span>Duyệt</span></button>`
           : stNorm === 'approved'
-          ? `<button type="button" class="btn btn-outline btn-xs btn-icon-svg ord-primary-btn ord-btn-unapprove" data-ord-action="unapprove" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-status="approved" title="Hoàn tác duyệt và thu hồi tiền hoàn về chờ duyệt">${ADMIN_SVG.undo}<span>Hoàn tác</span></button>`
-          : `<button type="button" class="btn btn-outline btn-xs btn-icon-svg ord-primary-btn" data-ord-action="reopen" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-status="cancelled" title="Khôi phục về trạng thái chờ duyệt">${ADMIN_SVG.refresh}<span>Khôi phục</span></button>`;
+          ? `<button type="button" class="btn btn-outline btn-xs btn-icon-svg ord-primary-btn ord-btn-unapprove" data-ord-action="unapprove" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}" data-ord-status="approved" title="Hoàn tác duyệt và thu hồi tiền hoàn về chờ duyệt">${ADMIN_SVG.undo}<span>Hoàn tác</span></button>`
+          : `<button type="button" class="btn btn-outline btn-xs btn-icon-svg ord-primary-btn" data-ord-action="reopen" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}" data-ord-status="cancelled" title="Khôi phục về trạng thái chờ duyệt">${ADMIN_SVG.refresh}<span>Khôi phục</span></button>`;
 
       const menuItems = [
         stNorm === 'cancelled' && (o.merchant || o.rejectReason)
-          ? `<button type="button" class="ord-menu-item" data-ord-action="reject-reason" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${escapeHtml(plat)}">${UI_ICONS.infoCircle}<span>Xem lý do hủy</span></button>`
+          ? `<button type="button" class="ord-menu-item" data-ord-action="reject-reason" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}">${UI_ICONS.infoCircle}<span>Xem lý do hủy</span></button>`
           : '',
-        `<button type="button" class="ord-menu-item" data-ord-action="edit" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}">${ADMIN_SVG.edit}<span>Chỉnh sửa</span></button>`,
+        `<button type="button" class="ord-menu-item" data-ord-action="edit" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}">${ADMIN_SVG.edit}<span>Chỉnh sửa</span></button>`,
         stNorm !== 'cancelled'
-          ? `<button type="button" class="ord-menu-item is-warn" data-ord-action="cancel" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-status="${escapeHtml(stNorm)}">${ADMIN_SVG.x}<span>${stNorm === 'pending' ? 'Từ chối / Hủy đơn' : 'Hủy đơn'}</span></button>`
+          ? `<button type="button" class="ord-menu-item is-warn" data-ord-action="cancel" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}" data-ord-status="${escapeHtml(stNorm)}">${ADMIN_SVG.x}<span>${stNorm === 'pending' ? 'Từ chối / Hủy đơn' : 'Hủy đơn'}</span></button>`
           : '',
         stNorm === 'approved'
-          ? `<button type="button" class="ord-menu-item is-danger is-disabled" data-ord-action="delete-blocked" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" title="Hoàn tác về Chờ đối soát trước khi xóa">${ADMIN_SVG.trash}<span>Xóa đơn (cần hoàn tác)</span></button>`
-          : `<button type="button" class="ord-menu-item is-danger" data-ord-action="delete" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-status="${escapeHtml(stNorm)}">${ADMIN_SVG.trash}<span>Xóa đơn</span></button>`
+          ? `<button type="button" class="ord-menu-item is-danger is-disabled" data-ord-action="delete-blocked" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}" title="Hoàn tác về Chờ đối soát trước khi xóa">${ADMIN_SVG.trash}<span>Xóa đơn (cần hoàn tác)</span></button>`
+          : `<button type="button" class="ord-menu-item is-danger" data-ord-action="delete" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}" data-ord-status="${escapeHtml(stNorm)}">${ADMIN_SVG.trash}<span>Xóa đơn</span></button>`
       ]
         .filter(Boolean)
         .join('');
@@ -5006,9 +5029,18 @@ function renderAdminOrdersTable(orders) {
         stNorm === 'approved' ? 'Đã duyệt' : stNorm === 'cancelled' ? 'Đã hủy' : 'Chờ đối soát';
       const rowCls = stNorm === 'pending' ? ' class="is-order-pending"' : '';
       const rawRate = o.lockedCashbackRate ?? o.cashbackRate;
+      const pbPct = Number(o.personalBoostPercent || 0);
+      const baseRateLabel =
+        o.baseCashbackRate !== null && o.baseCashbackRate !== undefined && Number.isFinite(Number(o.baseCashbackRate))
+          ? Number(o.baseCashbackRate)
+          : Math.max(0, Math.round((Number(rawRate || 0) - pbPct) * 100) / 100);
       const rateTag =
         stNorm !== 'cancelled' && rawRate !== undefined && rawRate !== null && Number.isFinite(Number(rawRate))
-          ? `<div class="ord-rate-sub">${o.hasCustomCashback ? 'Tùy chỉnh' : `${Number(rawRate)}%`}</div>`
+          ? o.hasCustomCashback
+            ? '<div class="ord-rate-sub">Tùy chỉnh</div>'
+            : pbPct > 0
+              ? `<div class="ord-rate-sub ord-boost-sub" title="Tỷ lệ chuẩn ${baseRateLabel}% + Boost riêng ${pbPct}%">${Number(rawRate)}% (${baseRateLabel}%+${pbPct}%)</div>`
+              : `<div class="ord-rate-sub">${Number(rawRate)}%</div>`
           : '';
       const netComm = Number(o.netCommission || o.totalCommission || 0);
       const cbAmt = Number(o.userCashbackAmount || 0);
@@ -5033,7 +5065,7 @@ function renderAdminOrdersTable(orders) {
         ? `<div class="ord-unassigned-cell">
              <span class="ord-unassigned-pill" title="Đơn chưa xác định tài khoản khách hàng">Chưa rõ khách</span>
              ${o.clickId ? `<code class="ord-unassigned-click" title="Mã click gốc">${escapeHtml(o.clickId)}</code>` : ''}
-             <button type="button" class="ord-assign-user-btn" data-ord-action="edit" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-focus-user="1">Gắn khách</button>
+             <button type="button" class="ord-assign-user-btn" data-ord-action="edit" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}" data-focus-user="1">Gắn khách</button>
            </div>`
         : `<span class="ord-user-code">${escapeHtml(o.userCode || 'GUEST')}</span>`;
 
@@ -5080,9 +5112,26 @@ function renderAdminUsersTable(users) {
         u.customCashbackPercent !== null && u.customCashbackPercent !== undefined
           ? `<div style="margin-top:4px;"><span class="status-badge" style="background:#eef2ff;color:#4f46e5;">Hoàn riêng: ${escapeHtml(String(u.customCashbackPercent))}%</span></div>`
           : '';
+      const pb = u.personalBoost;
+      let boostBadge = '';
+      if (pb && pb.configuredBoostPercent > 0) {
+        const quotaTxt = pb.maxOrders !== null && pb.maxOrders !== undefined ? ` (${pb.usedOrders}/${pb.maxOrders})` : '';
+        if (pb.status === 'overflow') {
+          boostBadge = `<div><span class="usr-boost-badge is-overflow">⚠️ Bonus ${escapeHtml(String(pb.configuredBoostPercent))}%${quotaTxt} · Overflow</span></div>`;
+        } else if (pb.status === 'active' && pb.isOverriddenByCustomRate) {
+          boostBadge = `<div><span class="usr-boost-badge is-disabled">Bonus ${escapeHtml(String(pb.configuredBoostPercent))}% · Ghi đè bởi ${escapeHtml(String(pb.customOverrideRate))}%</span></div>`;
+        } else if (pb.status === 'active') {
+          const shownPct = pb.appliedBoostPercent > 0 ? pb.appliedBoostPercent : pb.configuredBoostPercent;
+          boostBadge = `<div><span class="usr-boost-badge">⚡ Bonus ${escapeHtml(String(shownPct))}%${quotaTxt}${pb.showBadge ? '' : ' · Ẩn'}</span></div>`;
+        } else if (pb.status === 'exhausted') {
+          boostBadge = `<div><span class="usr-boost-badge is-exhausted">Bonus hết lượt${quotaTxt}</span></div>`;
+        } else if (pb.status === 'disabled') {
+          boostBadge = `<div><span class="usr-boost-badge is-disabled">Bonus đang tắt</span></div>`;
+        }
+      }
       return `
         <tr>
-          <td><strong>${escapeHtml(u.code)}</strong>${customRateBadge}</td>
+          <td><strong>${escapeHtml(u.code)}</strong>${customRateBadge}${boostBadge}</td>
           <td>
             <div>${escapeHtml(u.name || 'Chưa cập nhật')}</div>
             <div style="font-size:12px;color:#64748b;">${escapeHtml(u.phone)}</div>
@@ -5910,8 +5959,15 @@ if (viewAdmin) {
       const action = ordActionBtn.getAttribute('data-ord-action');
       const orderId = ordActionBtn.getAttribute('data-ord-id');
       const orderSn = ordActionBtn.getAttribute('data-ord-sn');
+      const orderPlat = (ordActionBtn.getAttribute('data-ord-plat') || '').toLowerCase();
       const expectedStatus = ordActionBtn.getAttribute('data-ord-status') || '';
-      const order = latestAdminOrders.find((o) => orderId ? (o.id || o.orderSn) === orderId : o.orderSn === orderSn);
+      const order = latestAdminOrders.find((o) => {
+        if (orderId && o.id && o.id === orderId) return true;
+        const oPlat = String(o.platform || 'shopee').toLowerCase();
+        if (orderPlat && o.orderSn === orderSn && oPlat === orderPlat) return true;
+        return !orderPlat && (o.id || o.orderSn) === (orderId || orderSn);
+      });
+      const resolvedPlatform = order?.platform || orderPlat || undefined;
       const cbAmtNum = Number(order?.userCashbackAmount || 0);
 
       const postOrderStatusUpdate = async (payload) => {
@@ -5947,6 +6003,7 @@ if (viewAdmin) {
           const res = await postOrderStatusUpdate({
             id: order?.id,
             orderSn,
+            platform: resolvedPlatform,
             status: 'approved',
             expectedCurrentStatus: expectedStatus || 'pending'
           });
@@ -5961,6 +6018,7 @@ if (viewAdmin) {
                 const undoRes = await postOrderStatusUpdate({
                   id: order?.id,
                   orderSn,
+                  platform: resolvedPlatform,
                   status: 'pending',
                   expectedCurrentStatus: 'approved'
                 });
@@ -5998,6 +6056,7 @@ if (viewAdmin) {
           const res = await postOrderStatusUpdate({
             id: order?.id,
             orderSn,
+            platform: resolvedPlatform,
             status: 'pending',
             expectedCurrentStatus: expectedStatus || 'approved'
           });
@@ -6029,6 +6088,7 @@ if (viewAdmin) {
           const res = await postOrderStatusUpdate({
             id: order?.id,
             orderSn,
+            platform: resolvedPlatform,
             status: 'cancelled',
             expectedCurrentStatus: expectedStatus || order?.status || 'pending'
           });
@@ -6049,6 +6109,7 @@ if (viewAdmin) {
           const res = await postOrderStatusUpdate({
             id: order?.id,
             orderSn,
+            platform: resolvedPlatform,
             status: 'pending',
             expectedCurrentStatus: expectedStatus || 'cancelled'
           });
@@ -6110,7 +6171,7 @@ if (viewAdmin) {
         try {
           await apiFetch('/api/admin/orders/delete', {
             method: 'POST',
-            body: JSON.stringify({ id: order?.id, orderSn, platform: order?.platform })
+            body: JSON.stringify({ id: order?.id, orderSn, platform: resolvedPlatform })
           });
           showToast(`Đã xóa vĩnh viễn đơn hàng #${orderSn}!`);
           await loadAdminOrdersPage(adminOrdersPage, { includeStats: true });
@@ -6398,6 +6459,7 @@ function openUserManageModal(user) {
 
   setManageAdjustType('plus');
   syncUserManageSummary(currentManagingUser);
+  syncUserManagePersonalBoost(currentManagingUser, { populateInputs: true });
   syncUserManageAccordions();
   updateManageBalancePreview();
 
@@ -6723,11 +6785,28 @@ function openOrderEditModal(order, opts = {}) {
     }
   }
 
+  const excWrap = document.getElementById('editOrdBoostExceptionWrap');
+  const excChk = document.getElementById('editOrdAllowBoostException');
+  const excReasonWrap = document.getElementById('editOrdBoostReasonWrap');
+  const excReasonInput = document.getElementById('editOrdBoostExceptionReason');
+  if (excChk) excChk.checked = false;
+  if (excReasonInput) excReasonInput.value = '';
+  if (excReasonWrap) excReasonWrap.classList.add('hidden');
+  if (excWrap) {
+    const isPendingOrd = String(order.status || 'pending').toLowerCase() === 'pending';
+    excWrap.classList.toggle('hidden', !isPendingOrd);
+  }
+
   orderEditModal.classList.remove('hidden');
   if (opts.focusUser || isUnassigned) {
     setTimeout(() => document.getElementById('editOrdUserCode')?.focus(), 50);
   }
 }
+
+on('editOrdAllowBoostException', 'change', (e) => {
+  const wrap = document.getElementById('editOrdBoostReasonWrap');
+  if (wrap) wrap.classList.toggle('hidden', !e.target?.checked);
+});
 
 on('closeOrderEditModalBtn', 'click', () => {
   orderEditModal?.classList.add('hidden');
@@ -6783,6 +6862,23 @@ on('saveOrderEditBtn', 'click', async () => {
     status !== String(snapshot.status || 'pending') ||
     cashbackEdited;
 
+  const allowBoostException = Boolean(document.getElementById('editOrdAllowBoostException')?.checked);
+  const boostExceptionReason = String(document.getElementById('editOrdBoostExceptionReason')?.value || '').trim();
+  if (allowBoostException) {
+    if (boostExceptionReason.length < 5 || boostExceptionReason.length > 200) {
+      showToast('Vui lòng nhập lý do đặc cách áp dụng Boost (từ 5 đến 200 ký tự).', 'error');
+      document.getElementById('editOrdBoostExceptionReason')?.focus();
+      return;
+    }
+    const confirmed = await askUserConfirm({
+      title: 'Xác nhận đặc cách Personal Boost',
+      message: `Bạn có chắc chắn muốn đặc cách áp dụng Personal Boost (bỏ qua kiểm tra thời điểm mua) cho đơn #${orderSn}?\nLý do: "${boostExceptionReason}"`,
+      confirmLabel: 'Xác nhận đặc cách',
+      cancelLabel: 'Hủy'
+    });
+    if (!confirmed) return;
+  }
+
   if (btn) btn.disabled = true;
 
   try {
@@ -6795,7 +6891,8 @@ on('saveOrderEditBtn', 'click', async () => {
           userQuery: userCode,
           expectedCurrentStatus: snapshot?.status,
           expectedUserId: snapshot?.userId || null,
-          recalculateVipRate: true
+          recalculateVipRate: true,
+          ...(allowBoostException ? { allowBoostException: true, boostExceptionReason } : {})
         })
       });
       currentStatus = assignResult?.order?.status || currentStatus;
@@ -6812,6 +6909,7 @@ on('saveOrderEditBtn', 'click', async () => {
         totalCommission,
         ...(cashbackEdited ? { userCashbackAmount } : {}),
         status,
+        ...(allowBoostException && !isAssigningCustomer ? { allowBoostException: true, boostExceptionReason } : {}),
         ...(currentStatus ? { expectedCurrentStatus: currentStatus } : {})
       };
       await apiFetch('/api/admin/orders', {
@@ -8234,6 +8332,9 @@ async function submitUserCustomCashbackRate(rateValue) {
       })
     });
     currentManagingUser.customCashbackPercent = res.customCashbackPercent ?? null;
+    if (res.personalBoost) {
+      currentManagingUser.personalBoost = res.personalBoost;
+    }
     const input = document.getElementById('manageCustomCashbackRate');
     if (input) {
       input.value =
@@ -8242,6 +8343,7 @@ async function submitUserCustomCashbackRate(rateValue) {
           : '';
     }
     syncUserManageSummary(currentManagingUser);
+    syncUserManagePersonalBoost(currentManagingUser, { populateInputs: false });
     showToast(res.message);
     await loadAdminUsersPage(adminUsersPage);
   } catch (err) {
@@ -8276,6 +8378,346 @@ on('btnResetCustomCashbackRate', 'click', async () => {
   await submitUserCustomCashbackRate(null);
 });
 
+let isSavingPersonalBoost = false;
+
+function getManageBoostSummaryFallback(user) {
+  const defaultRate = Number(currentAdminSettings?.cashbackPercent ?? 70);
+  if (user && user.personalBoost && typeof user.personalBoost === 'object') {
+    return user.personalBoost;
+  }
+  const hasCustom =
+    user?.customCashbackPercent !== null &&
+    user?.customCashbackPercent !== undefined &&
+    user?.customCashbackPercent !== '';
+  const customRate = hasCustom ? Number(user.customCashbackPercent) : null;
+  return {
+    featureEnabled: currentAdminSettings?.personalBoostFeatureEnabled !== false,
+    status: 'not_configured',
+    enabled: false,
+    showBadge: false,
+    configuredBoostPercent: null,
+    appliedBoostPercent: 0,
+    standardTierRate: defaultRate,
+    customOverrideRate: customRate,
+    displayRate: customRate !== null ? customRate : defaultRate,
+    effectiveOrderRate: customRate !== null ? customRate : defaultRate,
+    isCappedByMaxRate: false,
+    isOverriddenByCustomRate: customRate !== null,
+    maxOrders: null,
+    usedOrders: 0,
+    remainingOrders: null,
+    overflowCount: 0,
+    cycleId: null
+  };
+}
+
+function validateManageBoostInputs() {
+  const errEl = document.getElementById('manageBoostLiveValidation');
+  const saveBtn = document.getElementById('btnSavePersonalBoost');
+  const pctEl = document.getElementById('manageBoostPercent');
+  const maxEl = document.getElementById('manageBoostMaxOrders');
+  if (!errEl || !pctEl || !currentManagingUser) return true;
+
+  const pb = getManageBoostSummaryFallback(currentManagingUser);
+  const baseRate = Number(pb.standardTierRate ?? 70);
+  const rawPct = pctEl.value.trim();
+  const rawMax = maxEl ? maxEl.value.trim() : '';
+
+  let errMsg = '';
+  if (rawPct !== '') {
+    const pct = Number(rawPct);
+    const isKeepingGrandfathered =
+      pb.configuredBoostPercent !== null &&
+      pb.configuredBoostPercent !== undefined &&
+      Math.round(pct * 100) === Math.round(Number(pb.configuredBoostPercent) * 100);
+    if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
+      errMsg = 'Mức cộng thêm phải lớn hơn 0% và tối đa 100%.';
+    } else if (Math.round((baseRate + pct) * 100) / 100 > 100 && !isKeepingGrandfathered) {
+      const maxAllowed = Math.max(0, Math.round((100 - baseRate) * 100) / 100);
+      errMsg = `Tổng tỷ lệ (${baseRate}% + ${pct}% = ${Math.round((baseRate + pct) * 100) / 100}%) vượt trần 100%. Tối đa cho hạng hiện tại là +${maxAllowed}%.`;
+    }
+  }
+  if (!errMsg && rawMax !== '') {
+    const m = Number(rawMax);
+    if (!Number.isInteger(m) || m < 1 || m > 1000) {
+      errMsg = 'Giới hạn N đơn phải là số nguyên từ 1 đến 1000 (hoặc để trống).';
+    }
+  }
+
+  if (errMsg) {
+    errEl.textContent = errMsg;
+    errEl.classList.remove('hidden');
+    if (saveBtn) saveBtn.disabled = true;
+    return false;
+  }
+  errEl.textContent = '';
+  errEl.classList.add('hidden');
+  if (saveBtn) saveBtn.disabled = isSavingPersonalBoost;
+  return true;
+}
+
+function syncUserManagePersonalBoost(user, { populateInputs = false } = {}) {
+  const pb = getManageBoostSummaryFallback(user);
+  const statusLabels = {
+    not_configured: 'Chưa bật',
+    disabled: 'Đã tắt',
+    active: 'Đang áp dụng',
+    exhausted: 'Đã hết lượt',
+    overflow: 'Vượt lượt (Overflow)'
+  };
+
+  const headerPill = document.getElementById('manageBoostHeaderBadge');
+  if (headerPill) {
+    headerPill.textContent = statusLabels[pb.status] || 'Chưa bật';
+    headerPill.classList.toggle('is-custom', pb.status === 'active');
+  }
+
+  const statusBox = document.getElementById('manageBoostStatusBox');
+  if (statusBox) {
+    statusBox.className = 'um-boost-status-box';
+    if (pb.status === 'active') statusBox.classList.add('is-active');
+    else if (pb.status === 'exhausted') statusBox.classList.add('is-exhausted');
+    else if (pb.status === 'overflow') statusBox.classList.add('is-overflow');
+
+    const fmtBoostDt = (iso) => {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleString('vi-VN', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    };
+    const metaParts = [];
+    if (pb.cycleId) metaParts.push(`Đợt: ${escapeHtml(String(pb.cycleId))}`);
+    if (pb.startedAt) metaParts.push(`Bắt đầu: ${escapeHtml(fmtBoostDt(pb.startedAt))}`);
+    if (pb.endedAt) metaParts.push(`Tắt lúc: ${escapeHtml(fmtBoostDt(pb.endedAt))}`);
+    const metaLineHtml = metaParts.length ? `<div class="um-boost-meta-line">${metaParts.join(' · ')}</div>` : '';
+
+    const limitLabel = pb.maxOrders !== null && pb.maxOrders !== undefined
+      ? `${pb.usedOrders}/${pb.maxOrders} đơn`
+      : `${pb.usedOrders} đơn (không giới hạn)`;
+    if (pb.status === 'not_configured') {
+      statusBox.innerHTML = 'Trạng thái: <strong>Chưa kích hoạt</strong>. Nhập mức cộng thêm (+%) bên dưới để tặng ưu đãi riêng.';
+    } else if (pb.status === 'active') {
+      statusBox.innerHTML = `Trạng thái: <strong>Đang áp dụng (Bonus ${escapeHtml(String(pb.appliedBoostPercent))}%)</strong> · Đã dùng <strong>${escapeHtml(limitLabel)}</strong> · Hiển thị khách: <strong>${pb.showBadge ? 'Có' : 'Ẩn'}</strong>.${metaLineHtml}`;
+    } else if (pb.status === 'exhausted') {
+      statusBox.innerHTML = `Trạng thái: <strong>Đã hết lượt (${escapeHtml(limitLabel)})</strong>. Đơn mới tự động quay về tỷ lệ chuẩn (${escapeHtml(String(pb.standardTierRate))}%).${metaLineHtml}`;
+    } else if (pb.status === 'overflow') {
+      statusBox.innerHTML = `Trạng thái: <strong>Vượt hạn mức (${pb.usedOrders}/${pb.maxOrders} đơn)</strong>. Đã tự dừng cấp thêm lượt mới.${metaLineHtml}`;
+    } else {
+      statusBox.innerHTML = `Trạng thái: <strong>Đã tắt bởi Admin</strong> · Mức đã cấu hình: Bonus ${escapeHtml(String(pb.configuredBoostPercent || 0))}% · Đã dùng ${escapeHtml(limitLabel)}.${metaLineHtml}`;
+    }
+  }
+
+  const warnBox = document.getElementById('manageBoostWarningBox');
+  if (warnBox) {
+    const warnings = [];
+    let isDanger = false;
+    if (pb.status === 'overflow') {
+      isDanger = true;
+      warnings.push(
+        `⚠️ Cảnh báo Overflow: hiện có ${pb.usedOrders}/${pb.maxOrders} đơn chiếm lượt Boost (vượt ${pb.overflowCount} đơn, thường do khôi phục đơn đã hủy). Hệ thống chặn cấp mới cho tới khi số lượt về dưới ${pb.maxOrders}.`
+      );
+    }
+    if (pb.featureEnabled === false) {
+      isDanger = true;
+      warnings.push('⚠️ Kill-switch toàn sàn đang TẮT trong Cài đặt VIP — Personal Boost tạm dừng cho mọi đơn mới.');
+    }
+    if (pb.isOverriddenByCustomRate) {
+      warnings.push(
+        `ℹ️ Thành viên đang có Tỷ lệ hoàn tiền riêng (${pb.customOverrideRate}%). Tỷ lệ riêng luôn ghi đè trực tiếp; Bonus riêng sẽ KHÔNG cộng chồng và KHÔNG tốn lượt.`
+      );
+    }
+    if (pb.isCappedByMaxRate) {
+      warnings.push(
+        `ℹ️ Hạng hiện tại (${pb.standardTierRate}%) áp dụng thực tế Bonus ${pb.appliedBoostPercent}% (cấu hình +${pb.configuredBoostPercent}%, tổng tối đa 100%).`
+      );
+    }
+    if (warnings.length > 0) {
+      warnBox.innerHTML = warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join('');
+      warnBox.classList.toggle('is-danger', isDanger);
+      warnBox.classList.remove('hidden');
+    } else {
+      warnBox.innerHTML = '';
+      warnBox.classList.add('hidden');
+    }
+  }
+
+  const setTxt = (id, txt) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = txt;
+  };
+  setTxt('manageBoostBaseRate', `${pb.standardTierRate}%`);
+  setTxt('manageBoostEffectiveRate', `${pb.effectiveOrderRate}%`);
+  setTxt(
+    'manageBoostUsed',
+    pb.maxOrders !== null && pb.maxOrders !== undefined ? `${pb.usedOrders}/${pb.maxOrders}` : String(pb.usedOrders || 0)
+  );
+  setTxt(
+    'manageBoostRemaining',
+    pb.status === 'not_configured'
+      ? '—'
+      : pb.maxOrders === null || pb.maxOrders === undefined
+        ? 'Không giới hạn'
+        : `${pb.remainingOrders} đơn`
+  );
+
+  if (populateInputs) {
+    const pctEl = document.getElementById('manageBoostPercent');
+    const maxEl = document.getElementById('manageBoostMaxOrders');
+    const badgeEl = document.getElementById('manageBoostShowBadge');
+    if (pctEl) pctEl.value = pb.configuredBoostPercent !== null && pb.configuredBoostPercent !== undefined ? String(pb.configuredBoostPercent) : '';
+    if (maxEl) maxEl.value = pb.maxOrders !== null && pb.maxOrders !== undefined ? String(pb.maxOrders) : '';
+    if (badgeEl) badgeEl.checked = Boolean(pb.showBadge);
+  }
+
+  const toggleBtn = document.getElementById('btnTogglePersonalBoost');
+  if (toggleBtn) {
+    const hasConfig = pb.configuredBoostPercent !== null && pb.configuredBoostPercent > 0;
+    toggleBtn.disabled = !hasConfig || isSavingPersonalBoost;
+    toggleBtn.textContent = pb.enabled ? 'Tắt Boost' : 'Bật Lại Boost';
+  }
+
+  const resetBtn = document.getElementById('btnResetPersonalBoostCycle');
+  if (resetBtn) {
+    const showReset = Boolean(pb.cycleId && (pb.usedOrders > 0 || pb.status === 'exhausted' || pb.status === 'overflow'));
+    resetBtn.classList.toggle('hidden', !showReset);
+    resetBtn.disabled = isSavingPersonalBoost;
+  }
+
+  validateManageBoostInputs();
+}
+
+async function submitUserPersonalBoost({ enabled, configuredBoostPercent, maxOrders, showBadge, resetCycle = false }) {
+  if (!currentManagingUser || isSavingPersonalBoost) return;
+  isSavingPersonalBoost = true;
+  const saveBtn = document.getElementById('btnSavePersonalBoost');
+  const toggleBtn = document.getElementById('btnTogglePersonalBoost');
+  const resetBtn = document.getElementById('btnResetPersonalBoostCycle');
+  if (saveBtn) saveBtn.disabled = true;
+  if (toggleBtn) toggleBtn.disabled = true;
+  if (resetBtn) resetBtn.disabled = true;
+  try {
+    const res = await apiFetch('/api/admin/users/action', {
+      method: 'POST',
+      body: JSON.stringify({
+        userId: currentManagingUser.id,
+        action: 'set_personal_boost',
+        enabled: Boolean(enabled),
+        configuredBoostPercent,
+        maxOrders,
+        showBadge: Boolean(showBadge),
+        resetCycle: Boolean(resetCycle)
+      })
+    });
+    if (res.user) {
+      currentManagingUser = { ...currentManagingUser, ...res.user };
+    } else if (res.personalBoost) {
+      currentManagingUser.personalBoost = res.personalBoost;
+    }
+    syncUserManagePersonalBoost(currentManagingUser, { populateInputs: true });
+    showToast(res.message || 'Đã cập nhật cấu hình Boost riêng!');
+    await loadAdminUsersPage(adminUsersPage);
+  } catch (err) {
+    showToast(err.message || 'Không thể lưu cấu hình Boost riêng.', 'error');
+  } finally {
+    isSavingPersonalBoost = false;
+    syncUserManagePersonalBoost(currentManagingUser, { populateInputs: false });
+  }
+}
+
+on('manageBoostPercent', 'input', validateManageBoostInputs);
+on('manageBoostMaxOrders', 'input', validateManageBoostInputs);
+
+on('btnSavePersonalBoost', 'click', async () => {
+  if (!currentManagingUser) return;
+  if (!validateManageBoostInputs()) return;
+  const rawPct = document.getElementById('manageBoostPercent')?.value?.trim() ?? '';
+  const rawMax = document.getElementById('manageBoostMaxOrders')?.value?.trim() ?? '';
+  const showBadge = Boolean(document.getElementById('manageBoostShowBadge')?.checked);
+  if (rawPct === '') {
+    showToast('Vui lòng nhập mức cộng thêm (+%) lớn hơn 0%.', 'error');
+    document.getElementById('manageBoostPercent')?.focus();
+    return;
+  }
+  const pct = Number(rawPct);
+  const maxOrders = rawMax === '' ? null : Number(rawMax);
+  const pb = getManageBoostSummaryFallback(currentManagingUser);
+  if (pb.enabled && pb.usedOrders > 0 && (pb.configuredBoostPercent !== pct || pb.maxOrders !== maxOrders)) {
+    const ok = await askUserConfirm({
+      title: 'Cập nhật Boost đang chạy?',
+      message: `Thành viên ${currentManagingUser.code} đang có đợt Boost đã dùng ${pb.usedOrders} lượt. Lưu thay đổi sẽ giữ nguyên số lượt đã dùng và áp dụng mức mới (+${pct}%) cho các đơn phát sinh tiếp theo (không ảnh hưởng đơn cũ).`,
+      confirmLabel: 'Xác nhận lưu',
+      cancelLabel: 'Hủy'
+    });
+    if (!ok) return;
+  }
+  await submitUserPersonalBoost({
+    enabled: true,
+    configuredBoostPercent: pct,
+    maxOrders,
+    showBadge,
+    resetCycle: false
+  });
+});
+
+on('btnTogglePersonalBoost', 'click', async () => {
+  if (!currentManagingUser) return;
+  const pb = getManageBoostSummaryFallback(currentManagingUser);
+  const nextEnabled = !pb.enabled;
+  const showBadge = Boolean(document.getElementById('manageBoostShowBadge')?.checked);
+  if (!nextEnabled) {
+    const ok = await askUserConfirm({
+      title: 'Tắt Boost riêng?',
+      message: `Tắt Boost riêng cho ${currentManagingUser.code}? Đơn mới sẽ quay về tỷ lệ chuẩn; các đơn cũ và số lượt đã sử dụng (${pb.usedOrders}) vẫn được bảo toàn.`,
+      confirmLabel: 'Tắt Boost',
+      cancelLabel: 'Hủy'
+    });
+    if (!ok) return;
+  }
+  await submitUserPersonalBoost({
+    enabled: nextEnabled,
+    configuredBoostPercent: pb.configuredBoostPercent,
+    maxOrders: pb.maxOrders,
+    showBadge,
+    resetCycle: false
+  });
+});
+
+on('btnResetPersonalBoostCycle', 'click', async () => {
+  if (!currentManagingUser) return;
+  if (!validateManageBoostInputs()) return;
+  const rawPct = document.getElementById('manageBoostPercent')?.value?.trim() ?? '';
+  const rawMax = document.getElementById('manageBoostMaxOrders')?.value?.trim() ?? '';
+  const showBadge = Boolean(document.getElementById('manageBoostShowBadge')?.checked);
+  const pb = getManageBoostSummaryFallback(currentManagingUser);
+  const pct = rawPct !== '' ? Number(rawPct) : pb.configuredBoostPercent;
+  const maxOrders = rawMax === '' ? null : Number(rawMax);
+  if (!(pct > 0)) {
+    showToast('Vui lòng nhập mức cộng thêm (+%) hợp lệ trước khi tạo đợt mới.', 'error');
+    return;
+  }
+  const ok = await askUserConfirm({
+    title: 'Tạo đợt Boost mới (Reset bộ đếm)?',
+    message: `Tạo đợt ưu đãi mới (+${pct}%${maxOrders ? `, giới hạn ${maxOrders} đơn` : ', không giới hạn'}) cho ${currentManagingUser.code}?\nBộ đếm lượt sẽ đặt về 0 và chỉ tính các đơn đặt sau thời điểm này. Lịch sử đơn cũ không thay đổi.`,
+    confirmLabel: 'Tạo đợt mới',
+    cancelLabel: 'Hủy'
+  });
+  if (!ok) return;
+  await submitUserPersonalBoost({
+    enabled: true,
+    configuredBoostPercent: pct,
+    maxOrders,
+    showBadge,
+    resetCycle: true
+  });
+});
+
 on('admBroadcastSendBtn', 'click', async () => {
   const titleEl = document.getElementById('admBroadcastTitle');
   const msgEl = document.getElementById('admBroadcastMessage');
@@ -8305,11 +8747,39 @@ on('admBroadcastSendBtn', 'click', async () => {
 // ================= VIP TIERING PROGRESS, ADMIN TABLE & PUBLIC LEADERBOARD =================
 let latestVipTiersAdmin = [];
 
-function renderUserVipProgress(vipInfo, effectiveRate) {
+function renderAccountPersonalBoostBadge(personalBoostPublic) {
+  const pill = document.getElementById('accountPersonalBoostBadge');
+  if (!pill) return;
+  if (!personalBoostPublic || typeof personalBoostPublic !== 'object') {
+    pill.textContent = '';
+    pill.classList.add('hidden');
+    pill.classList.remove('is-exhausted');
+    return;
+  }
+  if (personalBoostPublic.status === 'active' && Number(personalBoostPublic.appliedBoostPercent) > 0) {
+    const remTxt =
+      personalBoostPublic.maxOrders !== null && personalBoostPublic.maxOrders !== undefined
+        ? ` · Còn ${personalBoostPublic.remainingOrders}/${personalBoostPublic.maxOrders} đơn`
+        : '';
+    pill.textContent = `⚡ Bonus ${personalBoostPublic.appliedBoostPercent}%${remTxt}`;
+    pill.classList.remove('hidden', 'is-exhausted');
+  } else if (personalBoostPublic.status === 'exhausted') {
+    pill.textContent = `✓ Hết Bonus (${personalBoostPublic.usedOrders}/${personalBoostPublic.maxOrders})`;
+    pill.classList.remove('hidden');
+    pill.classList.add('is-exhausted');
+  } else {
+    pill.textContent = '';
+    pill.classList.add('hidden');
+    pill.classList.remove('is-exhausted');
+  }
+}
+
+function renderUserVipProgress(vipInfo, displayRate, personalBoostPublic = null) {
   const card = document.getElementById('userVipCard');
   if (!card) return;
   if (!vipInfo || vipInfo.enabled === false) {
     card.classList.add('hidden');
+    renderAccountPersonalBoostBadge(personalBoostPublic);
     return;
   }
   card.classList.remove('hidden');
@@ -8318,14 +8788,50 @@ function renderUserVipProgress(vipInfo, effectiveRate) {
   const rateEl = document.getElementById('userEffectiveRateBadge');
   const fillEl = document.getElementById('userVipProgressFill');
   const noteEl = document.getElementById('userVipProgressNote');
+  const pbRow = document.getElementById('userPersonalBoostRow');
+  const pbBadge = document.getElementById('userPersonalBoostBadge');
+  const pbNote = document.getElementById('userPersonalBoostNote');
 
   const cur = vipInfo.currentTier || { code: 'bronze', name: 'Thành viên Đồng', minSpend: 0, cashbackPercent: 70 };
   const next = vipInfo.nextTier || null;
   const spend = Math.max(0, Number(vipInfo.totalApprovedSpend || 0));
-  const shownRate = Number.isFinite(Number(effectiveRate)) ? Number(effectiveRate) : cur.cashbackPercent;
+  const shownRate = Number.isFinite(Number(displayRate)) ? Number(displayRate) : cur.cashbackPercent;
 
   if (badgeEl) badgeEl.innerHTML = `${renderVipBadgeSvg(cur.code || cur.icon, true)}<span>${escapeHtml(cur.name)}</span>`;
   if (rateEl) rateEl.textContent = `Hoàn ${shownRate}%`;
+
+  if (pbRow && pbBadge) {
+    if (personalBoostPublic && personalBoostPublic.status === 'active' && Number(personalBoostPublic.appliedBoostPercent) > 0) {
+      const remTxt =
+        personalBoostPublic.maxOrders !== null && personalBoostPublic.maxOrders !== undefined
+          ? ` · Còn ${personalBoostPublic.remainingOrders}/${personalBoostPublic.maxOrders} đơn`
+          : '';
+      pbBadge.textContent = `⚡ Bonus ${personalBoostPublic.appliedBoostPercent}%${remTxt}`;
+      pbBadge.classList.remove('is-exhausted');
+      if (pbNote) {
+        pbNote.textContent = 'Bonus áp dụng tự động khi còn lượt tại thời điểm đơn hàng được ghi nhận.';
+        pbNote.classList.remove('hidden');
+      }
+      pbRow.classList.remove('hidden');
+    } else if (personalBoostPublic && personalBoostPublic.status === 'exhausted') {
+      pbBadge.textContent = `✓ Đã dùng hết Bonus (${personalBoostPublic.usedOrders}/${personalBoostPublic.maxOrders} đơn)`;
+      pbBadge.classList.add('is-exhausted');
+      if (pbNote) {
+        pbNote.textContent = '';
+        pbNote.classList.add('hidden');
+      }
+      pbRow.classList.remove('hidden');
+    } else {
+      pbBadge.textContent = '';
+      pbBadge.classList.remove('is-exhausted');
+      if (pbNote) {
+        pbNote.textContent = '';
+        pbNote.classList.add('hidden');
+      }
+      pbRow.classList.add('hidden');
+    }
+  }
+  renderAccountPersonalBoostBadge(personalBoostPublic);
 
   if (!next) {
     if (fillEl) fillEl.style.width = '100%';
@@ -8371,6 +8877,8 @@ function renderAdminVipTiersTable(tiers = []) {
 on('admSaveVipTiersBtn', 'click', async () => {
   const tbody = document.getElementById('admVipTiersTableBody');
   const enabled = document.getElementById('admVipTiersEnabled')?.checked !== false;
+  const personalBoostFeatureEnabled =
+    document.getElementById('admPersonalBoostFeatureEnabled')?.checked !== false;
   if (!tbody) return;
   const rows = Array.from(tbody.querySelectorAll('tr[data-vip-row]'));
   const updated = rows.map((row, idx) => {
@@ -8394,6 +8902,7 @@ on('admSaveVipTiersBtn', 'click', async () => {
       method: 'POST',
       body: JSON.stringify({
         vipTiersEnabled: enabled,
+        personalBoostFeatureEnabled,
         vipTiers: updated
       })
     });

@@ -1,7 +1,7 @@
 # BUSINESS RULES — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-12-10
-> **Nguồn xác minh:** `src/services/dbService.js`, `src/services/cashbackController.js`, `src/routes/*`, `src/services/tiktokService.js`, `src/services/shopeeService.js`, `src/services/compare/*`, `src/services/loyalty/rewardEngine.js`, `src/services/avatarStorageService.js`.
+> **Cập nhật lần cuối:** 2026-12-15
+> **Nguồn xác minh:** `src/services/personalBoostPolicy.js`, `src/services/dbService.js`, `src/services/cashbackController.js`, `src/routes/*`, `src/services/tiktokService.js`, `src/services/shopeeService.js`, `src/services/compare/*`, `src/services/loyalty/rewardEngine.js`, `src/services/avatarStorageService.js`.
 > **Cảnh báo:** Không được tự ý thay đổi bất kỳ công thức tài chính, tỷ lệ mặc định hay quy tắc khóa/lưu trữ nào dưới đây nếu chưa được chủ dự án phê duyệt.
 
 ---
@@ -13,14 +13,16 @@
   2. `netCommission = Math.max(0, gross - taxAmount)`.
   3. `userCashbackAmount = Math.round((netCommission * Math.round(cbRate * 100)) / 10000)` *(mặc định `cashbackPercent = 70%`)*.
   4. `adminShareAmount = Math.max(0, netCommission - userCashbackAmount)`.
-* **Thứ tự ưu tiên xác định `%` hoàn tiền của User (`resolveUserCashbackRate`):**
-  1. **Tỷ lệ riêng của thành viên (`user.customCashbackPercent`):** Ghi đè hoàn toàn hệ thống (Admin cài thủ công, chỉ áp dụng cho đơn phát sinh mới, không hồi tố đơn cũ).
-  2. **Hạng VIP (`vipTiersEnabled !== false`):** Tự động tính từ tổng chi tiêu đơn `approved` (`resolveVipTier(user.totalApprovedSpend, settings)` ưu tiên hơn `user.vipTier` lưu cache để tránh drift):
-     * 🥉 `bronze` (Thành viên Đồng): `>= 0đ` $\rightarrow$ **70%**
-     * 🥈 `silver` (Thành viên Bạc): `>= 2.000.000đ` $\rightarrow$ **73%**
-     * 🥇 `gold` (Thành viên Vàng): `>= 6.000.000đ` $\rightarrow$ **76%**
-     * 💎 `diamond` (Thành viên Kim Cương): `>= 15.000.000đ` $\rightarrow$ **80%**
-  3. **Mặc định toàn sàn:** `db.settings.cashbackPercent` (mặc định **70%** — chủ dự án đã chốt giữ 70%, không nâng lên 90%).
+* **Thứ tự ưu tiên xác định `%` hoàn tiền của User (`resolveOrderCashbackPolicy` / `resolveUserCashbackRate`, `DEC-015`):**
+  1. **Tỷ lệ riêng của thành viên (`user.customCashbackPercent`):** Ghi đè hoàn toàn hệ thống (Admin cài thủ công, chỉ áp dụng cho đơn phát sinh mới, không hồi tố đơn cũ). **Ưu tiên cao nhất — không cộng chồng Personal Boost và không tiêu tốn lượt Boost.**
+  2. **Hạng VIP chuẩn (`resolveBaseVipCashbackRate`):** Tự động tính từ tổng chi tiêu đơn `approved` (`resolveVipTier(user.totalApprovedSpend, settings)` ưu tiên hơn `user.vipTier` lưu cache để tránh drift; cấu hình fallback trong code `DEFAULT_VIP_TIERS`: Đồng `70%`, Bạc `73%`, Vàng `76%`, Kim Cương `80%`; cấu hình runtime Production có thể được Admin tùy chỉnh trong `settings.vipTiers`, VD `70/72/75/80%`).
+  3. **Ưu đãi cộng thêm cá nhân — Personal Boost (`user.personalBoost`, `DEC-015`):** Cộng thêm `appliedBoostPercent = min(configuredBoostPercent, max(0, 100 - standardTierRate))` vào tỷ lệ chuẩn theo hạng VIP cho các đơn đủ điều kiện khi `settings.personalBoostFeatureEnabled !== false` (kill-switch toàn sàn), không thay đổi bậc VIP thật, không vượt trần `100%`:
+     * **3 sự kiện được phép cấp (E1/E2/E3):** (E1) đơn mới hợp lệ; (E2) đơn `GUEST` được gắn khách lần đầu khi còn `pending`; (E3) đơn `pending` chuyển `grossCommission` từ đúng `0đ` lên `> 0đ`.
+     * **Chống cấp hồi tố:** Bắt buộc `purchaseTime >= startedAt` (múi giờ VN UTC+7). Thiếu hoặc sai `purchaseTime` sẽ không tự cấp Boost (chỉ mở ngoại lệ Admin kèm lý do bắt buộc `boostExceptionReason` & audit log `personal_boost_exception_grant`).
+     * **Đếm lượt theo dữ liệu đơn (không counter thủ công):** `N` (`maxOrders`, để trống = không giới hạn) là số đơn đang chiếm quota (`pending`/`approved`, `grossCommission > 0`) trong cùng `cycleId`; đơn `cancelled` tự giải phóng lượt; đơn hoa hồng `0đ` không tiêu tốn lượt; đơn hủy khôi phục giữ nguyên snapshot tài chính cũ (nếu `usedOrders > maxOrders` chuyển `overflow` và cảnh báo Admin #10 `PERSONAL_BOOST_OVERFLOW`).
+     * **Ẩn mặc định (`showBadge = false`):** Khi tắt hiển thị, không gửi phần trăm Boost/metadata ra API khách hàng (`personalBoostPublic: null`, bỏ `cashbackPercent` khỏi preview/convert/compare/deals) nhưng vẫn tính đúng tiền VNĐ ước tính; `displayRate` trên `/api/user/me` trả `customCashbackPercent` (nếu có) hoặc `standardTierRate`.
+     * **Độc lập với Leaderboard Boost V2:** Personal Boost áp lên tỷ lệ hoàn đơn (`lockedCashbackRate`), còn Leaderboard Boost V2 cộng phần thưởng VNĐ riêng (`boost_applied_vnd`) với tổng tiền hoàn khách luôn bị kẹp `<= netCommission`.
+  4. **Mặc định toàn sàn:** `db.settings.cashbackPercent` (mặc định **70%** — chủ dự án đã chốt giữ 70%, không nâng lên 90%).
 * **Ước tính hoàn tiền trên thẻ kết quả Shopee:** Tỷ lệ nền AddLiveTag được giới hạn trần **2.5%** (`8d60a7f`) và nhãn hiển thị là **"Hoàn tối đa"** (không hiển thị dòng "Giá thực trả sau hoàn" trên thẻ kết quả & thẻ so sánh — đã gỡ theo yêu cầu `b3e09b7`).
 
 ## 2. Sổ cái (Ledger), Ví & Rút tiền
