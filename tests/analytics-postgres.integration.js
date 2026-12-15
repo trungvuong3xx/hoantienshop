@@ -103,7 +103,7 @@ if (process.env.AFF_AN_PG_WORKER === '1') {
     assert.strictEqual(members.items[0].ordersCount, 2);
     assert.strictEqual(members.items[0].approvedCashback, 30000, 'member approvedCashback must NOT double-count');
 
-    const timeline = await analytics.getMemberActivityTimeline(multiUid, { range: '7d', limit: 20 });
+    const timeline = await analytics.getMemberActivityTimeline({ userId: multiUid, range: '7d', limit: 20 });
     assert.strictEqual(timeline.total, 3, 'Timeline total must equal 3 events (NOT multiplied by 2 orders)');
     assert.strictEqual(timeline.timeline.length, 3);
 
