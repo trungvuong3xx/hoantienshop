@@ -67,7 +67,7 @@ if (process.env.AFF_PG_WORKER === '1') {
       url.pathname = '/' + database;
       check = new Pool({ connectionString: url.toString() });
       const schemaSource = require('fs').readFileSync(require('path').join(__dirname, '../src/services/dbService.js'), 'utf8');
-      await check.query(schemaSource.match(/CREATE TABLE IF NOT EXISTS orders \([\s\S]+?\n        \);/)[0]);
+      await check.query(schemaSource.match(/CREATE TABLE IF NOT EXISTS orders \([\s\S]+?\n\s+\);/)[0]);
       await check.query("INSERT INTO orders(order_sn, platform, status) VALUES ('LEGACY_SCHEMA_FIXTURE', NULL, 'pending')");
       const start = () => new Promise((resolve, reject) => {
         const child = fork(__filename, [], { env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => ['PATH', 'SYSTEMROOT', 'COMSPEC', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA'].includes(key.toUpperCase()))), NODE_ENV: 'test', TEST_DATABASE_URL: url.toString(), AFF_PG_WORKER: '1', JWT_SECRET: 'audit-shared-secret-not-for-production-123456' }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
