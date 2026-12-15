@@ -360,7 +360,7 @@ function registerWebhookCronRoutes(app, deps) {
       return res.json({ status: 'ok', orderSn: cleanSn, idempotent: true });
     }
 
-    const MAX_OCC_RETRIES = 5;
+    const MAX_OCC_RETRIES = 8;
     try {
       let order;
       const cleanSub = String(rawSubId || '').split('-')[0].trim();
@@ -552,7 +552,7 @@ function registerWebhookCronRoutes(app, deps) {
       parseAccessTradeTimestamp(req.body?.purchaseTime || req.body?.purchase_time || req.body?.sales_time) || null;
     const rawEventTime = req.body?.eventTime || req.body?.event_time || req.body?.update_time || req.body?.timestamp;
 
-    const MAX_OCC_RETRIES = 5;
+    const MAX_OCC_RETRIES = 8;
     try {
       const cleanSub = String(clickId || sub1 || sub_id || '').split('-')[0].trim();
       let order;

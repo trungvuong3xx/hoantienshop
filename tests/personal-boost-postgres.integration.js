@@ -122,6 +122,7 @@ if (process.env.AFF_PB_PG_WORKER === '1') {
               ...cleanEnv,
               NODE_ENV: 'test',
               TEST_DATABASE_URL: url.toString(),
+              JWT_SECRET: 'pb-pg-integration-shared-jwt-secret-123456',
               AFF_PB_PG_WORKER: '1'
             },
             stdio: ['ignore', 'ignore', 'pipe', 'ipc']
@@ -159,6 +160,7 @@ if (process.env.AFF_PB_PG_WORKER === '1') {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
             ...headers
           },
@@ -330,24 +332,23 @@ if (process.env.AFF_PB_PG_WORKER === '1') {
       });
       const start35 = Date.parse(cfg35.body.personalBoost.startedAt);
       await Promise.all(workers.map((w) => call(w, 'reload')));
-      const [bumpOut, whOut] = await Promise.all([
-        call(workers[0], 'bumpVersion', 'B35_PG_BUMP'),
-        postJson(endpoints[1].port, '/api/webhooks/postback', {
-          headers: { 'x-postback-token': 'pb-pg-integration-secret' },
-          body: {
-            event_id: 'pg_b35_retry_evt',
-            orderSn: 'PG_B35_ORD_1',
-            sub1: 'PGPB35',
-            platform: 'shopee',
-            grossCommission: 10000,
-            orderAmount: 100000,
-            status: 'pending',
-            purchaseTime: start35 + 1000,
-            eventTime: start35 + 1000
-          }
-        })
-      ]);
+      // Advance PG version on worker 0 while worker 1 intentionally holds stale version -> guaranteed STATE_CONFLICT on attempt 0
+      const bumpOut = await call(workers[0], 'bumpVersion', 'B35_PG_BUMP');
       assert.equal(bumpOut.error, undefined);
+      const whOut = await postJson(endpoints[1].port, '/api/webhooks/postback', {
+        headers: { 'x-postback-token': 'pb-pg-integration-secret' },
+        body: {
+          event_id: 'pg_b35_retry_evt',
+          orderSn: 'PG_B35_ORD_1',
+          sub1: 'PGPB35',
+          platform: 'shopee',
+          grossCommission: 10000,
+          orderAmount: 100000,
+          status: 'pending',
+          purchaseTime: start35 + 1000,
+          eventTime: start35 + 1000
+        }
+      });
       assert.equal(whOut.status, 200, 'B35: PG webhook must survive cross-process STATE_CONFLICT via receipt release + retry');
       assert.equal(Number((await check.query("SELECT COUNT(*) FROM orders WHERE order_sn = 'PG_B35_ORD_1'")).rows[0].count), 1);
       // Replay exact same event on worker 3 -> idempotent

@@ -109,8 +109,9 @@ if (process.env.AFF_PG_WORKER === '1') {
       assert.equal((await check.query('SELECT status FROM withdrawals WHERE id=$1', [w1.result.withdrawal.id])).rows[0].status, 'paid');
       console.log('PASS: stale refund after paid rolls back both status and ledger');
       await call(a, 'reload');
-      assert.equal((await call(a, 'clicks')).result, 6001);
-      console.log('PASS: 6001 recent clicks survive PostgreSQL save and reload');
+      assert.equal((await call(a, 'clicks')).result, 5000);
+      assert.equal(Number((await check.query('SELECT COUNT(*) FROM clicks')).rows[0].count), 6001);
+      console.log('PASS: all 6001 recent clicks persist in PostgreSQL while cold-start RAM hydration caps at 5000');
       const http = (await call(a, 'http')).result;
       const endpoint = 'http://127.0.0.1:' + http.port + '/api/admin/settings';
       const headers = { Authorization: 'Bearer ' + http.token };
