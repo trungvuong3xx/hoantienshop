@@ -96,8 +96,9 @@ if (process.env.AFF_AN_PG_WORKER === '1') {
     assert.strictEqual(fbRow.orders, 2, 'must count 2 distinct orders');
     assert.strictEqual(fbRow.approvedCashback, 30000, 'approvedCashback must be 10k + 20k = 30,000 (NOT 60,000)');
 
-    const members = await analytics.getAnalyticsMembers({ range: '7d', search: 'ANUSER1', limit: 20 });
+    const members = await analytics.getAnalyticsMembers({ range: '7d', search: '0901000001', limit: 20 });
     assert.strictEqual(members.items.length, 1);
+    assert.strictEqual(members.items[0].userCode, 'ANUSER1');
     assert.strictEqual(members.items[0].totalClicks, 3, 'ANUSER1 has 1 csv click + 2 multi clicks = 3');
     assert.strictEqual(members.items[0].ordersCount, 2);
     assert.strictEqual(members.items[0].approvedCashback, 30000, 'member approvedCashback must NOT double-count');
