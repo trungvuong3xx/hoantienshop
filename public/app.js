@@ -591,8 +591,8 @@ function ensureAdminAssetsLoaded() {
     });
 
   adminAssetsPromise = Promise.all([
-    loadStyle('/adminMobile.css?v=9'),
-    loadScript('/csvImport.js?v=2.3.7'),
+    loadStyle('/adminMobile.css?v=10'),
+    loadScript('/csvImport.js?v=2.3.8'),
     loadScript('/tiktokReply.js?v=2'),
     loadScript('/adminMobile.js?v=6'),
     loadScript('/adminSettingsHub.js?v=4'),
@@ -3727,7 +3727,141 @@ function formatOrderDateVn(iso, mode = 'full') {
   }
 }
 
+let activeOrderDetailReqSeq = 0;
+
+function getOrderItemStatusMeta(status) {
+  const s = String(status || 'unknown').toLowerCase();
+  const map = {
+    completed: { label: 'Hoàn thành', cls: 'is-completed' },
+    pending: { label: 'Chờ xử lý', cls: 'is-pending' },
+    cancelled: { label: 'Đã hủy', cls: 'is-cancelled' },
+    refunded: { label: 'Hoàn trả', cls: 'is-refunded' },
+    partially_refunded: { label: 'Hoàn 1 phần', cls: 'is-partially_refunded' },
+    unknown: { label: 'Chưa rõ', cls: 'is-unknown' }
+  };
+  return map[s] || map.unknown;
+}
+
+function getOrderItemsSummaryBadgeHtml(summaryStatus) {
+  const map = {
+    partially_cancelled: { label: 'Một phần đã hủy', cls: 'is-danger' },
+    partially_refunded: { label: 'Một phần hoàn trả', cls: '' },
+    partially_cancelled_and_refunded: { label: 'Hủy/Hoàn 1 phần', cls: 'is-danger' },
+    has_pending: { label: 'Có món chờ duyệt', cls: 'is-info' },
+    has_unknown: { label: 'Cần đối soát', cls: '' }
+  };
+  const info = map[String(summaryStatus || '')];
+  if (!info) return '';
+  return `<span class="ord-items-summary-pill ${info.cls}">${info.label}</span>`;
+}
+
+function renderOrderItemsChipHtml(order, interactive = false) {
+  const count = Number(order?.itemCount || (Array.isArray(order?.items) ? order.items.length : 0));
+  if (count <= 1) return '';
+  const extraLabel = `+${count - 1} món nữa · ${count} sản phẩm`;
+  const sumBadge = getOrderItemsSummaryBadgeHtml(order?.itemsSummaryStatus);
+  if (interactive) {
+    const ordKey = escapeHtml(order.id || order.orderSn || '');
+    const ordSnEsc = escapeHtml(order.orderSn || '');
+    const platEsc = escapeHtml(order.platform || 'shopee');
+    return `<div class="ord-items-chip-row"><button type="button" class="ord-items-chip" data-ord-action="view-items" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}" title="Xem chi tiết ${count} sản phẩm trong đơn">${extraLabel}</button>${sumBadge}</div>`;
+  }
+  return `<div class="ord-items-chip-row"><span class="ord-items-chip is-user">${extraLabel}</span>${sumBadge}</div>`;
+}
+
+function renderUserOrderItemsSectionHtml(order) {
+  const items = Array.isArray(order?.items) ? order.items : [];
+  if (items.length === 0) {
+    const productNameRaw = String(order?.productName || '').trim() || 'Đơn hàng mua sắm';
+    const isLongProduct = productNameRaw.length > 88;
+    return `
+      <div>
+        <div class="ord-detail-section-title">Sản phẩm</div>
+        <div class="ord-detail-product-box">
+          <div class="ord-detail-product${isLongProduct ? ' is-clamped' : ''}" id="ordDetailProdText">${escapeHtml(productNameRaw)}</div>
+          ${isLongProduct ? '<button type="button" class="ord-product-toggle" id="ordDetailProdToggle" aria-expanded="false">Xem thêm</button>' : ''}
+        </div>
+      </div>`;
+  }
+
+  const fmtCbCell = (it) => {
+    if (it.cashbackDeterminable === false || it.allocatedCashback === null || it.allocatedCashback === undefined) {
+      return '<span class="ord-subitem-cb is-zero">Chưa tách riêng</span>';
+    }
+    const val = Math.max(0, Number(it.allocatedCashback || 0));
+    const isExcluded = it.status === 'cancelled' || it.status === 'refunded';
+    return `<span class="ord-subitem-cb${isExcluded || val === 0 ? ' is-zero' : ''}">${isExcluded || val === 0 ? fmtVnd(val) : `+${fmtVnd(val)}`}</span>`;
+  };
+
+  const rowsHtml = items.map((it) => {
+    const st = getOrderItemStatusMeta(it.status);
+    const refundNote = Number(it.refundAmount || 0) > 0
+      ? `<span>Hoàn trả: ${fmtVnd(it.refundAmount)}</span>`
+      : '';
+    const varNote = it.variationName ? `<span>${escapeHtml(it.variationName)}</span>` : '';
+    return `
+      <tr>
+        <td>
+          <div class="ord-subitem-name">${escapeHtml(it.productName || 'Sản phẩm')}</div>
+          <div class="ord-subitem-meta"><span class="ord-item-st-pill ${st.cls}">${st.label}</span>${varNote}${refundNote}</div>
+        </td>
+        <td class="is-num">${Number(it.qty || 1)}</td>
+        <td class="is-num">${fmtVnd(it.amount || 0)}</td>
+        <td class="is-num">${fmtCbCell(it)}</td>
+      </tr>`;
+  }).join('');
+
+  const cardsHtml = items.map((it) => {
+    const st = getOrderItemStatusMeta(it.status);
+    const refundNote = Number(it.refundAmount || 0) > 0
+      ? `<span>Hoàn trả: ${fmtVnd(it.refundAmount)}</span>`
+      : '';
+    const varNote = it.variationName ? `<span>${escapeHtml(it.variationName)}</span>` : '';
+    return `
+      <div class="ord-subitem-card">
+        <div class="ord-subitem-name">${escapeHtml(it.productName || 'Sản phẩm')}</div>
+        <div class="ord-subitem-meta"><span class="ord-item-st-pill ${st.cls}">${st.label}</span><span>SL: ${Number(it.qty || 1)}</span>${varNote}${refundNote}</div>
+        <div class="ord-subitem-card-foot">
+          <span>Giá trị: <strong>${fmtVnd(it.amount || 0)}</strong></span>
+          <span>Hoàn tiền: ${fmtCbCell(it)}</span>
+        </div>
+      </div>`;
+  }).join('');
+
+  const totalCb = String(order.status || '').toLowerCase() === 'cancelled'
+    ? 0
+    : Math.max(0, Number(order.userCashbackAmount || 0));
+  const allocNote = order.cashbackAllocatable === false
+    ? '<div class="ord-subitems-note">Chưa thể tách chính xác tiền hoàn riêng cho từng món do báo cáo sàn thiếu hoa hồng theo sản phẩm. Tổng tiền hoàn đơn chính vẫn chính xác tuyệt đối.</div>'
+    : '';
+
+  return `
+    <div>
+      <div class="ord-detail-section-title">Chi tiết sản phẩm (${items.length} món)</div>
+      <div class="ord-subitems-wrap has-cards">
+        <table class="ord-subitems-table">
+          <thead>
+            <tr>
+              <th>Sản phẩm</th>
+              <th class="is-num">SL</th>
+              <th class="is-num">Giá trị</th>
+              <th class="is-num">Hoàn tiền</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div class="ord-subitems-cards">${cardsHtml}</div>
+        <div class="ord-subitems-total-row">
+          <span>Tổng hoàn tiền đơn chính</span>
+          <strong>${totalCb > 0 ? `+${fmtVnd(totalCb)}` : fmtVnd(0)}</strong>
+        </div>
+        ${allocNote}
+      </div>
+    </div>`;
+}
+
 function closeOrderDetailSheet() {
+  activeOrderDetailReqSeq += 1;
   const overlay = document.getElementById('orderDetailSheetOverlay');
   if (!overlay) return;
   overlay.classList.remove('is-open');
@@ -3735,16 +3869,7 @@ function closeOrderDetailSheet() {
   document.body.classList.remove('sheet-lock');
 }
 
-function openOrderDetailSheet(orderIdOrSn) {
-  const overlay = document.getElementById('orderDetailSheetOverlay');
-  const body = document.getElementById('orderDetailSheetBody');
-  const footer = document.getElementById('orderDetailSheetFooter');
-  if (!overlay || !body) return;
-  const order = (userOrdersCache || []).find(
-    (o) => String(o.id || '') === String(orderIdOrSn) || String(o.orderSn || '') === String(orderIdOrSn)
-  );
-  if (!order) return;
-
+function renderOrderDetailSheetContent(order, body, footer) {
   const rawStatus = String(order.status || 'pending').toLowerCase();
   const isApproved = rawStatus === 'approved';
   const isCancelled = rawStatus === 'cancelled' || Boolean(order.claimRejected);
@@ -3819,9 +3944,8 @@ function openOrderDetailSheet(orderIdOrSn) {
     ? `<div class="ord-detail-row"><span>Giá trị đơn hàng</span><strong>${fmtVnd(order.orderAmount)}</strong></div>`
     : '';
 
-  const productNameRaw = String(order.productName || '').trim() || 'Đơn hàng mua sắm';
-  const isLongProduct = productNameRaw.length > 88;
   const snEsc = escapeHtml(order.orderSn || '—');
+  const productSectionHtml = renderUserOrderItemsSectionHtml(order);
 
   body.innerHTML = `
     <div class="ord-detail-hero ${cbToneCls}">
@@ -3851,13 +3975,7 @@ function openOrderDetailSheet(orderIdOrSn) {
       </div>
     </div>
 
-    <div>
-      <div class="ord-detail-section-title">Sản phẩm</div>
-      <div class="ord-detail-product-box">
-        <div class="ord-detail-product${isLongProduct ? ' is-clamped' : ''}" id="ordDetailProdText">${escapeHtml(productNameRaw)}</div>
-        ${isLongProduct ? '<button type="button" class="ord-product-toggle" id="ordDetailProdToggle" aria-expanded="false">Xem thêm</button>' : ''}
-      </div>
-    </div>
+    ${productSectionHtml}
 
     <div class="ord-detail-meta">
       <div class="ord-detail-row">
@@ -3896,11 +4014,36 @@ function openOrderDetailSheet(orderIdOrSn) {
     toggleBtn.setAttribute('aria-expanded', expanded ? 'false' : 'true');
     toggleBtn.textContent = expanded ? 'Xem thêm' : 'Thu gọn';
   });
+}
 
+function openOrderDetailSheet(orderIdOrSn) {
+  const overlay = document.getElementById('orderDetailSheetOverlay');
+  const body = document.getElementById('orderDetailSheetBody');
+  const footer = document.getElementById('orderDetailSheetFooter');
+  if (!overlay || !body) return;
+  const order = (userOrdersCache || []).find(
+    (o) => String(o.id || '') === String(orderIdOrSn) || String(o.orderSn || '') === String(orderIdOrSn)
+  );
+  if (!order) return;
+
+  const reqSeq = ++activeOrderDetailReqSeq;
+  renderOrderDetailSheetContent(order, body, footer);
   body.scrollTop = 0;
   overlay.classList.add('is-open');
   overlay.setAttribute('aria-hidden', 'false');
   document.body.classList.add('sheet-lock');
+
+  if (authToken) {
+    const key = order.id || order.orderSn;
+    apiFetch(`/api/user/orders/${encodeURIComponent(key)}`)
+      .then((res) => {
+        if (reqSeq !== activeOrderDetailReqSeq) return;
+        if (res?.order) {
+          renderOrderDetailSheetContent(res.order, body, footer);
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 function syncOrderStatusCounts(orders, serverCounts = null) {
@@ -4029,6 +4172,7 @@ function renderUserOrdersTable(orders, serverCounts = null) {
           </td>
           <td class="ord-col-product" data-label="Sản phẩm">
             <div class="ord-product-name">${escapeHtml(o.productName || 'Đơn hàng mua sắm')}</div>
+            ${renderOrderItemsChipHtml(o, false)}
             <div class="ord-sn-bar">
               <span class="ord-sn-code">#${snEsc}</span>
               <button type="button" class="ord-copy-sn-btn" data-copy-order-sn="${snEsc}" aria-label="Sao chép mã đơn ${snEsc}" title="Sao chép mã đơn">${ORD_COPY_SVG}</button>
@@ -5003,6 +5147,7 @@ function renderAdminOrdersTable(orders) {
           : `<button type="button" class="btn btn-outline btn-xs btn-icon-svg ord-primary-btn" data-ord-action="reopen" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}" data-ord-status="cancelled" title="Khôi phục về trạng thái chờ duyệt">${ADMIN_SVG.refresh}<span>Khôi phục</span></button>`;
 
       const menuItems = [
+        `<button type="button" class="ord-menu-item" data-ord-action="view-items" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}">${UI_ICONS.infoCircle}<span>Chi tiết sản phẩm</span></button>`,
         stNorm === 'cancelled' && (o.merchant || o.rejectReason)
           ? `<button type="button" class="ord-menu-item" data-ord-action="reject-reason" data-ord-id="${ordKey}" data-ord-sn="${ordSnEsc}" data-ord-plat="${platEsc}">${UI_ICONS.infoCircle}<span>Xem lý do hủy</span></button>`
           : '',
@@ -5082,7 +5227,7 @@ function renderAdminOrdersTable(orders) {
             </div>
           </td>
           <td class="ord-col-user">${userCellHtml}</td>
-          <td class="ord-col-product" title="${prodNameEsc}"><div class="ord-product-clamp" title="${prodNameEsc}">${prodNameEsc}</div></td>
+          <td class="ord-col-product" title="${prodNameEsc}"><div class="ord-product-clamp" title="${prodNameEsc}">${prodNameEsc}</div>${renderOrderItemsChipHtml(o, true)}</td>
           <td class="ord-col-num"><strong>${Number(o.orderAmount) > 0 ? fmtVnd(o.orderAmount) : '—'}</strong></td>
           <td class="ord-col-num"><strong>${fmtVnd(o.grossCommission || o.totalCommission)}</strong></td>
           <td class="ord-col-num">${cashbackHtml}</td>
@@ -6124,6 +6269,13 @@ if (viewAdmin) {
         return;
       }
 
+      if (action === 'view-items') {
+        if (order) {
+          openAdminOrderDetailModal(order);
+        }
+        return;
+      }
+
       if (action === 'edit') {
         if (order) {
           openOrderEditModal(order, { focusUser: ordActionBtn.getAttribute('data-focus-user') === '1' });
@@ -6750,6 +6902,169 @@ on('btnDeleteUser', 'click', async () => {
   }
 });
 
+// ================= ADMIN ORDER DETAIL MODAL (MULTI-ITEM) =================
+const adminOrderDetailModal = document.getElementById('adminOrderDetailModal');
+let currentAdmDetailOrder = null;
+let activeAdmDetailReqSeq = 0;
+
+function closeAdminOrderDetailModal() {
+  activeAdmDetailReqSeq += 1;
+  adminOrderDetailModal?.classList.add('hidden');
+}
+
+function renderAdminOrderDetailContent(detail) {
+  const titleEl = document.getElementById('admOrdDetailTitle');
+  const metaEl = document.getElementById('admOrdDetailMeta');
+  const bodyEl = document.getElementById('admOrdDetailBody');
+  if (!bodyEl) return;
+
+  if (titleEl) titleEl.textContent = `Đơn hàng #${detail.orderSn || ''}`;
+  const plat = String(detail.platform || 'shopee').toLowerCase() === 'tiktok' ? 'tiktok' : 'shopee';
+  const stNorm = String(detail.status || 'pending').toLowerCase();
+  const stLabel = stNorm === 'approved' ? 'Đã duyệt' : stNorm === 'cancelled' ? 'Đã hủy' : 'Chờ đối soát';
+  if (metaEl) {
+    metaEl.innerHTML = `<span class="platform-pill ${plat}">${plat === 'tiktok' ? 'TikTok Shop' : 'Shopee'}</span> <span class="status-badge ${getStatusClass(stNorm)}">${stLabel}</span> ${getOrderItemsSummaryBadgeHtml(detail.itemsSummaryStatus)} <span>Khách: <strong>${escapeHtml(detail.userCode || 'GUEST')}</strong></span>`;
+  }
+
+  const fs = detail.financialSummary || {};
+  const rateSub = fs.hasCustomCashback
+    ? 'Tỷ lệ tùy chỉnh'
+    : Number(fs.personalBoostPercent || 0) > 0
+      ? `Chuẩn ${fs.baseCashbackRate ?? '—'}% + Boost riêng +${fs.personalBoostPercent}%`
+      : fs.lockedCashbackRate != null
+        ? `Chuẩn ${fs.lockedCashbackRate}%`
+        : '—';
+  const lbSub = Number(fs.boostAppliedVnd || 0) > 0 ? `Gồm thưởng BXH: ${fmtVnd(fs.boostAppliedVnd)}` : '';
+  const refundCard = Number(fs.totalRefundAmount || 0) > 0
+    ? `<div class="adm-ord-fin-card"><span>Tổng hoàn trả</span><strong style="color:#b91c1c;">${fmtVnd(fs.totalRefundAmount)}</strong></div>`
+    : '';
+
+  const items = Array.isArray(detail.items) ? detail.items : [];
+  let itemsHtml;
+  if (items.length === 0) {
+    itemsHtml = `
+      <div class="ord-detail-product-box" style="padding:12px;border:1px solid #e2e8f0;border-radius:12px;background:#f8fafc;">
+        <div class="ord-detail-section-title" style="margin:0 0 4px;">Sản phẩm</div>
+        <div class="ord-detail-product">${escapeHtml(detail.productName || 'Không có dữ liệu chi tiết từng món (đơn cũ hoặc TikTok)')}</div>
+      </div>`;
+  } else {
+    const rowsHtml = items.map((it) => {
+      const st = getOrderItemStatusMeta(it.status);
+      const commText = it.commissionKnown === false ? '—' : fmtVnd(it.commission || 0);
+      const cbText = it.cashbackDeterminable === false || it.allocatedCashback === null ? '—' : fmtVnd(it.allocatedCashback || 0);
+      const metaParts = [];
+      if (it.itemId) metaParts.push(`ID: ${escapeHtml(it.itemId)}`);
+      if (it.modelId) metaParts.push(`Model: ${escapeHtml(it.modelId)}`);
+      if (it.sku) metaParts.push(`SKU: ${escapeHtml(it.sku)}`);
+      if (it.variationName) metaParts.push(escapeHtml(it.variationName));
+      if (Number(it.refundAmount || 0) > 0) metaParts.push(`Hoàn trả: ${fmtVnd(it.refundAmount)}`);
+      if (it.originalStatus) metaParts.push(`Gốc: ${escapeHtml(it.originalStatus)}`);
+      return `
+        <tr>
+          <td>
+            <div class="ord-subitem-name">${escapeHtml(it.productName || 'Sản phẩm')}</div>
+            ${metaParts.length ? `<div class="ord-subitem-meta">${metaParts.join(' · ')}</div>` : ''}
+          </td>
+          <td class="is-num">${Number(it.qty || 1)}</td>
+          <td class="is-num">${fmtVnd(it.amount || 0)}</td>
+          <td class="is-num">${commText}</td>
+          <td class="is-num"><span class="ord-subitem-cb">${cbText}</span></td>
+          <td><span class="ord-item-st-pill ${st.cls}">${st.label}</span></td>
+        </tr>`;
+    }).join('');
+
+    const cardsHtml = items.map((it) => {
+      const st = getOrderItemStatusMeta(it.status);
+      const commText = it.commissionKnown === false ? '—' : fmtVnd(it.commission || 0);
+      const cbText = it.cashbackDeterminable === false || it.allocatedCashback === null ? '—' : fmtVnd(it.allocatedCashback || 0);
+      return `
+        <div class="ord-subitem-card">
+          <div class="ord-subitem-name">${escapeHtml(it.productName || 'Sản phẩm')}</div>
+          <div class="ord-subitem-meta"><span class="ord-item-st-pill ${st.cls}">${st.label}</span><span>SL: ${Number(it.qty || 1)}</span>${it.modelId ? `<span>Model: ${escapeHtml(it.modelId)}</span>` : ''}${Number(it.refundAmount || 0) > 0 ? `<span>Hoàn trả: ${fmtVnd(it.refundAmount)}</span>` : ''}</div>
+          <div class="ord-subitem-card-foot">
+            <span>Giá: <strong>${fmtVnd(it.amount || 0)}</strong></span>
+            <span>HH: <strong>${commText}</strong></span>
+            <span>Hoàn: <strong style="color:#047857;">${cbText}</strong></span>
+          </div>
+        </div>`;
+    }).join('');
+
+    itemsHtml = `
+      <div>
+        <div class="ord-detail-section-title">Danh sách sản phẩm con (${items.length} món · ${fs.totalQty ?? items.length} SL)</div>
+        <div class="ord-subitems-wrap has-cards">
+          <table class="ord-subitems-table">
+            <thead>
+              <tr>
+                <th>Sản phẩm</th>
+                <th class="is-num">SL</th>
+                <th class="is-num">Giá trị</th>
+                <th class="is-num">Hoa hồng</th>
+                <th class="is-num">Hoàn khách</th>
+                <th>Trạng thái</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+          <div class="ord-subitems-cards">${cardsHtml}</div>
+          ${detail.cashbackAllocatable === false ? '<div class="ord-subitems-note">Chưa thể tách tiền hoàn riêng từng món do thiếu hoa hồng sản phẩm. Tổng đơn chính vẫn chính xác.</div>' : ''}
+        </div>
+      </div>`;
+  }
+
+  bodyEl.innerHTML = `
+    ${itemsHtml}
+    <div>
+      <div class="ord-detail-section-title">Tổng hợp tài chính đơn chính</div>
+      <div class="adm-ord-fin-grid">
+        <div class="adm-ord-fin-card"><span>Tổng giá trị SP</span><strong>${fmtVnd(fs.totalItemAmount ?? detail.orderAmount ?? 0)}</strong><div class="adm-ord-fin-sub">Hợp lệ: ${fmtVnd(fs.validItemAmount ?? detail.orderAmount ?? 0)}</div></div>
+        ${refundCard}
+        <div class="adm-ord-fin-card"><span>Hoa hồng gốc</span><strong>${fmtVnd(fs.grossCommission ?? detail.grossCommission ?? 0)}</strong></div>
+        <div class="adm-ord-fin-card"><span>Thuế (${fs.lockedTaxRate ?? 10}%)</span><strong>${fmtVnd(fs.taxAmount ?? detail.taxAmount ?? 0)}</strong></div>
+        <div class="adm-ord-fin-card"><span>Hoa hồng ròng</span><strong>${fmtVnd(fs.netCommission ?? detail.netCommission ?? 0)}</strong></div>
+        <div class="adm-ord-fin-card is-cb"><span>Hoàn khách</span><strong>${fmtVnd(fs.userCashbackAmount ?? detail.userCashbackAmount ?? 0)}</strong><div class="adm-ord-fin-sub">${rateSub}${lbSub ? ` · ${lbSub}` : ''}</div></div>
+        <div class="adm-ord-fin-card is-profit"><span>Phần còn lại LiLa</span><strong>${fmtVnd(fs.adminShareAmount ?? detail.adminShareAmount ?? 0)}</strong></div>
+      </div>
+    </div>
+  `;
+}
+
+async function openAdminOrderDetailModal(order) {
+  if (!adminOrderDetailModal || !order) return;
+  currentAdmDetailOrder = order;
+  const reqSeq = ++activeAdmDetailReqSeq;
+  const titleEl = document.getElementById('admOrdDetailTitle');
+  const bodyEl = document.getElementById('admOrdDetailBody');
+  if (titleEl) titleEl.textContent = `Đơn hàng #${order.orderSn || ''}`;
+  if (bodyEl) bodyEl.innerHTML = '<div style="padding:24px;text-align:center;color:#64748b;">Đang tải chi tiết sản phẩm...</div>';
+  adminOrderDetailModal.classList.remove('hidden');
+
+  try {
+    const key = order.id || order.orderSn;
+    const res = await apiFetch(`/api/admin/orders/${encodeURIComponent(key)}`);
+    if (reqSeq !== activeAdmDetailReqSeq) return;
+    if (res?.order) {
+      currentAdmDetailOrder = res.order;
+      renderAdminOrderDetailContent(res.order);
+    }
+  } catch (err) {
+    if (reqSeq !== activeAdmDetailReqSeq) return;
+    renderAdminOrderDetailContent(order);
+    showToast(err.message || 'Không thể tải chi tiết đơn hàng.', 'error');
+  }
+}
+
+on('closeAdmOrdDetailBtn', 'click', closeAdminOrderDetailModal);
+on('admOrdDetailCloseFootBtn', 'click', closeAdminOrderDetailModal);
+on('admOrdDetailEditBtn', 'click', () => {
+  const ord = currentAdmDetailOrder;
+  closeAdminOrderDetailModal();
+  if (ord) openOrderEditModal(ord);
+});
+adminOrderDetailModal?.addEventListener('click', (e) => {
+  if (e.target === adminOrderDetailModal) closeAdminOrderDetailModal();
+});
+
 // ================= ORDER EDIT MODAL =================
 const orderEditModal = document.getElementById('orderEditModal');
 let currentEditingOrder = null;
@@ -7009,7 +7324,7 @@ async function processAdminCsvImportText(text, filename = '', triggerEl = null) 
     if (csvFileInput) csvFileInput.disabled = true;
     if (triggerEl && triggerEl !== csvFileInput) triggerEl.disabled = true;
     await ensureAdminAssetsLoaded();
-    const { rows, totalEstComm, duplicateRows, sourceRows } = window.CashbackCsv.parse(text, filename);
+    const { rows, totalEstComm, duplicateRows, sourceRows, multiItemOrders, totalSubItems } = window.CashbackCsv.parse(text, filename);
 
     if (rows.length === 0) {
       showToast('Không tìm thấy dòng dữ liệu đơn hàng hợp lệ nào trong file CSV.');
@@ -7024,8 +7339,11 @@ async function processAdminCsvImportText(text, filename = '', triggerEl = null) 
         : tiktokCount > 0
         ? `TikTok / AccessTrade (${tiktokCount})`
         : `Shopee (${shopeeCount})`;
+    const multiLine = multiItemOrders > 0
+      ? `\n• Đơn nhiều sản phẩm: ${multiItemOrders} đơn (${totalSubItems} sản phẩm con)`
+      : '';
 
-    const confirmMsg = `• Số đơn hợp lệ: ${rows.length} (${platSummary})\n• Số dòng nguồn: ${sourceRows}\n• Số dòng cùng đơn đã gộp: ${duplicateRows}\n• Tổng hoa hồng ước tính: ${fmtVnd(
+    const confirmMsg = `• Số đơn hợp lệ: ${rows.length} (${platSummary})${multiLine}\n• Số dòng nguồn: ${sourceRows}\n• Số dòng cùng đơn đã gộp: ${duplicateRows}\n• Tổng hoa hồng ước tính: ${fmtVnd(
       totalEstComm
     )}\n\nBạn có muốn tiếp tục nhập và cập nhật ví khách hàng không?`;
     const confirmed = await askUserConfirm(confirmMsg, 'Xác Nhận Nhập CSV Đối Soát');
@@ -8081,6 +8399,7 @@ if (typeof document !== 'undefined') {
       const modalIds = [
         'authModal',
         'userManageModal',
+        'adminOrderDetailModal',
         'orderEditModal',
         'vietQrModal',
         'refQrModal',

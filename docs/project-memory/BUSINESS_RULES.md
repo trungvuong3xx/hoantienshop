@@ -1,6 +1,6 @@
 # BUSINESS RULES — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-12-15
+> **Cập nhật lần cuối:** 2026-12-26
 > **Nguồn xác minh:** `src/services/personalBoostPolicy.js`, `src/services/dbService.js`, `src/services/cashbackController.js`, `src/routes/*`, `src/services/tiktokService.js`, `src/services/shopeeService.js`, `src/services/compare/*`, `src/services/loyalty/rewardEngine.js`, `src/services/avatarStorageService.js`.
 > **Cảnh báo:** Không được tự ý thay đổi bất kỳ công thức tài chính, tỷ lệ mặc định hay quy tắc khóa/lưu trữ nào dưới đây nếu chưa được chủ dự án phê duyệt.
 
@@ -40,8 +40,9 @@
   * Hỗ trợ tạo mã QR thanh toán qua **VietQR** cho Admin duyệt chuyển khoản.
 
 ## 3. Affiliate Tracking & Đối soát đơn hàng
-* **Shopee Affiliate (`shopeeService.js`, `converterService.js`):**
+* **Shopee Affiliate (`shopeeService.js`, `converterService.js`, `orderItemsService.js`):**
   * **Chế độ vận hành Production thực tế (`DEC-014`):** Shopee chỉ sử dụng **`an_redir`** (Universal Redirect gắn `sub_id = clickId`) và **nhập đơn thủ công bằng file CSV Shopee** (`csvImport.js` / `POST /api/admin/import-orders`, hỗ trợ `pending`, hoa hồng thập phân & gộp đa item quà tặng 0đ) — **KHÔNG có API kéo đơn Shopee tự động trên Production** (mã nguồn vẫn giữ nhánh `openapi` dự phòng khi cần về sau).
+  * **Shopee Multi-Item Order Detail (`DEC-016`):** Mỗi mã đơn Shopee (`(platform, order_sn)`) luôn giữ **duy nhất 1 dòng trong `orders`**; chi tiết từng sản phẩm con lưu thành mảng JSONB trong `orders.network_items` (tách biệt với object-map của TikTok AccessTrade bằng `Array.isArray`). Khóa `itemKey` ổn định theo thứ tự `itemId+modelId` → `productId+modelId` → `itemId/productId(+sku/variation)` → `sku(+variation)` → dual FNV-1a 64-bit (`fp:<16-hex>`). Hủy/hoàn 1 món chỉ cập nhật đúng món đó và tính lại tổng đơn + chênh lệch `ledger` mà không hủy cả đơn khi còn món hợp lệ; chế độ `delta` giữ nguyên các món không có mặt trong file mới; tiền hoàn hiển thị từng món phân bổ bằng **Largest Remainder** bảo đảm `SUM === userCashbackAmount` (nếu thiếu hoa hồng từng món thì hiển thị chưa tách riêng); 1 đơn nhiều món chỉ chiếm tối đa **1 lượt Personal Boost**; API khách (`/api/user/orders/:id`, `/api/user/me`) tuyệt đối không lộ hoa hồng nội bộ, biên lợi nhuận hay metadata Personal Boost khi `showBadge = false`.
   * URL sản phẩm Shopee có dấu ngoặc cân bằng `()`/`[]` phải được giữ nguyên khi bóc tách (`cf00347`).
 * **TikTok Shop Affiliate (`tiktokService.js`):**
   * Sử dụng **AccessTrade TikTok Shop API v2** (`/v2/tiktokshop_product_feeds/create_link`), truyền đồng thời `sub1 = clickId` và `utm_source = clickId`.

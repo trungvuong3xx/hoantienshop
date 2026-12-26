@@ -66,21 +66,40 @@ if (process.env.CSV_UI_WORKER === '1') {
       // Commit the last batch, lose its response, then import the identical file again.
       const batchRows = Array.from({ length: 501 }, (_, i) => ({ ...completed, 'ID đơn hàng': 'CSV_BATCH_' + i }));
       let loseResponse = true;
+      let seenRows = 0;
+      let firstConfirmed = 0;
+      let lostBatchSize = 0;
+      const batchRowCounts = [];
       await page.route('**/api/admin/import-orders', async route => {
+        const chunkLen = route.request().postDataJSON().rows.length;
         const response = await route.fetch();
-        if (loseResponse && route.request().postDataJSON().rows.length === 1) {
+        batchRowCounts.push(chunkLen);
+        if (loseResponse && seenRows + chunkLen >= 501) {
           loseResponse = false;
+          firstConfirmed = seenRows;
+          lostBatchSize = chunkLen;
           await route.abort('failed');
-        } else await route.fulfill({ response });
+        } else {
+          seenRows += chunkLen;
+          await route.fulfill({ response });
+        }
       });
       await upload(buildCsv(batchRows), '36');
       const report = await page.locator('#csvImportReport').textContent();
-      assert.match(report, /Đã xác nhận nhập 500 đơn/);
-      assert.match(report, /1 đơn ở lô hiện tại chưa rõ kết quả/);
+      assert.ok(lostBatchSize > 0 && firstConfirmed > 0, 'Final chunk must abort after committing earlier chunk(s)');
+      assert.ok(report.includes(`Đã xác nhận nhập ${firstConfirmed} đơn`), `Expected confirmed count ${firstConfirmed} in: ${report}`);
+      assert.ok(report.includes(`${lostBatchSize} đơn ở lô hiện tại chưa rõ kết quả`), `Expected uncertain count ${lostBatchSize} in: ${report}`);
       const committed = await state();
-      // Batch 1 (500 orders at Bronze 70% = 6,300đ each) upgrades user to VIP Diamond (+10%),
-      // so Batch 2 order #501 earns 7,200đ (total: 500 * 6300 + 7200 = 3,157,200đ).
-      assert.equal(committed.balance, 500 * 6300 + 7200);
+      // Compute expected balance using real VIP tier upgrade thresholds (default: Bronze 70%, Silver 72%/1M, Gold 75%/5M, Diamond 80%/20M — order amount 209,000đ each).
+      const vipTierRate = (spend) => (spend >= 20000000 ? 7200 : spend >= 5000000 ? 6750 : spend >= 1000000 ? 6480 : 6300);
+      let cumulativeSpend = 0;
+      let expectedBalance = 0;
+      for (const cnt of batchRowCounts) {
+        const cbPerOrder = vipTierRate(cumulativeSpend);
+        expectedBalance += cnt * cbPerOrder;
+        cumulativeSpend += cnt * 209000;
+      }
+      assert.equal(committed.balance, expectedBalance);
       assert.equal(committed.orders, 502);
       await upload(buildCsv(batchRows), '36');
       assert.deepEqual(await state(), committed, 'Retry must not double-credit committed batches');

@@ -130,6 +130,13 @@ const {
   parseShopeeReportNodes
 } = require('./orderReconciliationService');
 const {
+  validateAndNormalizeNetworkItems,
+  mergeOrderNetworkItems,
+  aggregateOrderItems,
+  attachAdminOrderListSummary,
+  buildAdminOrderDetailView
+} = require('./orderItemsService');
+const {
   getConfiguredPostbackToken,
   buildAccessTradePostbackUrl,
   verifyWebhookRequest
@@ -839,10 +846,10 @@ function upsertNetworkOrder(db, {
     }
 
     const validOrderAmt = Number(orderAmount);
-    if (Number.isFinite(validOrderAmt) && validOrderAmt > 0) {
+    if (Number.isFinite(validOrderAmt) && (validOrderAmt > 0 || (Array.isArray(networkItems) && validOrderAmt >= 0))) {
       existing.orderAmount = validOrderAmt;
     }
-    if (effectiveProductName && (!existing.productName || existing.productName.startsWith('Đơn'))) {
+    if (effectiveProductName && (Array.isArray(networkItems) || !existing.productName || existing.productName.startsWith('Đơn'))) {
       existing.productName = String(effectiveProductName).slice(0, 150);
     }
     if (cleanMerchant && (!existing.merchant || isPlaceholderMerchant(existing.merchant))) {
@@ -1968,6 +1975,38 @@ function registerCashbackRoutes(app) {
       referralBountyAmount,
       accessExpiresAt: getAccessTokenExpiryMs(req)
     });
+  }));
+
+  // 4.03b. Customer Single Order Detail (strict ownership check + sanitized sub-items)
+  app.get('/api/user/orders/:id', userMeLimiter, asyncHandler(async (req, res) => {
+    logger.logEnter('GET /api/user/orders/:id');
+    res.setHeader('Cache-Control', 'no-store');
+    const user = getAuthUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
+    }
+    const targetId = String(req.params.id || '').trim();
+    if (!targetId) {
+      return res.status(400).json({ error: 'Thiếu mã đơn hàng.' });
+    }
+    const db = ensureDbLoaded();
+    const userCodeUpper = String(user.code || '').toUpperCase();
+    const order = (db.orders || []).find((o) => {
+      const idMatch =
+        String(o.id || '') === targetId ||
+        String(orderId(o) || '') === targetId ||
+        String(o.orderSn || '').toUpperCase() === targetId.toUpperCase();
+      if (!idMatch) return false;
+      return (
+        o.userId === user.id ||
+        (!o.userId && userCodeUpper && String(o.userCode || '').toUpperCase() === userCodeUpper)
+      );
+    });
+    if (!order) {
+      return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
+    }
+    logger.logLeave('GET /api/user/orders/:id', { orderSn: order.orderSn });
+    return res.json({ order: sanitizeOrderForUser(order) });
   }));
 
   // 4.04. Recent affiliate clicks of the member with their attribution stage
@@ -4361,7 +4400,7 @@ function registerCashbackRoutes(app) {
         pendingWithdrawals: db.withdrawals.filter((w) => w.status === 'pending').length
       },
       settings: safeSettings,
-      orders: ordersPageResult.items,
+      orders: ordersPageResult.items.map(attachAdminOrderListSummary),
       orderStatusCounts: computeOrderStatusCounts(db, {
         q: req.query.orderQ || req.query.q || '',
         platform: req.query.orderPlatform || req.query.platform || ''
@@ -4472,7 +4511,11 @@ function registerCashbackRoutes(app) {
       dateFrom,
       dateTo
     });
-    const payload = { orders: result.items, pagination: result.pagination, statusCounts };
+    const payload = {
+      orders: result.items.map(attachAdminOrderListSummary),
+      pagination: result.pagination,
+      statusCounts
+    };
     if (req.query.includeStats === '1' || req.query.includeStats === 'true') {
       payload.stats = computeAdminOrderKpiStats(db);
     }
@@ -4481,6 +4524,29 @@ function registerCashbackRoutes(app) {
       total: result.pagination.total
     });
     return res.json(payload);
+  }));
+
+  // Admin Single Order Detail (full sub-item breakdown + financial summary)
+  app.get('/api/admin/orders/:id', requireAdmin, asyncHandler(async (req, res) => {
+    logger.logEnter('GET /api/admin/orders/:id');
+    await reloadStateFromPostgres();
+    const db = ensureDbLoaded();
+    const targetId = String(req.params.id || '').trim();
+    if (!targetId) {
+      return res.status(400).json({ error: 'Thiếu mã đơn hàng.' });
+    }
+    const order = (db.orders || []).find(
+      (o) =>
+        String(o.id || '') === targetId ||
+        String(orderId(o) || '') === targetId ||
+        String(o.orderSn || '').toUpperCase() === targetId.toUpperCase()
+    );
+    if (!order) {
+      return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
+    }
+    const detail = buildAdminOrderDetailView(order);
+    logger.logLeave('GET /api/admin/orders/:id', { orderSn: detail.orderSn, itemCount: detail.itemCount });
+    return res.json({ order: detail });
   }));
 
   app.get('/api/admin/orders/export', requireAdmin, asyncHandler(async (req, res) => {
@@ -5792,14 +5858,31 @@ function registerCashbackRoutes(app) {
 
     // Validate the entire batch before touching financial state. UI validation
     // alone is insufficient, including when an older client posts directly.
+    const validatedNetworkItemsByRow = new WeakMap();
+    const batchNowIso = new Date().toISOString();
     for (const row of rows) {
       if (!row || !/^[A-Za-z0-9_.-]{2,64}$/.test(String(row.orderSn || '')) ||
           !['shopee', 'tiktok'].includes(row.platform) ||
           !['pending', 'approved', 'cancelled'].includes(row.status) ||
           ![row.totalCommission, row.orderAmount].every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER / 100) ||
           (row.eventTime != null && (!Number.isSafeInteger(row.eventTime) || row.eventTime <= 0)) ||
-          (row.purchaseTime != null && (!Number.isSafeInteger(row.purchaseTime) || row.purchaseTime <= 0))) {
+          (row.purchaseTime != null && (!Number.isSafeInteger(row.purchaseTime) || row.purchaseTime <= 0)) ||
+          (row.importMode != null && !['delta', 'snapshot'].includes(row.importMode))) {
         return res.status(400).json({ error: 'Dữ liệu nhập không hợp lệ: kiểm tra mã đơn, sàn, trạng thái, số tiền và thời điểm báo cáo.' });
+      }
+      if (row.networkItems !== undefined && row.networkItems !== null) {
+        try {
+          const itemUpdatedAt = row.eventTime ? new Date(row.eventTime).toISOString() : batchNowIso;
+          validatedNetworkItemsByRow.set(
+            row,
+            validateAndNormalizeNetworkItems(row.networkItems, { updatedAtIso: itemUpdatedAt })
+          );
+        } catch (itemErr) {
+          return res.status(itemErr?.status || 400).json({
+            error: `Đơn #${String(row.orderSn).toUpperCase()}: ${itemErr.message}`,
+            code: itemErr?.code || 'INVALID_NETWORK_ITEMS'
+          });
+        }
       }
     }
 
@@ -5863,16 +5946,72 @@ function registerCashbackRoutes(app) {
           const beforeSlot = getOccupiedBoostSlotKey(existing);
           const incomingTime = parseTimestamp(r.eventTime);
           const existingTime = parseTimestamp(existing?.eventTime);
-          const incomingGross = Math.round(r.totalCommission);
-          const incomingAmount = Math.round(r.orderAmount);
+          let incomingGross = Math.round(r.totalCommission);
+          let incomingAmount = Math.round(r.orderAmount);
+          let effectiveStatus = normalizeNetworkStatus(r.status);
+          let effectiveProductName = r.productName;
+          let nextNetworkItems = null;
+
+          const validatedItems =
+            validatedNetworkItemsByRow.get(r) ||
+            (Array.isArray(r.networkItems) && r.networkItems.length > 0
+              ? validateAndNormalizeNetworkItems(r.networkItems, {
+                  updatedAtIso: incomingTime > 0 ? new Date(incomingTime).toISOString() : batchNowIso
+                })
+              : null);
+          if (r.platform === 'shopee' && Array.isArray(validatedItems) && validatedItems.length > 0) {
+            const existingItems = Array.isArray(existing?.networkItems) ? existing.networkItems : [];
+            const effectiveImportMode = r.importMode === 'snapshot' ? 'snapshot' : 'delta';
+            const mergedItems = mergeOrderNetworkItems(existingItems, validatedItems, {
+              importMode: effectiveImportMode,
+              orderLevelCancelled: Boolean(r.orderLevelCancelled),
+              incomingOrderCommission: incomingGross,
+              updatedAtIso: incomingTime > 0 ? new Date(incomingTime).toISOString() : batchNowIso
+            });
+            const incomingKeys = new Set(validatedItems.map((it) => it.itemKey));
+            const isPartialDelta = existingItems.some((it) => it && !incomingKeys.has(it.itemKey));
+            const agg = aggregateOrderItems(mergedItems, {
+              incomingStatus: effectiveStatus,
+              incomingOrderAmount: incomingAmount,
+              incomingOrderCommission: incomingGross,
+              fallbackProductName: r.productName || existing?.productName || '',
+              isPartialDelta
+            });
+            nextNetworkItems = mergedItems;
+            // Authoritative master order totals & status derived from merged sub-items
+            effectiveStatus = agg.masterStatus;
+            incomingAmount = agg.resolvedOrderAmount;
+            incomingGross = agg.resolvedGrossCommission;
+            if (agg.primaryProductName) effectiveProductName = agg.primaryProductName;
+          }
+
           if (existing && incomingTime && existingTime && incomingTime < existingTime) {
             throw new Error('Báo cáo cũ hơn dữ liệu đã nhập; đã bỏ qua.');
           }
-          if (existing && incomingTime && incomingTime === existingTime &&
-              (existing.status !== r.status || Math.round(Number(existing.grossCommission || 0)) !== incomingGross || Math.round(Number(existing.orderAmount || 0)) !== incomingAmount)) {
-            throw new Error('Hai báo cáo cùng thời điểm có dữ liệu khác nhau; cần đối soát thủ công.');
+          if (existing && incomingTime && incomingTime === existingTime) {
+            const basicMismatch =
+              existing.status !== effectiveStatus ||
+              Math.round(Number(existing.grossCommission || 0)) !== incomingGross ||
+              Math.round(Number(existing.orderAmount || 0)) !== incomingAmount;
+            let itemsMismatch = false;
+            if (!basicMismatch && Array.isArray(nextNetworkItems) && Array.isArray(existing.networkItems)) {
+              const exMap = new Map(existing.networkItems.map((it) => [it.itemKey, `${it.status}|${it.amount}|${it.refundAmount}|${Math.round(Number(it.commission || 0))}`]));
+              const nxMap = new Map(nextNetworkItems.map((it) => [it.itemKey, `${it.status}|${it.amount}|${it.refundAmount}|${Math.round(Number(it.commission || 0))}`]));
+              if (exMap.size !== nxMap.size) itemsMismatch = true;
+              else {
+                for (const [k, v] of nxMap.entries()) {
+                  if (exMap.get(k) !== v) {
+                    itemsMismatch = true;
+                    break;
+                  }
+                }
+              }
+            }
+            if (basicMismatch || itemsMismatch) {
+              throw new Error('Hai báo cáo cùng thời điểm có dữ liệu khác nhau; cần đối soát thủ công.');
+            }
           }
-          if (existing?.status === 'cancelled' && r.status === 'approved' && !incomingTime) {
+          if (existing?.status === 'cancelled' && effectiveStatus === 'approved' && !incomingTime) {
             throw new Error('Cần thời điểm xuất báo cáo để duyệt lại đơn đã hủy. Hãy giữ tên file gốc Shopee.');
           }
           if (existing?.userId) affectedUsers.add(existing.userId);
@@ -5883,13 +6022,14 @@ function registerCashbackRoutes(app) {
             rawSubId: r.userCode || r.sub1 || '',
             grossCommission: incomingGross,
             orderAmount: incomingAmount,
-            status: normalizeNetworkStatus(r.status),
+            status: effectiveStatus,
             platform: r.platform,
-            productName: r.productName,
+            productName: effectiveProductName,
             eventTime: r.eventTime,
             purchaseTime: r.purchaseTime || null,
             merchant: r.merchant ? String(r.merchant).trim().slice(0, 100) : null,
             rejectReason: r.rejectReason ? String(r.rejectReason).trim().slice(0, 500) : null,
+            networkItems: nextNetworkItems,
             _resultMeta: resultMeta,
             _usageMap: usageMap,
             _newlyGrantedSlots: newlyGrantedSlots

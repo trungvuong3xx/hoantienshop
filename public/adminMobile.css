@@ -1830,3 +1830,75 @@ button.adm-an-source-chip.is-active {
     padding: 7px 11px;
   }
 }
+
+/* ==================== ADMIN ORDER DETAIL MODAL (MULTI-ITEM) ==================== */
+.adm-ord-detail-box {
+  max-width: 780px;
+}
+.adm-ord-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 12px;
+  color: #64748b;
+}
+.adm-ord-detail-body {
+  gap: 14px;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+.adm-ord-detail-body > * {
+  flex-shrink: 0;
+}
+.adm-ord-fin-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.adm-ord-fin-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 9px 11px;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.adm-ord-fin-card span {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 600;
+}
+.adm-ord-fin-card strong {
+  font-size: 14px;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+.adm-ord-fin-card.is-cb {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+.adm-ord-fin-card.is-cb strong {
+  color: #047857;
+}
+.adm-ord-fin-card.is-profit {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+.adm-ord-fin-card.is-profit strong {
+  color: #1d4ed8;
+}
+.adm-ord-fin-sub {
+  font-size: 10.5px;
+  color: #64748b;
+}
+@media (max-width: 640px) {
+  .adm-ord-fin-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .adm-ord-detail-body {
+    max-height: 68dvh;
+  }
+}

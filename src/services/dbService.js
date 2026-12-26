@@ -2319,7 +2319,10 @@ async function batchSyncOrders(client, orders) {
           ELSE GREATEST(COALESCE(orders.boost_applied_vnd, 0), COALESCE(EXCLUDED.boost_applied_vnd, 0))
         END,
         last_assignment_snapshot = EXCLUDED.last_assignment_snapshot,
-        network_items = COALESCE(EXCLUDED.network_items, orders.network_items),
+        network_items = CASE
+          WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.network_items
+          ELSE COALESCE(EXCLUDED.network_items, orders.network_items)
+        END,
         assigned_by = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.assigned_by
           ELSE COALESCE(EXCLUDED.assigned_by, orders.assigned_by)
@@ -2965,7 +2968,10 @@ async function persistOrderToPostgres(order, customClient = null) {
           ELSE GREATEST(COALESCE(orders.boost_applied_vnd, 0), COALESCE(EXCLUDED.boost_applied_vnd, 0))
         END,
         last_assignment_snapshot = EXCLUDED.last_assignment_snapshot,
-        network_items = COALESCE(EXCLUDED.network_items, orders.network_items),
+        network_items = CASE
+          WHEN EXCLUDED.status_source IS DISTINCT FROM 'admin' AND orders.status IN ('approved', 'cancelled') AND EXCLUDED.status = 'pending' THEN orders.network_items
+          ELSE COALESCE(EXCLUDED.network_items, orders.network_items)
+        END,
         assigned_by = CASE
           WHEN EXCLUDED.status_source = 'admin' THEN EXCLUDED.assigned_by
           ELSE COALESCE(EXCLUDED.assigned_by, orders.assigned_by)

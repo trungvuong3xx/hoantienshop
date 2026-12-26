@@ -67,7 +67,8 @@ const TEST_SUITES = [
   'test_dot2_url_isolation_security_2026_12_10.js',
   'test_dot3_telemetry_funnel_diagnostics_2026_12_10.js',
   'test_personal_boost_policy.js',
-  'test_personal_boost.js'
+  'test_personal_boost.js',
+  'test_shopee_multi_item_orders.js'
 ];
 
 async function runAllTests() {

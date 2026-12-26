@@ -453,7 +453,7 @@ async function run() {
     const dbSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'dbService.js'), 'utf8');
     assert.ok(!dbSrc.includes("EXCLUDED.status_source <> 'admin'"), 'ERR-09: Must have ZERO remaining NULL-unsafe `EXCLUDED.status_source <> \'admin\'` clauses');
     const distinctMatches = dbSrc.match(/EXCLUDED\.status_source IS DISTINCT FROM 'admin'/g) || [];
-    assert.strictEqual(distinctMatches.length, 10, 'ERR-09: All 10 financial column guards across batchSyncOrders & persistOrderToPostgres must use IS DISTINCT FROM');
+    assert.strictEqual(distinctMatches.length, 12, 'ERR-09: All 12 financial & network_items guards across batchSyncOrders & persistOrderToPostgres must use IS DISTINCT FROM');
     const clearClawbackMatches = dbSrc.match(/WHEN EXCLUDED\.status = 'approved' AND EXCLUDED\.clawback_at IS NULL THEN NULL/g) || [];
     assert.strictEqual(clearClawbackMatches.length, 2, 'ERR-13D: Both batchSyncOrders & persistOrderToPostgres must clear clawback_at on re-approval');
     console.log('✓ 7. ERR-09: PostgreSQL IS DISTINCT FROM & clawback_at clear contracts verified');

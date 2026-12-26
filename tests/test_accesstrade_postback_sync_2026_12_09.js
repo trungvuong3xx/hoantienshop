@@ -431,7 +431,7 @@ async function run() {
     const dbSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'dbService.js'), 'utf8');
     const clickIdMatches = dbSrc.match(/click_id\s*=\s*CASE/g) || [];
     assert.strictEqual(clickIdMatches.length, 2, 'Both batchSyncOrders and persistOrderToPostgres must update click_id on conflict');
-    const networkItemsMatches = dbSrc.match(/network_items\s*=\s*COALESCE/g) || [];
+    const networkItemsMatches = dbSrc.match(/network_items\s*=\s*(?:COALESCE|CASE[\s\S]*?COALESCE\(EXCLUDED\.network_items,\s*orders\.network_items\))/g) || [];
     assert.strictEqual(networkItemsMatches.length, 2, 'Both batchSyncOrders and persistOrderToPostgres must persist network_items');
     assert.ok(dbSrc.includes('ADD COLUMN IF NOT EXISTS network_items JSONB'), 'Migration must add orders.network_items JSONB');
     console.log('✓ 7. Postgres schema & ON CONFLICT DO UPDATE contracts verified');

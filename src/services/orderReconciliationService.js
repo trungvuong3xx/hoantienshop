@@ -1,4 +1,5 @@
 const logger = require('../utils/logger');
+const { sanitizeOrderItemsForUser } = require('./orderItemsService');
 
 const ALLOWED_ORDER_TRANSITIONS = {
   pending: ['approved', 'cancelled'],
@@ -126,6 +127,7 @@ function canTransitionOrderStatus(from, to, { fromEventTime = 0, currentStatusUp
  */
 function sanitizeOrderForUser(o) {
   if (!o) return null;
+  const itemView = sanitizeOrderItemsForUser(o);
   return {
     id: o.id,
     orderSn: o.orderSn,
@@ -139,6 +141,10 @@ function sanitizeOrderForUser(o) {
     claimVerified: Boolean(o.claimVerified),
     claimRejected: Boolean(o.claimRejected),
     claimRejectReason: o.claimRejectReason || null,
+    itemCount: itemView.itemCount,
+    itemsSummaryStatus: itemView.itemsSummaryStatus,
+    cashbackAllocatable: itemView.cashbackAllocatable,
+    items: itemView.items,
     createdAt: o.createdAt,
     updatedAt: o.updatedAt
   };

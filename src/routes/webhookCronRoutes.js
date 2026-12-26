@@ -313,7 +313,7 @@ function registerWebhookCronRoutes(app, deps) {
     const parsedPurchaseTime = parseAccessTradeTimestamp(rawPurchaseTimeStr);
 
     const computePreliminaryStatus = (existingOrder) => {
-      if (!txId || !existingOrder?.networkItems || typeof existingOrder.networkItems !== 'object') {
+      if (!txId || !existingOrder?.networkItems || typeof existingOrder.networkItems !== 'object' || Array.isArray(existingOrder.networkItems)) {
         return itemStatus;
       }
       const previewItems = {
@@ -332,7 +332,7 @@ function registerWebhookCronRoutes(app, deps) {
       return res.json({ status: 'ok', idempotent: true });
     }
 
-    const existingTxItem = txId && existingInitial?.networkItems ? existingInitial.networkItems[txId] : null;
+    const existingTxItem = txId && existingInitial?.networkItems && !Array.isArray(existingInitial.networkItems) ? existingInitial.networkItems[txId] : null;
     const wouldProvideNewAttribution = Boolean(!existingInitial?.userId && rawSubId);
     const isIdempotentSingle =
       !txId &&
@@ -391,13 +391,14 @@ function registerWebhookCronRoutes(app, deps) {
             let effectiveStatus = itemStatus;
             let effectiveAmount = itemOrderAmount;
             let effectiveCommission = itemCommission;
-            let nextNetworkItems = latestExisting?.networkItems && typeof latestExisting.networkItems === 'object'
+            let nextNetworkItems = latestExisting?.networkItems && typeof latestExisting.networkItems === 'object' && !Array.isArray(latestExisting.networkItems)
               ? { ...latestExisting.networkItems }
               : null;
 
             const existingHadNetworkItems = Boolean(
               latestExisting?.networkItems &&
               typeof latestExisting.networkItems === 'object' &&
+              !Array.isArray(latestExisting.networkItems) &&
               Object.keys(latestExisting.networkItems).length > 0
             );
             const existingGrossComm = Math.round(Number(latestExisting?.grossCommission || 0));

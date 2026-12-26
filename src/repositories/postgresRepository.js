@@ -108,7 +108,7 @@ async function queryOrdersPaginated(db, opts = {}) {
         params.push(`%${escapeLikePattern(q)}%`);
         const pIdx = params.length;
         conditions.push(
-          `(LOWER(order_sn) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(product_name, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(user_code, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(click_id, '')) LIKE $${pIdx} ESCAPE '\\')`
+          `(LOWER(order_sn) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(product_name, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(user_code, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(click_id, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(network_items::text, '')) LIKE $${pIdx} ESCAPE '\\')`
         );
       }
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -169,7 +169,8 @@ async function queryOrdersPaginated(db, opts = {}) {
       const prod = String(o.productName || '').toLowerCase();
       const code = String(o.userCode || '').toLowerCase();
       const clk = String(o.clickId || '').toLowerCase();
-      return sn.includes(q) || prod.includes(q) || code.includes(q) || clk.includes(q);
+      const itemHit = Array.isArray(o.networkItems) && o.networkItems.some((it) => String(it?.productName || '').toLowerCase().includes(q));
+      return sn.includes(q) || prod.includes(q) || code.includes(q) || clk.includes(q) || itemHit;
     });
   }
 
@@ -218,7 +219,8 @@ function computeOrderStatusCounts(db, opts = {}) {
       const prod = String(o.productName || '').toLowerCase();
       const code = String(o.userCode || '').toLowerCase();
       const clk = String(o.clickId || '').toLowerCase();
-      return sn.includes(q) || prod.includes(q) || code.includes(q) || clk.includes(q);
+      const itemHit = Array.isArray(o.networkItems) && o.networkItems.some((it) => String(it?.productName || '').toLowerCase().includes(q));
+      return sn.includes(q) || prod.includes(q) || code.includes(q) || clk.includes(q) || itemHit;
     });
   }
 
@@ -367,7 +369,7 @@ async function countUserOrderStatuses(db, opts = {}) {
         params.push(`%${escapeLikePattern(q)}%`);
         const pIdx = params.length;
         conditions.push(
-          `(LOWER(order_sn) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(product_name, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(user_code, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(click_id, '')) LIKE $${pIdx} ESCAPE '\\')`
+          `(LOWER(order_sn) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(product_name, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(user_code, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(click_id, '')) LIKE $${pIdx} ESCAPE '\\' OR LOWER(COALESCE(network_items::text, '')) LIKE $${pIdx} ESCAPE '\\')`
         );
       }
       const whereClause = `WHERE ${conditions.join(' AND ')}`;

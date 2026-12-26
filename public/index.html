@@ -65,12 +65,12 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link id="webFont" media="print" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <noscript><link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" /></noscript>
-  <link rel="stylesheet" href="/styles.css?v=2.9.67" />
+  <link rel="stylesheet" href="/styles.css?v=2.9.68" />
   <link rel="stylesheet" href="/selectPopup.css?v=6" />
   <script src="/analytics.js?v=1.0.6" defer></script>
   <script src="/loyaltyRewards.js?v=2.0.2" defer></script>
   <script src="/sessionManager.js?v=1.0.4" defer></script>
-  <script src="/app.js?v=2.9.69" defer></script>
+  <script src="/app.js?v=2.9.70" defer></script>
   <script src="/selectPopup.js?v=5" defer></script>
 </head>
 <body>
@@ -3219,6 +3219,31 @@
             </div>
           </details>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin Order Detail Modal (Multi-item breakdown + full financial summary) -->
+  <div id="adminOrderDetailModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="admOrdDetailTitle">
+    <div class="modal-box modal-lg adm-ord-detail-box">
+      <div class="modal-head">
+        <div class="modal-title-group">
+          <span class="modal-header-icon is-info" aria-hidden="true">
+            <svg class="svg-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+          </span>
+          <div>
+            <h3 id="admOrdDetailTitle">Chi Tiết Đơn Hàng</h3>
+            <div id="admOrdDetailMeta" class="adm-ord-detail-meta"></div>
+          </div>
+        </div>
+        <button type="button" class="close-btn" id="closeAdmOrdDetailBtn" aria-label="Đóng">
+          <svg class="svg-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body-form adm-ord-detail-body" id="admOrdDetailBody"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-outline" id="admOrdDetailCloseFootBtn">Đóng</button>
+        <button type="button" class="btn btn-primary" id="admOrdDetailEditBtn">Chỉnh sửa đơn</button>
       </div>
     </div>
   </div>

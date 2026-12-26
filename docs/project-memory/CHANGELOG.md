@@ -1,9 +1,17 @@
 # CHANGELOG — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-12-15
+> **Cập nhật lần cuối:** 2026-12-26
 > Ghi nhận các mốc nâng cấp quan trọng đã triển khai.
 
 ---
+
+## 2026-12-26
+* **Triển khai Shopee Multi-Item Order Detail — 1 đơn chính + JSONB `orders.network_items` (`DEC-016`, `lila-pwa-v99`, nhánh `feat/shopee-multi-item-orders`):**
+  * **Domain Module (`src/services/orderItemsService.js`):** Xây dựng bộ hàm thuần chuẩn hóa 6 trạng thái sản phẩm con (`pending | completed | cancelled | refunded | partially_refunded | unknown` + `originalStatus`), khóa định danh ổn định `buildStableItemKey` (dual FNV-1a 64-bit fallback giống hệt giữa trình duyệt và backend), kiểm tra JSONB nghiêm ngặt (`M25`), gộp `delta`/`snapshot` (`M08`), tổng hợp trạng thái/số tiền/hoa hồng tôn trọng trần Shopee & bảo toàn hoa hồng đơn khi `itemCommission = 0` (`single/order-level bonus`), phân bổ tiền hoàn từng món bằng **Largest Remainder** (`SUM === userCashbackAmount`), sanitize nghiêm ngặt phía khách (`M19`) và dựng view Admin đầy đủ (`M18`).
+  * **CSV Import (`public/csvImport.js`):** Hỗ trợ đọc thêm `Giá(₫)`, `Số lượng`, `Số tiền hoàn trả (₫)`, `Tên phân loại`, `SKU`, `Ghi chú sản phẩm`; gộp đa dòng Shopee thành 1 đơn chính kèm mảng `networkItems` (wire format gọn giữ nguyên trần `160KB/200KB`), hỗ trợ hủy/hoàn trả 1 phần trên đơn nhiều món mà không làm hủy cả đơn, tương thích ngược toàn bộ test AccessTrade VN/EN & CSV cũ.
+  * **Backend & Persistence (`cashbackController.js`, `orderReconciliationService.js`, `dbService.js`, `webhookCronRoutes.js`, `postgresRepository.js`):** Tích hợp merge + aggregate + validation trong `POST /api/admin/import-orders`; thêm `GET /api/admin/orders/:id` và `GET /api/user/orders/:id` (kiểm tra quyền sở hữu chặt + không lộ hoa hồng/Boost ẩn); thêm summary chip (`itemCount`, `itemsSummaryStatus`) cho cả `/api/admin/orders` và `/api/admin/dashboard`; cứng hóa guard `IS DISTINCT FROM 'admin'` cho `network_items` trong `ON CONFLICT` ở `batchSyncOrders`/`persistOrderToPostgres`; thêm `!Array.isArray` guard bảo vệ TikTok object-map; hỗ trợ tìm kiếm tên sản phẩm con trong `network_items` (SQL parameterized + memory).
+  * **Frontend Desktop/Mobile & PWA (`public/index.html`, `public/app.js`, `public/styles.css`, `public/adminMobile.css`, `public/sw.js`):** Bổ sung chip `+N món nữa · M sản phẩm` và nhãn hủy/hoàn 1 phần ở bảng đơn Admin & Khách; thêm modal `#adminOrderDetailModal` (bảng Desktop / card Mobile + lưới tổng hợp tài chính); nâng cấp `#orderDetailSheetOverlay` phía khách (bảng Desktop / card Mobile, `flex-shrink: 0` chống cắt dọc `.ord-detail-meta`, tương thích hoàn toàn đơn cũ không có `networkItems`); bump **`lila-pwa-v99`** (`styles.css?v=2.9.68`, `app.js?v=2.9.70`, lazy `adminMobile.css?v=10`, `csvImport.js?v=2.3.8`).
+  * **Kiểm thử:** Thêm `tests/test_shopee_multi_item_orders.js` (`M01–M25`, CSV thật `AffiliateCommissionReport_202612260759.csv` chỉ đọc, PG guard/SQL & TikTok coexist) đăng ký vào `tests/run_all_tests.js`, và `tests/shopee-multi-item-ui.e2e.js` (Playwright Desktop + Mobile + privacy + legacy); cập nhật 3 test assertion cũ (`test_dot1_sync_integrity_2026_12_10.js`, `test_accesstrade_postback_sync_2026_12_09.js`, `csv-import.e2e.js`).
 
 ## 2026-12-15
 * **Triển khai tính năng Ưu đãi cộng thêm cá nhân — Personal Boost v2.2 (`DEC-015`, `BUG-035`, `lila-pwa-v98`, nhánh `feat/personal-boost-v2.2`):**
