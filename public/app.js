@@ -591,7 +591,7 @@ function ensureAdminAssetsLoaded() {
     });
 
   adminAssetsPromise = Promise.all([
-    loadStyle('/adminMobile.css?v=10'),
+    loadStyle('/adminMobile.css?v=11'),
     loadScript('/csvImport.js?v=2.3.8'),
     loadScript('/tiktokReply.js?v=2'),
     loadScript('/adminMobile.js?v=6'),
@@ -3793,6 +3793,15 @@ function renderUserOrderItemsSectionHtml(order) {
     return `<span class="ord-subitem-cb${isExcluded || val === 0 ? ' is-zero' : ''}">${isExcluded || val === 0 ? fmtVnd(val) : `+${fmtVnd(val)}`}</span>`;
   };
 
+  const renderSubName = (rawName) => {
+    const clean = String(rawName || 'Sản phẩm');
+    const esc = escapeHtml(clean);
+    const isLong = clean.length > 65;
+    return isLong
+      ? `<div class="ord-subitem-name is-clamped" data-expandable="1" title="${esc}">${esc}</div>`
+      : `<div class="ord-subitem-name">${esc}</div>`;
+  };
+
   const rowsHtml = items.map((it) => {
     const st = getOrderItemStatusMeta(it.status);
     const refundNote = Number(it.refundAmount || 0) > 0
@@ -3802,7 +3811,7 @@ function renderUserOrderItemsSectionHtml(order) {
     return `
       <tr>
         <td>
-          <div class="ord-subitem-name">${escapeHtml(it.productName || 'Sản phẩm')}</div>
+          ${renderSubName(it.productName)}
           <div class="ord-subitem-meta"><span class="ord-item-st-pill ${st.cls}">${st.label}</span>${varNote}${refundNote}</div>
         </td>
         <td class="is-num">${Number(it.qty || 1)}</td>
@@ -3819,7 +3828,7 @@ function renderUserOrderItemsSectionHtml(order) {
     const varNote = it.variationName ? `<span>${escapeHtml(it.variationName)}</span>` : '';
     return `
       <div class="ord-subitem-card">
-        <div class="ord-subitem-name">${escapeHtml(it.productName || 'Sản phẩm')}</div>
+        ${renderSubName(it.productName)}
         <div class="ord-subitem-meta"><span class="ord-item-st-pill ${st.cls}">${st.label}</span><span>SL: ${Number(it.qty || 1)}</span>${varNote}${refundNote}</div>
         <div class="ord-subitem-card-foot">
           <span>Giá trị: <strong>${fmtVnd(it.amount || 0)}</strong></span>
@@ -3945,6 +3954,9 @@ function renderOrderDetailSheetContent(order, body, footer) {
     : '';
 
   const snEsc = escapeHtml(order.orderSn || '—');
+  const sheetPanel = document.getElementById('orderDetailSheetPanel');
+  const hasSubitems = Array.isArray(order.items) && order.items.length > 0;
+  sheetPanel?.classList.toggle('has-subitems', hasSubitems);
   const productSectionHtml = renderUserOrderItemsSectionHtml(order);
 
   body.innerHTML = `
@@ -6948,6 +6960,14 @@ function renderAdminOrderDetailContent(detail) {
         <div class="ord-detail-product">${escapeHtml(detail.productName || 'Không có dữ liệu chi tiết từng món (đơn cũ hoặc TikTok)')}</div>
       </div>`;
   } else {
+    const renderAdmSubName = (rawName) => {
+      const clean = String(rawName || 'Sản phẩm');
+      const esc = escapeHtml(clean);
+      const isLong = clean.length > 65;
+      return isLong
+        ? `<div class="ord-subitem-name is-clamped" data-expandable="1" title="${esc}">${esc}</div>`
+        : `<div class="ord-subitem-name">${esc}</div>`;
+    };
     const rowsHtml = items.map((it) => {
       const st = getOrderItemStatusMeta(it.status);
       const commText = it.commissionKnown === false ? '—' : fmtVnd(it.commission || 0);
@@ -6958,18 +6978,18 @@ function renderAdminOrderDetailContent(detail) {
       if (it.sku) metaParts.push(`SKU: ${escapeHtml(it.sku)}`);
       if (it.variationName) metaParts.push(escapeHtml(it.variationName));
       if (Number(it.refundAmount || 0) > 0) metaParts.push(`Hoàn trả: ${fmtVnd(it.refundAmount)}`);
-      if (it.originalStatus) metaParts.push(`Gốc: ${escapeHtml(it.originalStatus)}`);
+      const stTitle = it.originalStatus ? ` title="Trạng thái gốc từ sàn: ${escapeHtml(it.originalStatus)}"` : '';
       return `
         <tr>
           <td>
-            <div class="ord-subitem-name">${escapeHtml(it.productName || 'Sản phẩm')}</div>
+            ${renderAdmSubName(it.productName)}
             ${metaParts.length ? `<div class="ord-subitem-meta">${metaParts.join(' · ')}</div>` : ''}
           </td>
           <td class="is-num">${Number(it.qty || 1)}</td>
           <td class="is-num">${fmtVnd(it.amount || 0)}</td>
           <td class="is-num">${commText}</td>
           <td class="is-num"><span class="ord-subitem-cb">${cbText}</span></td>
-          <td><span class="ord-item-st-pill ${st.cls}">${st.label}</span></td>
+          <td><span class="ord-item-st-pill ${st.cls}"${stTitle}>${st.label}</span></td>
         </tr>`;
     }).join('');
 
@@ -6977,10 +6997,11 @@ function renderAdminOrderDetailContent(detail) {
       const st = getOrderItemStatusMeta(it.status);
       const commText = it.commissionKnown === false ? '—' : fmtVnd(it.commission || 0);
       const cbText = it.cashbackDeterminable === false || it.allocatedCashback === null ? '—' : fmtVnd(it.allocatedCashback || 0);
+      const stTitle = it.originalStatus ? ` title="Trạng thái gốc từ sàn: ${escapeHtml(it.originalStatus)}"` : '';
       return `
         <div class="ord-subitem-card">
-          <div class="ord-subitem-name">${escapeHtml(it.productName || 'Sản phẩm')}</div>
-          <div class="ord-subitem-meta"><span class="ord-item-st-pill ${st.cls}">${st.label}</span><span>SL: ${Number(it.qty || 1)}</span>${it.modelId ? `<span>Model: ${escapeHtml(it.modelId)}</span>` : ''}${Number(it.refundAmount || 0) > 0 ? `<span>Hoàn trả: ${fmtVnd(it.refundAmount)}</span>` : ''}</div>
+          ${renderAdmSubName(it.productName)}
+          <div class="ord-subitem-meta"><span class="ord-item-st-pill ${st.cls}"${stTitle}>${st.label}</span><span>SL: ${Number(it.qty || 1)}</span>${it.modelId ? `<span>Model: ${escapeHtml(it.modelId)}</span>` : ''}${Number(it.refundAmount || 0) > 0 ? `<span>Hoàn trả: ${fmtVnd(it.refundAmount)}</span>` : ''}</div>
           <div class="ord-subitem-card-foot">
             <span>Giá: <strong>${fmtVnd(it.amount || 0)}</strong></span>
             <span>HH: <strong>${commText}</strong></span>
@@ -7027,6 +7048,7 @@ function renderAdminOrderDetailContent(detail) {
       </div>
     </div>
   `;
+  bodyEl.scrollTop = 0;
 }
 
 async function openAdminOrderDetailModal(order) {
@@ -7063,6 +7085,14 @@ on('admOrdDetailEditBtn', 'click', () => {
 });
 adminOrderDetailModal?.addEventListener('click', (e) => {
   if (e.target === adminOrderDetailModal) closeAdminOrderDetailModal();
+});
+document.getElementById('admOrdDetailBody')?.addEventListener('click', (e) => {
+  const nameEl = e.target.closest('.ord-subitem-name[data-expandable="1"]');
+  if (nameEl) nameEl.classList.toggle('is-clamped');
+});
+document.getElementById('orderDetailSheetBody')?.addEventListener('click', (e) => {
+  const nameEl = e.target.closest('.ord-subitem-name[data-expandable="1"]');
+  if (nameEl) nameEl.classList.toggle('is-clamped');
 });
 
 // ================= ORDER EDIT MODAL =================

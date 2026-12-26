@@ -122,9 +122,9 @@ if (process.env.MI_UI_WORKER === '1') {
         'Trạng thái sản phẩm liên kết': 'Hoàn thành',
         'Thời Gian Đặt Hàng': '2026-12-25 10:00:00',
         'Sub_id1': 'MIE2ETRACK',
-        'Item id': 'ITEM_001',
-        'ID Model': 'MOD_001',
-        'Tên Item': 'Bưởi Đoan Hùng Sấy Dẻo Mật Ong',
+        'Item id': '27719146088',
+        'ID Model': '1.08526E+11',
+        'Tên Item': 'Bưởi Đoan Hùng Sấy Dẻo Mật Ong CokcokFood, Ăn Vặt Healthy Ít Ngọt, Giàu Vitamin C, Tăng Cường Miễn Dịch,Tốt Cho Tiêu Hóa',
         'Số lượng': '1',
         'Giá(₫)': '55250',
         'Giá trị đơn hàng (₫)': '55250',
@@ -137,9 +137,9 @@ if (process.env.MI_UI_WORKER === '1') {
         'Trạng thái sản phẩm liên kết': 'Hoàn thành',
         'Thời Gian Đặt Hàng': '2026-12-25 10:00:00',
         'Sub_id1': 'MIE2ETRACK',
-        'Item id': 'ITEM_002',
-        'ID Model': 'MOD_002',
-        'Tên Item': '[Combo Bánh Eatclean] Bánh Yến Mạch',
+        'Item id': '47752774005',
+        'ID Model': '3.50266E+11',
+        'Tên Item': '[Combo Bánh Eatclean] Bánh Yến Mạch Khoai Lang Tím & Lúa Mì Khoai Môn Không Đường CokCokFood, Ăn Kiêng Healthy, Ít Calo',
         'Số lượng': '1',
         'Giá(₫)': '59500',
         'Giá trị đơn hàng (₫)': '59500',
@@ -170,6 +170,16 @@ if (process.env.MI_UI_WORKER === '1') {
       assert.match(admDetailText, /Bánh Yến Mạch/);
       assert.match(admDetailText, /Hoa hồng/);
       assert.match(admDetailText, /Boost riêng \+10%/);
+      const admLayoutCheck = await page.evaluate(() => {
+        const box = document.querySelector('#adminOrderDetailModal .modal-box');
+        const rows = [...document.querySelectorAll('#admOrdDetailBody .ord-subitems-table tbody tr')];
+        return {
+          boxWidth: box ? Math.round(box.getBoundingClientRect().width) : 0,
+          maxRowHeight: rows.length ? Math.max(...rows.map((r) => Math.round(r.getBoundingClientRect().height))) : 0
+        };
+      });
+      assert.ok(admLayoutCheck.boxWidth >= 760, `Admin detail modal must be wide (>=760px), got ${admLayoutCheck.boxWidth}px`);
+      assert.ok(admLayoutCheck.maxRowHeight <= 105, `Admin sub-item row must stay compact (<=105px), got ${admLayoutCheck.maxRowHeight}px`);
       await page.screenshot({ path: path.join(SHOT_DIR, '02_admin_detail_desktop.png'), animations: 'disabled' });
 
       // Admin Order Detail Modal (Mobile 390x844)

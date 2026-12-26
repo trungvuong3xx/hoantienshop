@@ -9794,6 +9794,9 @@ details.faq-accordion[open] p {
   transform: translateY(16px);
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
+.order-detail-sheet.has-subitems {
+  max-width: 560px;
+}
 .order-detail-overlay.is-open .order-detail-sheet {
   transform: translateY(0);
 }
@@ -10172,7 +10175,13 @@ details.faq-accordion[open] p {
 .ord-subitems-table td.is-num {
   text-align: right;
   white-space: nowrap;
+  width: 1%;
   font-variant-numeric: tabular-nums;
+}
+.ord-subitems-table th:last-child,
+.ord-subitems-table td:last-child {
+  white-space: nowrap;
+  width: 1%;
 }
 .ord-subitems-table td {
   padding: 9px 10px;
@@ -10188,6 +10197,17 @@ details.faq-accordion[open] p {
   line-height: 1.38;
   word-break: break-word;
 }
+.ord-subitem-name.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  cursor: pointer;
+}
+.ord-subitem-name[data-expandable="1"] {
+  cursor: pointer;
+}
 .ord-subitem-meta {
   display: flex;
   flex-wrap: wrap;
@@ -10195,7 +10215,7 @@ details.faq-accordion[open] p {
   gap: 5px;
   margin-top: 3px;
   font-size: 11px;
-  color: var(--text-muted);
+  color: #64748b;
 }
 .ord-subitem-cb {
   font-weight: 700;
@@ -10388,7 +10408,8 @@ details.faq-accordion[open] p {
     align-items: flex-end;
     padding: 0;
   }
-  .order-detail-sheet {
+  .order-detail-sheet,
+  .order-detail-sheet.has-subitems {
     max-width: 100%;
     max-height: calc(var(--vvh, 100dvh) - 16px);
     border-radius: 22px 22px 0 0;
