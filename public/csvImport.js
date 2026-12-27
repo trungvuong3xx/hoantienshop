@@ -226,7 +226,8 @@
     const commRawRounded = Math.round(rawComm * 10000) / 10000;
     const amount = Math.max(0, Math.round(Number(entry.rawOrderAmount || 0)));
     const refundAmount = Math.max(0, Math.round(Number(entry.rawRefundAmount || 0)));
-    const qty = Math.max(1, Math.round(Number(entry.qty || 1)));
+    const rawQty = Number(entry.qty);
+    const qty = Number.isFinite(rawQty) && rawQty >= 0 ? Math.round(rawQty) : 1;
     const unitPrice = Math.max(0, Math.round(Number(entry.unitPrice || (qty > 0 ? amount / qty : amount))));
     // Compact wire format: omit empty/default fields; server hydrates full canonical JSONB schema.
     const item = {
@@ -330,7 +331,8 @@
           const rawQtyStr = cleanCell(val('quantity'));
           if (rawQtyStr) {
             const parsedQty = Number(rawQtyStr.replace(/,/g, ''));
-            if (!Number.isFinite(parsedQty) || parsedQty <= 0 || !Number.isInteger(parsedQty)) {
+            const allowZeroQty = isShopeeSchema && !isUnitPriceAmount;
+            if (!Number.isFinite(parsedQty) || !Number.isInteger(parsedQty) || (allowZeroQty ? parsedQty < 0 : parsedQty <= 0)) {
               throw new Error('Số lượng không hợp lệ.');
             }
             qty = parsedQty;
@@ -350,6 +352,9 @@
           : null;
         const rawItemStatusVal = columns.itemStatus !== undefined ? val('itemStatus') : val('status');
         const normItemSt = normalizeItemStatus(rawItemStatusVal, rawRefundAmount, rawOrderAmount);
+        if (qty === 0 && status !== 'cancelled' && normItemSt.status !== 'cancelled' && normItemSt.status !== 'refunded') {
+          throw new Error('Số lượng không hợp lệ.');
+        }
         const itemId = normId(val('itemId'));
         const modelId = normId(val('modelId'));
         const variationName = cleanCell(val('variationName')).slice(0, 100);

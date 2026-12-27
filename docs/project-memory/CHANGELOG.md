@@ -1,9 +1,14 @@
 # CHANGELOG — LiLa Cashback
 
-> **Cập nhật lần cuối:** 2026-12-26
+> **Cập nhật lần cuối:** 2026-12-27
 > Ghi nhận các mốc nâng cấp quan trọng đã triển khai.
 
 ---
+
+## 2026-12-27
+* **Vá lỗi nhập CSV Shopee báo `Dòng 5: Số lượng không hợp lệ.` trên đơn hủy/hoàn trả có `Số lượng = 0` (`BUG-036`, `lila-pwa-v101`):**
+  * **Fix (`public/csvImport.js`, `src/services/orderItemsService.js`, `public/app.js`, `public/index.html`, `public/sw.js`):** Cho phép `qty = 0` riêng cho các dòng/món đã `cancelled` hoặc `refunded` (giữ chặn số âm, số không nguyên, AccessTrade `isUnitPriceAmount`, và `qty = 0` ở món đang hoạt động); bảo toàn hiển thị/tổng hợp `qty = 0` (`?? 1`); giữ `Math.max(1, qty)` trong khóa fallback `fp:` để không đổi khóa khi chuyển từ hoạt động sang hủy; bump **`lila-pwa-v101`** (`app.js?v=2.9.72`, lazy `csvImport.js?v=2.3.9`).
+  * **Test (`tests/test_csv_import.js`, `tests/test_shopee_multi_item_orders.js`):** Bổ sung kiểm thử đơn hủy `261225T6R9SX2M` (`qty = 0`, `refundAmount = 1.320.000đ`), kiểm thử chặn `qty = 0` ở món `completed` (HTTP `400`), và kiểm tra chỉ đọc file thật `AffiliateCommissionReport_202612270709.csv` (`49` dòng → `41` đơn, `6` đơn nhiều món, `477.179đ`, SHA-256 không đổi).
 
 ## 2026-12-26
 * **Vá bố cục modal `#adminOrderDetailModal` & `#orderDetailSheetOverlay` cho tên sản phẩm Shopee dài 130+ ký tự (`lila-pwa-v100`):**

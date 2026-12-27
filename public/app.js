@@ -592,7 +592,7 @@ function ensureAdminAssetsLoaded() {
 
   adminAssetsPromise = Promise.all([
     loadStyle('/adminMobile.css?v=11'),
-    loadScript('/csvImport.js?v=2.3.8'),
+    loadScript('/csvImport.js?v=2.3.9'),
     loadScript('/tiktokReply.js?v=2'),
     loadScript('/adminMobile.js?v=6'),
     loadScript('/adminSettingsHub.js?v=4'),
@@ -3814,7 +3814,7 @@ function renderUserOrderItemsSectionHtml(order) {
           ${renderSubName(it.productName)}
           <div class="ord-subitem-meta"><span class="ord-item-st-pill ${st.cls}">${st.label}</span>${varNote}${refundNote}</div>
         </td>
-        <td class="is-num">${Number(it.qty || 1)}</td>
+        <td class="is-num">${Number(it.qty ?? 1)}</td>
         <td class="is-num">${fmtVnd(it.amount || 0)}</td>
         <td class="is-num">${fmtCbCell(it)}</td>
       </tr>`;
@@ -3829,7 +3829,7 @@ function renderUserOrderItemsSectionHtml(order) {
     return `
       <div class="ord-subitem-card">
         ${renderSubName(it.productName)}
-        <div class="ord-subitem-meta"><span class="ord-item-st-pill ${st.cls}">${st.label}</span><span>SL: ${Number(it.qty || 1)}</span>${varNote}${refundNote}</div>
+        <div class="ord-subitem-meta"><span class="ord-item-st-pill ${st.cls}">${st.label}</span><span>SL: ${Number(it.qty ?? 1)}</span>${varNote}${refundNote}</div>
         <div class="ord-subitem-card-foot">
           <span>Giá trị: <strong>${fmtVnd(it.amount || 0)}</strong></span>
           <span>Hoàn tiền: ${fmtCbCell(it)}</span>
@@ -6985,7 +6985,7 @@ function renderAdminOrderDetailContent(detail) {
             ${renderAdmSubName(it.productName)}
             ${metaParts.length ? `<div class="ord-subitem-meta">${metaParts.join(' · ')}</div>` : ''}
           </td>
-          <td class="is-num">${Number(it.qty || 1)}</td>
+          <td class="is-num">${Number(it.qty ?? 1)}</td>
           <td class="is-num">${fmtVnd(it.amount || 0)}</td>
           <td class="is-num">${commText}</td>
           <td class="is-num"><span class="ord-subitem-cb">${cbText}</span></td>
@@ -7001,7 +7001,7 @@ function renderAdminOrderDetailContent(detail) {
       return `
         <div class="ord-subitem-card">
           ${renderAdmSubName(it.productName)}
-          <div class="ord-subitem-meta"><span class="ord-item-st-pill ${st.cls}"${stTitle}>${st.label}</span><span>SL: ${Number(it.qty || 1)}</span>${it.modelId ? `<span>Model: ${escapeHtml(it.modelId)}</span>` : ''}${Number(it.refundAmount || 0) > 0 ? `<span>Hoàn trả: ${fmtVnd(it.refundAmount)}</span>` : ''}</div>
+          <div class="ord-subitem-meta"><span class="ord-item-st-pill ${st.cls}"${stTitle}>${st.label}</span><span>SL: ${Number(it.qty ?? 1)}</span>${it.modelId ? `<span>Model: ${escapeHtml(it.modelId)}</span>` : ''}${Number(it.refundAmount || 0) > 0 ? `<span>Hoàn trả: ${fmtVnd(it.refundAmount)}</span>` : ''}</div>
           <div class="ord-subitem-card-foot">
             <span>Giá: <strong>${fmtVnd(it.amount || 0)}</strong></span>
             <span>HH: <strong>${commText}</strong></span>

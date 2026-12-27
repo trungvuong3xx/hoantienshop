@@ -277,8 +277,8 @@ function validateAndNormalizeNetworkItems(rawItems, opts = {}) {
 
     if (raw.qty !== undefined && raw.qty !== null && raw.qty !== '') {
       const parsedQty = Number(raw.qty);
-      if (!Number.isInteger(parsedQty) || parsedQty <= 0 || parsedQty > 100000) {
-        throw createValidationError(`Sản phẩm con #${i + 1}: số lượng (qty) phải là số nguyên dương.`);
+      if (!Number.isInteger(parsedQty) || parsedQty < 0 || parsedQty > 100000) {
+        throw createValidationError(`Sản phẩm con #${i + 1}: số lượng (qty) phải là số nguyên không âm.`);
       }
     }
     const qty = raw.qty !== undefined && raw.qty !== null && raw.qty !== '' ? Number(raw.qty) : 1;
@@ -334,6 +334,10 @@ function validateAndNormalizeNetworkItems(rawItems, opts = {}) {
       const norm = normalizeItemStatus(rawOriginal, refundAmount, amount);
       finalStatus = norm.status;
       finalOriginalStatus = norm.originalStatus;
+    }
+
+    if (qty === 0 && finalStatus !== 'cancelled' && finalStatus !== 'refunded') {
+      throw createValidationError(`Sản phẩm con #${i + 1}: số lượng (qty) phải là số nguyên dương.`);
     }
 
     const rawKey = raw.itemKey !== undefined && raw.itemKey !== null ? cleanStr(raw.itemKey, 160) : '';
@@ -513,7 +517,9 @@ function aggregateOrderItems(items, opts = {}) {
   let bestAnyItem = null;
 
   for (const it of list) {
-    const qty = Math.max(1, Math.round(Number(it.qty || 1)));
+    const qty = it.qty !== undefined && it.qty !== null && Number.isFinite(Number(it.qty))
+      ? Math.max(0, Math.round(Number(it.qty)))
+      : 1;
     const amt = Math.max(0, Number(it.amount || 0));
     const refund = Math.max(0, Number(it.refundAmount || 0));
     const commVal = Math.max(0, Number(it.commissionRaw !== undefined ? it.commissionRaw : it.commission || 0));
@@ -768,7 +774,7 @@ function sanitizeOrderItemsForUser(order) {
       itemKey: cleanStr(it.itemKey, 160) || buildStableItemKey(it),
       productName: cleanStr(it.productName, 150) || 'Sản phẩm',
       variationName: cleanStr(it.variationName, 100),
-      qty: Math.max(1, Math.round(Number(it.qty || 1))),
+      qty: it.qty !== undefined && it.qty !== null && Number.isFinite(Number(it.qty)) ? Math.max(0, Math.round(Number(it.qty))) : 1,
       amount: Math.max(0, Math.round(Number(it.amount || 0))),
       refundAmount: Math.max(0, Math.round(Number(it.refundAmount || 0))),
       status: ITEM_STATUSES.includes(it.status) ? it.status : 'unknown',
@@ -807,7 +813,7 @@ function buildAdminOrderDetailView(order) {
       productName: cleanStr(it.productName, 150) || 'Sản phẩm',
       variationName: cleanStr(it.variationName, 100),
       sku: cleanStr(it.sku, 100),
-      qty: Math.max(1, Math.round(Number(it.qty || 1))),
+      qty: it.qty !== undefined && it.qty !== null && Number.isFinite(Number(it.qty)) ? Math.max(0, Math.round(Number(it.qty))) : 1,
       unitPrice: Math.max(0, Math.round(Number(it.unitPrice || it.amount || 0))),
       amount: Math.max(0, Math.round(Number(it.amount || 0))),
       commission: Math.max(0, Math.round(Number(it.commission || 0))),

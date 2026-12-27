@@ -122,6 +122,31 @@ async function run() {
   assert.equal(splitCancelParsed.rows[0].orderAmount, 130000);
   assert.equal(splitCancelParsed.rows[0].totalCommission, 0);
 
+  // Cancelled Shopee order with Số lượng = 0 & Số tiền hoàn trả > 0 (BUG-036: 261225T6R9SX2M)
+  const cancelZeroQtyRow = sample({
+    'ID đơn hàng': '261225T6R9SX2M',
+    'Trạng thái đặt hàng': 'Đã hủy',
+    'Trạng thái sản phẩm liên kết': 'Đã hủy',
+    'Item id': '45118450601',
+    'ID Model': '341548409197',
+    'Giá(₫)': '1650000',
+    'Số lượng': '0',
+    'Giá trị đơn hàng (₫)': '0',
+    'Số tiền hoàn trả (₫)': '1320000',
+    'Tổng hoa hồng sản phẩm(₫)': '0',
+    'Tổng hoa hồng đơn hàng(₫)': '0'
+  });
+  const cancelZeroQtyParsed = csv.parse(buildCsv([cancelZeroQtyRow]), 'AffiliateCommissionReport_202612270709.csv');
+  assert.equal(cancelZeroQtyParsed.rows.length, 1);
+  assert.equal(cancelZeroQtyParsed.rows[0].status, 'cancelled');
+  assert.equal(cancelZeroQtyParsed.rows[0].orderAmount, 0);
+  assert.equal(cancelZeroQtyParsed.rows[0].networkItems[0].qty, 0);
+  assert.equal(cancelZeroQtyParsed.rows[0].networkItems[0].refundAmount, 1320000);
+  assert.throws(
+    () => csv.parse(buildCsv([{ ...completed, 'Số lượng': '0' }]), 'AffiliateCommissionReport_202612270709.csv'),
+    /Số lượng không hợp lệ/
+  );
+
   // Reject split rows when orderComm exceeds sum(itemComm) or same item conflicts
   assert.throws(() => csv.parse(buildCsv([giftItem, { ...mainItem, 'Tổng hoa hồng sản phẩm(₫)': '0' }]), 'AffiliateCommissionReport_202612050707.csv'), /khác nhau/);
   assert.throws(() => csv.parse(buildCsv([giftItem, { ...mainItem, 'Item id': giftItem['Item id'], 'ID Model': giftItem['ID Model'], 'Tên Item': giftItem['Tên Item'] }]), 'AffiliateCommissionReport_202612050707.csv'), /khác nhau/);

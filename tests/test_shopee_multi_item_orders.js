@@ -55,6 +55,22 @@ async function run() {
     assert.equal(crypto.createHash('sha256').update(fs.readFileSync(realCsvPath)).digest('hex'), shaBefore);
     console.log('PASS [REAL_CSV]: 261225S4C6SDM0 -> 1 order, 2 items, 114,750đ, 12,049đ (file SHA-256 unchanged)');
   }
+  const realCsvQty0Path = 'c:/Users/Admin/Downloads/AffiliateCommissionReport_202612270709.csv';
+  if (fs.existsSync(realCsvQty0Path)) {
+    const rawQty0 = fs.readFileSync(realCsvQty0Path);
+    const shaQty0Before = crypto.createHash('sha256').update(rawQty0).digest('hex');
+    const parsedQty0 = csv.parse(rawQty0.toString('utf8'), path.basename(realCsvQty0Path));
+    assert.equal(parsedQty0.sourceRows, 49);
+    assert.equal(parsedQty0.rows.length, 41);
+    assert.equal(parsedQty0.multiItemOrders, 6);
+    assert.equal(parsedQty0.totalEstComm, 477179);
+    const ordQty0 = parsedQty0.rows.find((r) => r.orderSn === '261225T6R9SX2M');
+    assert.ok(ordQty0 && ordQty0.status === 'cancelled');
+    assert.equal(ordQty0.networkItems[0].qty, 0);
+    assert.equal(ordQty0.networkItems[0].refundAmount, 1320000);
+    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(realCsvQty0Path)).digest('hex'), shaQty0Before);
+    console.log('PASS [REAL_CSV_QTY0]: 49 rows -> 41 orders (6 multi-item), 477,179đ, cancelled qty=0 OK (SHA-256 unchanged)');
+  }
 
   // Prepare isolated in-memory database + HTTP server
   const db = dbService.ensureDbLoaded();
@@ -452,6 +468,7 @@ async function run() {
       'not-an-array',
       [],
       [{ itemId: 'X', qty: -1, amount: 100, commission: 10, status: 'completed' }],
+      [{ itemId: 'X', qty: 0, amount: 100, commission: 10, status: 'completed' }],
       [{ itemId: 'X', qty: 1, amount: -50, commission: 10, status: 'completed' }],
       [{ itemId: 'X', qty: 1, amount: 100, commission: 'abc', status: 'completed' }],
       [{ itemId: 'X', modelId: 'M1', qty: 1, amount: 100, commission: 10, status: 'completed' }, { itemId: 'X', modelId: 'M1', qty: 1, amount: 100, commission: 10, status: 'completed' }]
@@ -475,6 +492,32 @@ async function run() {
     }
     assert.equal(dbService.ensureDbLoaded().orders.length, orderCountBefore);
     console.log('PASS [M25]: Invalid JSONB payloads rejected cleanly with HTTP 400');
+
+    // BUG-036: Cancelled Shopee order with qty=0 & refundAmount>0 imports cleanly over HTTP and preserves qty=0
+    const qty0Row = makeRow({
+      'ID đơn hàng': 'QTY0_CANCEL_ORD',
+      'Trạng thái đặt hàng': 'Đã hủy',
+      'Trạng thái sản phẩm liên kết': 'Đã hủy',
+      'Item id': '45118450601',
+      'ID Model': '341548409197',
+      'Giá(₫)': '1650000',
+      'Số lượng': '0',
+      'Giá trị đơn hàng (₫)': '0',
+      'Số tiền hoàn trả (₫)': '1320000',
+      'Tổng hoa hồng sản phẩm(₫)': '0',
+      'Tổng hoa hồng đơn hàng(₫)': '0'
+    });
+    const qty0Import = await importCsv([qty0Row], 'AffiliateCommissionReport_202612270709.csv');
+    assert.equal(qty0Import.res.status, 200);
+    assert.equal(qty0Import.res.body.importedCount, 1);
+    const qty0Ord = dbService.ensureDbLoaded().orders.find((o) => o.orderSn === 'QTY0_CANCEL_ORD');
+    assert.ok(qty0Ord && qty0Ord.status === 'cancelled');
+    assert.equal(qty0Ord.networkItems[0].qty, 0);
+    assert.equal(qty0Ord.networkItems[0].refundAmount, 1320000);
+    const qty0AdminDetail = await reqJson(`/api/admin/orders/${encodeURIComponent(qty0Ord.id)}`, { token: adminToken });
+    assert.equal(qty0AdminDetail.body.order.items[0].qty, 0);
+    assert.equal(qty0AdminDetail.body.order.financialSummary.totalQty, 0);
+    console.log('PASS [BUG-036]: Cancelled Shopee order with qty=0 imports and preserves qty=0 in API/detail');
 
     // Legacy / TikTok coexistence check (object-map networkItems stays untouched)
     const tiktokOrder = {
