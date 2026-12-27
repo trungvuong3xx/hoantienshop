@@ -40,6 +40,103 @@ function normText(value) {
     .trim();
 }
 
+const SCIENTIFIC_NUMERIC_ID_RE = /^([1-9])(?:\.(\d+))?E\+?(\d+)$/i;
+const FULL_NUMERIC_ID_RE = /^[1-9]\d{6,30}$/;
+
+function isScientificNumericId(value) {
+  const s = normId(value).replace(',', '.');
+  const m = SCIENTIFIC_NUMERIC_ID_RE.exec(s);
+  if (!m) return false;
+  const frac = m[2] || '';
+  const exp = Number.parseInt(m[3], 10);
+  return Number.isInteger(exp) && exp >= 6 && exp <= 30 && frac.length <= exp;
+}
+
+function isFullNumericId(value) {
+  return FULL_NUMERIC_ID_RE.test(normId(value));
+}
+
+/**
+ * Check whether exactly ONE ID is Excel-truncated scientific notation (e.g. 2.6038E+11)
+ * and the OTHER is a full integer ID string (e.g. 260380222631).
+ * Never matches two distinct full numeric IDs or two scientific IDs.
+ */
+function areScientificAndFullEquivalent(a, b) {
+  const na = normId(a);
+  const nb = normId(b);
+  if (!na || !nb || na === nb) return false;
+  const aSci = isScientificNumericId(na);
+  const bSci = isScientificNumericId(nb);
+  const aFull = isFullNumericId(na);
+  const bFull = isFullNumericId(nb);
+  if (!((aSci && bFull) || (bSci && aFull))) return false;
+
+  const sciVal = (aSci ? na : nb).replace(',', '.');
+  const fullVal = aFull ? na : nb;
+  const m = SCIENTIFIC_NUMERIC_ID_RE.exec(sciVal);
+  if (!m) return false;
+
+  const lead = m[1];
+  const frac = m[2] || '';
+  const exp = Number.parseInt(m[3], 10);
+  if (Math.abs(fullVal.length - (exp + 1)) > 1) return false;
+
+  const center = BigInt((lead + frac) + '0'.repeat(exp - frac.length));
+  const fullBig = BigInt(fullVal);
+  const effectiveFracLen = Math.max(frac.length, Math.min(5, exp));
+  const halfUlp = exp > effectiveFracLen ? 5n * (10n ** BigInt(exp - effectiveFracLen - 1)) : 0n;
+  const diff = fullBig >= center ? fullBig - center : center - fullBig;
+  return diff <= halfUlp;
+}
+
+function scientificIdCount(item) {
+  return (isScientificNumericId(item?.itemId || item?.productId) ? 1 : 0) +
+    (isScientificNumericId(item?.modelId) ? 1 : 0);
+}
+
+function preferFullNumericId(existingVal, incomingVal) {
+  const na = normId(existingVal);
+  const nb = normId(incomingVal);
+  if (!na) return nb;
+  if (!nb) return na;
+  if (isScientificNumericId(na) && isFullNumericId(nb)) return nb;
+  if (isFullNumericId(na) && isScientificNumericId(nb)) return na;
+  return nb;
+}
+
+function areEquivalentShopeeItems(itemA, itemB) {
+  const idA = normId(itemA?.itemId || itemA?.productId);
+  const idB = normId(itemB?.itemId || itemB?.productId);
+  const modA = normId(itemA?.modelId);
+  const modB = normId(itemB?.modelId);
+
+  const idSciMatch = areScientificAndFullEquivalent(idA, idB);
+  const modSciMatch = areScientificAndFullEquivalent(modA, modB);
+  if (!idSciMatch && !modSciMatch) return false;
+  if (!(Boolean(idA && idB) && (idA === idB || idSciMatch))) return false;
+  if (!((!modA && !modB) || (Boolean(modA && modB) && (modA === modB || modSciMatch)))) return false;
+
+  const varA = normText(itemA?.variationName);
+  const varB = normText(itemB?.variationName);
+  if (varA && varB && varA !== varB) return false;
+
+  const skuA = normText(itemA?.sku);
+  const skuB = normText(itemB?.sku);
+  if (skuA && skuB && skuA !== skuB) return false;
+
+  return true;
+}
+
+function scoreEquivalentCandidate(a, b) {
+  let score = 0;
+  const nameA = normText(a?.productName);
+  const nameB = normText(b?.productName);
+  if (nameA && nameB && nameA === nameB) score += 4;
+  if (Math.round(Number(a?.amount || 0)) === Math.round(Number(b?.amount || 0))) score += 2;
+  if (Math.round(Number(a?.qty ?? 1)) === Math.round(Number(b?.qty ?? 1))) score += 1;
+  return score;
+}
+
 /**
  * Pure JS dual FNV-1a (64-bit hex) so browser csvImport.js and Node backend
  * produce identical deterministic fallback itemKey fingerprints (M23).
@@ -419,13 +516,60 @@ function mergeOrderNetworkItems(existingItems, incomingItems, opts = {}) {
     map.set(key, { ...rawEx, itemKey: key });
   }
 
-  const incomingKeys = new Set();
+  // Pass 1: Self-heal already-corrupted existingItems containing both an Excel
+  // scientific-notation duplicate and its full-digit counterpart.
+  const fullEntries = [];
+  const sciEntries = [];
+  for (const entry of map.entries()) {
+    if (scientificIdCount(entry[1]) === 0) fullEntries.push(entry);
+    else sciEntries.push(entry);
+  }
+  const pairedFullKeys = new Set();
+  let healedScientificDuplicatesCount = 0;
+  for (const [sciKey, sciItem] of sciEntries) {
+    let bestFullKey = null;
+    let bestFullItem = null;
+    let bestScore = -1;
+    for (const [fullKey, fullItem] of fullEntries) {
+      if (pairedFullKeys.has(fullKey)) continue;
+      if (!areEquivalentShopeeItems(sciItem, fullItem)) continue;
+      const sc = scoreEquivalentCandidate(sciItem, fullItem);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestFullKey = fullKey;
+        bestFullItem = fullItem;
+      }
+    }
+    if (bestFullKey !== null) {
+      map.delete(sciKey);
+      map.set(bestFullKey, {
+        ...bestFullItem,
+        productName: bestFullItem.productName || sciItem.productName || '',
+        variationName: bestFullItem.variationName || sciItem.variationName || '',
+        sku: bestFullItem.sku || sciItem.sku || '',
+        itemNote: bestFullItem.itemNote || sciItem.itemNote || ''
+      });
+      pairedFullKeys.add(bestFullKey);
+      healedScientificDuplicatesCount += 1;
+    }
+  }
+
+  // Pass 2: Upsert safeIncoming (exact-key reservation + 1-to-1 scientific equivalence).
   const safeIncoming = Array.isArray(incomingItems) ? incomingItems : [];
+  const exactIncomingKeys = new Set();
+  for (const inc of safeIncoming) {
+    const incKey = inc.itemKey || buildStableItemKey(inc);
+    if (map.has(incKey)) exactIncomingKeys.add(incKey);
+  }
+
+  const matchedMapKeys = new Set();
+  let upgradedScientificIds = false;
+  let preservedFullIdsFromScientific = false;
+
   for (const inc of safeIncoming) {
     const key = inc.itemKey || buildStableItemKey(inc);
-    incomingKeys.add(key);
-    const prev = map.get(key);
-    if (prev) {
+    if (map.has(key)) {
+      const prev = map.get(key);
       const merged = {
         ...prev,
         ...inc,
@@ -438,16 +582,70 @@ function mergeOrderNetworkItems(existingItems, incomingItems, opts = {}) {
       };
       delete merged.missingInSnapshot;
       map.set(key, merged);
+      matchedMapKeys.add(key);
+      continue;
+    }
+
+    let bestKey = null;
+    let bestPrev = null;
+    let bestScore = -1;
+    for (const [exKey, exVal] of map.entries()) {
+      if (matchedMapKeys.has(exKey) || exactIncomingKeys.has(exKey)) continue;
+      if (!areEquivalentShopeeItems(exVal, inc)) continue;
+      const sc = scoreEquivalentCandidate(exVal, inc);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestKey = exKey;
+        bestPrev = exVal;
+      }
+    }
+
+    if (bestKey !== null) {
+      const resolvedItemId = preferFullNumericId(bestPrev.itemId, inc.itemId);
+      const resolvedProductId = preferFullNumericId(bestPrev.productId, inc.productId) || resolvedItemId;
+      const resolvedModelId = preferFullNumericId(bestPrev.modelId, inc.modelId);
+      const resolvedKey = buildStableItemKey({
+        ...bestPrev,
+        ...inc,
+        itemId: resolvedItemId,
+        productId: resolvedProductId,
+        modelId: resolvedModelId
+      });
+      const merged = {
+        ...bestPrev,
+        ...inc,
+        itemKey: resolvedKey,
+        itemId: resolvedItemId,
+        productId: resolvedProductId,
+        modelId: resolvedModelId,
+        productName: inc.productName || bestPrev.productName || '',
+        variationName: inc.variationName || bestPrev.variationName || '',
+        sku: inc.sku || bestPrev.sku || '',
+        itemNote: inc.itemNote || bestPrev.itemNote || '',
+        updatedAt: inc.updatedAt || nowIso
+      };
+      delete merged.missingInSnapshot;
+      if (resolvedKey !== bestKey) {
+        map.delete(bestKey);
+      }
+      map.set(resolvedKey, merged);
+      matchedMapKeys.add(resolvedKey);
+      if (scientificIdCount(merged) < scientificIdCount(bestPrev)) upgradedScientificIds = true;
+      if (scientificIdCount(inc) > scientificIdCount(merged)) preservedFullIdsFromScientific = true;
     } else {
       map.set(key, { ...inc, itemKey: key, updatedAt: inc.updatedAt || nowIso });
+      matchedMapKeys.add(key);
     }
   }
 
+  // Pass 3: Handle untouched existing items.
   const allExistingLegacyUnpriced =
     safeExisting.length > 0 && safeExisting.every((it) => it && it.commissionKnown === false);
+  let untouchedExistingCount = 0;
 
   for (const [key, prev] of map.entries()) {
-    if (incomingKeys.has(key)) continue;
+    if (matchedMapKeys.has(key)) continue;
+    untouchedExistingCount += 1;
     if (orderLevelCancelled && incomingOrderCommission === 0 && (importMode === 'snapshot' || allExistingLegacyUnpriced)) {
       map.set(key, {
         ...prev,
@@ -463,8 +661,22 @@ function mergeOrderNetworkItems(existingItems, incomingItems, opts = {}) {
     // delta mode: leave untouched item completely unchanged (M08)
   }
 
+  if (opts._mergeMeta && typeof opts._mergeMeta === 'object') {
+    opts._mergeMeta.healedScientificDuplicates = healedScientificDuplicatesCount > 0;
+    opts._mergeMeta.healedScientificDuplicatesCount = healedScientificDuplicatesCount;
+    opts._mergeMeta.upgradedScientificIds = upgradedScientificIds;
+    opts._mergeMeta.preservedFullIdsFromScientific = preservedFullIdsFromScientific;
+    opts._mergeMeta.untouchedExistingCount = untouchedExistingCount;
+  }
+
   const result = Array.from(map.values());
-  logger.logLeave('mergeOrderNetworkItems', { mergedCount: result.length });
+  logger.logLeave('mergeOrderNetworkItems', {
+    mergedCount: result.length,
+    healedScientificDuplicatesCount,
+    upgradedScientificIds,
+    preservedFullIdsFromScientific,
+    untouchedExistingCount
+  });
   return result;
 }
 
@@ -866,6 +1078,10 @@ module.exports = {
   ITEM_STATUSES,
   fnv1a64Hex,
   buildStableItemKey,
+  isScientificNumericId,
+  isFullNumericId,
+  areScientificAndFullEquivalent,
+  areEquivalentShopeeItems,
   normalizeItemStatus,
   validateAndNormalizeNetworkItems,
   mergeOrderNetworkItems,

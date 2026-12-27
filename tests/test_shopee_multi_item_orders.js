@@ -519,6 +519,426 @@ async function run() {
     assert.equal(qty0AdminDetail.body.order.financialSummary.totalQty, 0);
     console.log('PASS [BUG-036]: Cancelled Shopee order with qty=0 imports and preserves qty=0 in API/detail');
 
+    // BUG-037 (1): Unit tests for scientific-notation <-> full-digit ID equivalence
+    const sciPositivePairs = [
+      ['2.77415E+11', '277415397816'],
+      ['2.6038E+11', '260380222631'],
+      ['3.41548E+11', '341548409197'],
+      ['2.58173E+11', '258172527983'],
+      ['1.08526E+11', '108525704935'],
+      ['3.50266E+11', '350265989795'],
+      ['1E+12', '999999800000'],
+      ['2,77415E+11', '277415397816']
+    ];
+    for (const [sci, full] of sciPositivePairs) {
+      assert.equal(itemsSvc.areScientificAndFullEquivalent(sci, full), true, `BUG-037 unit: ${sci} must match ${full}`);
+      assert.equal(itemsSvc.areScientificAndFullEquivalent(full, sci), true, `BUG-037 unit reverse: ${full} must match ${sci}`);
+    }
+    const sciNegativePairs = [
+      ['277415397816', '277415397817'],
+      ['2.6038E+11', '260389999999'],
+      ['1E+11', '149999999999'],
+      ['2.77415E+11', '2.77415E+11'],
+      ['12345', '12345'],
+      ['1.23E+4', '12345']
+    ];
+    for (const [a, b] of sciNegativePairs) {
+      assert.equal(itemsSvc.areScientificAndFullEquivalent(a, b), false, `BUG-037 unit negative: ${a} must NOT match ${b}`);
+    }
+    console.log('PASS [BUG-037.1]: Scientific-notation <-> full-digit BigInt equivalence unit tests');
+
+    // BUG-037 (2): HTTP Prevention (Excel Dec 26 -> Raw Shopee Dec 27)
+    const prevExcelRows = [
+      makeRow({
+        'ID đơn hàng': 'BUG37_PREV_S5X',
+        'Trạng thái đặt hàng': 'Chưa hoàn thành',
+        'Trạng thái sản phẩm liên kết': 'Chưa hoàn thành',
+        'Item id': '54556346851',
+        'ID Model': '2.77415E+11',
+        'Tên Item': 'Sandal Bé Trai Bé Gái',
+        'Giá(₫)': '55200',
+        'Giá trị đơn hàng (₫)': '55200',
+        'Tổng hoa hồng sản phẩm(₫)': '8832',
+        'Tổng hoa hồng đơn hàng(₫)': '8832'
+      }),
+      makeRow({
+        'ID đơn hàng': 'BUG37_PREV_S5W',
+        'Trạng thái đặt hàng': 'Chưa hoàn thành',
+        'Trạng thái sản phẩm liên kết': 'Chưa hoàn thành',
+        'Item id': '44304473712',
+        'ID Model': '2.6038E+11',
+        'Tên Item': 'Quần Jean Trẻ Em',
+        'Giá(₫)': '113452',
+        'Giá trị đơn hàng (₫)': '113452',
+        'Tổng hoa hồng sản phẩm(₫)': '14749',
+        'Tổng hoa hồng đơn hàng(₫)': '14749'
+      }),
+      makeRow({
+        'ID đơn hàng': 'BUG37_PREV_CANCEL',
+        'Trạng thái đặt hàng': 'Chưa hoàn thành',
+        'Trạng thái sản phẩm liên kết': 'Chưa hoàn thành',
+        'Item id': '45118450601',
+        'ID Model': '3.41548E+11',
+        'Tên Item': 'Nồi Chiên Không Dầu',
+        'Giá(₫)': '1320000',
+        'Giá trị đơn hàng (₫)': '1320000',
+        'Tổng hoa hồng sản phẩm(₫)': '33000',
+        'Tổng hoa hồng đơn hàng(₫)': '33000'
+      })
+    ];
+    const prevRawRows = [
+      makeRow({
+        'ID đơn hàng': 'BUG37_PREV_S5X',
+        'Trạng thái đặt hàng': 'Chưa hoàn thành',
+        'Trạng thái sản phẩm liên kết': 'Chưa hoàn thành',
+        'Item id': '54556346851',
+        'ID Model': '277415397816',
+        'Tên Item': 'Sandal Bé Trai Bé Gái',
+        'Giá(₫)': '55200',
+        'Giá trị đơn hàng (₫)': '55200',
+        'Tổng hoa hồng sản phẩm(₫)': '8832',
+        'Tổng hoa hồng đơn hàng(₫)': '8832'
+      }),
+      makeRow({
+        'ID đơn hàng': 'BUG37_PREV_S5W',
+        'Trạng thái đặt hàng': 'Chưa hoàn thành',
+        'Trạng thái sản phẩm liên kết': 'Chưa hoàn thành',
+        'Item id': '44304473712',
+        'ID Model': '260380222631',
+        'Tên Item': 'Quần Jean Trẻ Em',
+        'Giá(₫)': '113452',
+        'Giá trị đơn hàng (₫)': '113452',
+        'Tổng hoa hồng sản phẩm(₫)': '14749',
+        'Tổng hoa hồng đơn hàng(₫)': '14749'
+      }),
+      makeRow({
+        'ID đơn hàng': 'BUG37_PREV_CANCEL',
+        'Trạng thái đặt hàng': 'Đã hủy',
+        'Trạng thái sản phẩm liên kết': 'Đã hủy',
+        'Item id': '45118450601',
+        'ID Model': '341548409197',
+        'Tên Item': 'Nồi Chiên Không Dầu',
+        'Số lượng': '0',
+        'Giá(₫)': '1650000',
+        'Giá trị đơn hàng (₫)': '0',
+        'Số tiền hoàn trả (₫)': '1320000',
+        'Tổng hoa hồng sản phẩm(₫)': '0',
+        'Tổng hoa hồng đơn hàng(₫)': '0'
+      })
+    ];
+    const p26Res = await importCsv(prevExcelRows, 'AffiliateCommissionReport_202612260759.csv');
+    assert.equal(p26Res.res.status, 200);
+    assert.deepEqual(p26Res.res.body.errors, []);
+    const p27Res = await importCsv(prevRawRows, 'AffiliateCommissionReport_202612270709.csv');
+    assert.equal(p27Res.res.status, 200);
+    assert.deepEqual(p27Res.res.body.errors, []);
+
+    const dbPrev = dbService.ensureDbLoaded();
+    const s5xPrev = dbPrev.orders.find((o) => o.orderSn === 'BUG37_PREV_S5X');
+    assert.equal(s5xPrev.networkItems.length, 1);
+    assert.equal(s5xPrev.networkItems[0].modelId, '277415397816');
+    assert.equal(s5xPrev.orderAmount, 55200);
+    assert.equal(s5xPrev.grossCommission, 8832);
+
+    const s5wPrev = dbPrev.orders.find((o) => o.orderSn === 'BUG37_PREV_S5W');
+    assert.equal(s5wPrev.networkItems.length, 1);
+    assert.equal(s5wPrev.networkItems[0].modelId, '260380222631');
+    assert.equal(s5wPrev.orderAmount, 113452);
+    assert.equal(s5wPrev.grossCommission, 14749);
+
+    const cancelPrev = dbPrev.orders.find((o) => o.orderSn === 'BUG37_PREV_CANCEL');
+    assert.equal(cancelPrev.status, 'cancelled');
+    assert.equal(cancelPrev.networkItems.length, 1);
+    assert.equal(cancelPrev.networkItems[0].modelId, '341548409197');
+    assert.equal(cancelPrev.networkItems[0].qty, 0);
+    assert.equal(cancelPrev.userCashbackAmount, 0);
+    console.log('PASS [BUG-037.2]: Excel Dec 26 -> Raw Dec 27 upgrades IDs with zero duplicates and cancels cleanly');
+
+    // BUG-037 (3): Production self-healing at same eventTime + 3rd re-import idempotency
+    const dec27EventTime = csv.reportTime('AffiliateCommissionReport_202612270709.csv');
+    const healDb = dbService.ensureDbLoaded();
+    healDb.orders.push(
+      {
+        id: 'bug37-heal-s5x',
+        orderSn: 'BUG37_HEAL_S5X',
+        platform: 'shopee',
+        userId: userA.id,
+        userCode: userA.code,
+        productName: 'Sandal Bé Trai Bé Gái',
+        orderAmount: 110400,
+        grossCommission: 17664,
+        taxAmount: 1766,
+        netCommission: 15898,
+        totalCommission: 15898,
+        userCashbackAmount: 11129,
+        adminShareAmount: 4769,
+        cashbackRate: 70,
+        lockedCashbackRate: 70,
+        lockedTaxRate: 10,
+        status: 'pending',
+        eventTime: dec27EventTime,
+        createdAt: new Date(dec27EventTime).toISOString(),
+        updatedAt: new Date(dec27EventTime).toISOString(),
+        networkItems: [
+          {
+            itemKey: 'im:54556346851:2.77415E+11',
+            itemId: '54556346851',
+            productId: '54556346851',
+            modelId: '2.77415E+11',
+            productName: 'Sandal Bé Trai Bé Gái',
+            qty: 1,
+            amount: 55200,
+            commission: 8832,
+            commissionRaw: 8832,
+            commissionKnown: true,
+            refundAmount: 0,
+            status: 'pending'
+          },
+          {
+            itemKey: 'im:54556346851:277415397816',
+            itemId: '54556346851',
+            productId: '54556346851',
+            modelId: '277415397816',
+            productName: 'Sandal Bé Trai Bé Gái',
+            qty: 1,
+            amount: 55200,
+            commission: 8832,
+            commissionRaw: 8832,
+            commissionKnown: true,
+            refundAmount: 0,
+            status: 'pending'
+          }
+        ]
+      },
+      {
+        id: 'bug37-heal-cancel',
+        orderSn: 'BUG37_HEAL_CANCEL',
+        platform: 'shopee',
+        userId: userA.id,
+        userCode: userA.code,
+        productName: 'Nồi Chiên Không Dầu',
+        orderAmount: 1320000,
+        grossCommission: 33000,
+        taxAmount: 3300,
+        netCommission: 29700,
+        totalCommission: 29700,
+        userCashbackAmount: 20790,
+        adminShareAmount: 8910,
+        cashbackRate: 70,
+        lockedCashbackRate: 70,
+        lockedTaxRate: 10,
+        status: 'pending',
+        eventTime: dec27EventTime,
+        createdAt: new Date(dec27EventTime).toISOString(),
+        updatedAt: new Date(dec27EventTime).toISOString(),
+        networkItems: [
+          {
+            itemKey: 'im:45118450601:3.41548E+11',
+            itemId: '45118450601',
+            productId: '45118450601',
+            modelId: '3.41548E+11',
+            productName: 'Nồi Chiên Không Dầu',
+            qty: 1,
+            amount: 1320000,
+            commission: 33000,
+            commissionRaw: 33000,
+            commissionKnown: true,
+            refundAmount: 0,
+            status: 'pending'
+          },
+          {
+            itemKey: 'im:45118450601:341548409197',
+            itemId: '45118450601',
+            productId: '45118450601',
+            modelId: '341548409197',
+            productName: 'Nồi Chiên Không Dầu',
+            qty: 0,
+            amount: 0,
+            commission: 0,
+            commissionRaw: 0,
+            commissionKnown: true,
+            refundAmount: 1320000,
+            status: 'cancelled'
+          }
+        ]
+      }
+    );
+    const healUser = healDb.users.find((u) => u.id === userA.id);
+    const pendingBeforeHeal = healDb.orders
+      .filter((o) => o.userId === userA.id && o.status === 'pending')
+      .reduce((s, o) => s + Number(o.userCashbackAmount || 0), 0);
+    healUser.balancePending = pendingBeforeHeal;
+    await dbService.saveDb(healDb);
+    const healRows = [
+      makeRow({
+        'ID đơn hàng': 'BUG37_HEAL_S5X',
+        'Trạng thái đặt hàng': 'Chưa hoàn thành',
+        'Trạng thái sản phẩm liên kết': 'Chưa hoàn thành',
+        'Item id': '54556346851',
+        'ID Model': '277415397816',
+        'Tên Item': 'Sandal Bé Trai Bé Gái',
+        'Giá(₫)': '55200',
+        'Giá trị đơn hàng (₫)': '55200',
+        'Tổng hoa hồng sản phẩm(₫)': '8832',
+        'Tổng hoa hồng đơn hàng(₫)': '8832'
+      }),
+      makeRow({
+        'ID đơn hàng': 'BUG37_HEAL_CANCEL',
+        'Trạng thái đặt hàng': 'Đã hủy',
+        'Trạng thái sản phẩm liên kết': 'Đã hủy',
+        'Item id': '45118450601',
+        'ID Model': '341548409197',
+        'Tên Item': 'Nồi Chiên Không Dầu',
+        'Số lượng': '0',
+        'Giá(₫)': '1650000',
+        'Giá trị đơn hàng (₫)': '0',
+        'Số tiền hoàn trả (₫)': '1320000',
+        'Tổng hoa hồng sản phẩm(₫)': '0',
+        'Tổng hoa hồng đơn hàng(₫)': '0'
+      })
+    ];
+    const healRes = await importCsv(healRows, 'AffiliateCommissionReport_202612270709.csv');
+    assert.equal(healRes.res.status, 200);
+    assert.deepEqual(healRes.res.body.errors, []);
+    const afterHeal = dbService.ensureDbLoaded();
+    const healedS5x = afterHeal.orders.find((o) => o.orderSn === 'BUG37_HEAL_S5X');
+    assert.equal(healedS5x.networkItems.length, 1);
+    assert.equal(healedS5x.networkItems[0].modelId, '277415397816');
+    assert.equal(healedS5x.orderAmount, 55200);
+    assert.equal(healedS5x.grossCommission, 8832);
+    const healedCancel = afterHeal.orders.find((o) => o.orderSn === 'BUG37_HEAL_CANCEL');
+    assert.equal(healedCancel.status, 'cancelled');
+    assert.equal(healedCancel.networkItems.length, 1);
+    assert.equal(healedCancel.networkItems[0].qty, 0);
+    assert.equal(healedCancel.userCashbackAmount, 0);
+    const pendingAfterHeal = afterHeal.users.find((u) => u.id === userA.id).balancePending;
+    assert.ok(pendingAfterHeal < pendingBeforeHeal, 'BUG-037.3: user pending balance must decrease after healing doubled + ghost pending orders');
+
+    // Simulate PostgreSQL retaining pre-cancel order_amount on cancelled order, then re-import same-timestamp a 3rd time
+    healedCancel.orderAmount = 1320000;
+    await dbService.saveDb(afterHeal);
+    const thirdRes = await importCsv(healRows, 'AffiliateCommissionReport_202612270709.csv');
+    assert.equal(thirdRes.res.status, 200);
+    assert.deepEqual(thirdRes.res.body.errors, []);
+    console.log('PASS [BUG-037.3]: Same-timestamp self-healing repaired doubled & ghost-cancelled orders and 3rd re-import is idempotent');
+
+    // BUG-037 (4): Reverse order (Raw full -> Excel scientific) never downgrades or duplicates
+    const revFull = [
+      makeRow({
+        'ID đơn hàng': 'BUG37_REVERSE',
+        'Trạng thái đặt hàng': 'Chưa hoàn thành',
+        'Trạng thái sản phẩm liên kết': 'Chưa hoàn thành',
+        'Item id': '54556346851',
+        'ID Model': '277415397816',
+        'Giá(₫)': '55200',
+        'Giá trị đơn hàng (₫)': '55200',
+        'Tổng hoa hồng sản phẩm(₫)': '8832',
+        'Tổng hoa hồng đơn hàng(₫)': '8832'
+      })
+    ];
+    const revSci = [
+      makeRow({
+        'ID đơn hàng': 'BUG37_REVERSE',
+        'Trạng thái đặt hàng': 'Chưa hoàn thành',
+        'Trạng thái sản phẩm liên kết': 'Chưa hoàn thành',
+        'Item id': '54556346851',
+        'ID Model': '2.77415E+11',
+        'Giá(₫)': '55200',
+        'Giá trị đơn hàng (₫)': '55200',
+        'Tổng hoa hồng sản phẩm(₫)': '8832',
+        'Tổng hoa hồng đơn hàng(₫)': '8832'
+      })
+    ];
+    await importCsv(revFull, 'AffiliateCommissionReport_202612270709.csv');
+    const revRes = await importCsv(revSci, 'AffiliateCommissionReport_202612270800.csv');
+    assert.equal(revRes.res.status, 200);
+    assert.deepEqual(revRes.res.body.errors, []);
+    const revOrd = dbService.ensureDbLoaded().orders.find((o) => o.orderSn === 'BUG37_REVERSE');
+    assert.equal(revOrd.networkItems.length, 1);
+    assert.equal(revOrd.networkItems[0].modelId, '277415397816', 'BUG-037.4: must never downgrade full modelId to scientific notation');
+    console.log('PASS [BUG-037.4]: Reverse order (Full -> Scientific) preserves full modelId with 1 item');
+
+    // BUG-037 (5): Distinct full-digit models sharing 6-digit prefix & 1-to-1 upgrade slot matching
+    const distinctPair = [
+      makeRow({ 'ID đơn hàng': 'BUG37_DISTINCT', 'Item id': '54556346851', 'ID Model': '277415397816', 'Giá trị đơn hàng (₫)': '50000', 'Tổng hoa hồng sản phẩm(₫)': '5000', 'Tổng hoa hồng đơn hàng(₫)': '10000' }),
+      makeRow({ 'ID đơn hàng': 'BUG37_DISTINCT', 'Item id': '54556346851', 'ID Model': '277415397817', 'Giá trị đơn hàng (₫)': '50000', 'Tổng hoa hồng sản phẩm(₫)': '5000', 'Tổng hoa hồng đơn hàng(₫)': '0' })
+    ];
+    const distRes = await importCsv(distinctPair, 'AffiliateCommissionReport_202612270709.csv');
+    assert.equal(distRes.res.status, 200);
+    assert.equal(dbService.ensureDbLoaded().orders.find((o) => o.orderSn === 'BUG37_DISTINCT').networkItems.length, 2);
+
+    const oneSlotBefore = [
+      makeRow({ 'ID đơn hàng': 'BUG37_1TO1', 'Item id': '54556346851', 'ID Model': '2.77415E+11', 'Giá trị đơn hàng (₫)': '50000', 'Tổng hoa hồng sản phẩm(₫)': '5000', 'Tổng hoa hồng đơn hàng(₫)': '5000' })
+    ];
+    const twoFullAfter = [
+      makeRow({ 'ID đơn hàng': 'BUG37_1TO1', 'Item id': '54556346851', 'ID Model': '277415397816', 'Giá trị đơn hàng (₫)': '50000', 'Tổng hoa hồng sản phẩm(₫)': '5000', 'Tổng hoa hồng đơn hàng(₫)': '10000' }),
+      makeRow({ 'ID đơn hàng': 'BUG37_1TO1', 'Item id': '54556346851', 'ID Model': '277415397817', 'Giá trị đơn hàng (₫)': '50000', 'Tổng hoa hồng sản phẩm(₫)': '5000', 'Tổng hoa hồng đơn hàng(₫)': '0' })
+    ];
+    await importCsv(oneSlotBefore, 'AffiliateCommissionReport_202612260759.csv');
+    const oneToOneRes = await importCsv(twoFullAfter, 'AffiliateCommissionReport_202612270709.csv');
+    assert.equal(oneToOneRes.res.status, 200);
+    assert.deepEqual(oneToOneRes.res.body.errors, []);
+    const oneToOneOrd = dbService.ensureDbLoaded().orders.find((o) => o.orderSn === 'BUG37_1TO1');
+    assert.equal(oneToOneOrd.networkItems.length, 2);
+    assert.deepEqual(oneToOneOrd.networkItems.map((i) => i.modelId).sort(), ['277415397816', '277415397817']);
+    console.log('PASS [BUG-037.5]: Distinct full-digit models stay separate and 1-to-1 upgrade yields both models');
+
+    // BUG-037 (6): Real-file read-only replay (Dec 26 -> Dec 27) verifying all 5 overlapping orders
+    const real26Path = 'c:/Users/Admin/Downloads/AffiliateCommissionReport_202612260759.csv';
+    const real27Path = 'c:/Users/Admin/Downloads/AffiliateCommissionReport_202612270709.csv';
+    if (fs.existsSync(real26Path) && fs.existsSync(real27Path)) {
+      const buf26 = fs.readFileSync(real26Path);
+      const buf27 = fs.readFileSync(real27Path);
+      const sha26 = crypto.createHash('sha256').update(buf26).digest('hex');
+      const sha27 = crypto.createHash('sha256').update(buf27).digest('hex');
+
+      const replayDb = dbService.ensureDbLoaded();
+      const overlapIds = ['261225T6R9SX2M', '261225S53AW4HJ', '261225S4C6SDM0', '261225S4863S5X', '261225S4863S5W'];
+      replayDb.orders = replayDb.orders.filter((o) => !overlapIds.includes(o.orderSn));
+      await dbService.saveDb(replayDb);
+
+      const p26Full = csv.parse(buf26.toString('utf8'), path.basename(real26Path));
+      const p27Full = csv.parse(buf27.toString('utf8'), path.basename(real27Path));
+      const imp26 = await reqJson('/api/admin/import-orders', {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ rows: p26Full.rows })
+      });
+      assert.equal(imp26.status, 200);
+      assert.deepEqual(imp26.body.errors, []);
+
+      const imp27 = await reqJson('/api/admin/import-orders', {
+        method: 'POST',
+        token: adminToken,
+        body: JSON.stringify({ rows: p27Full.rows })
+      });
+      assert.equal(imp27.status, 200);
+      assert.deepEqual(imp27.body.errors, []);
+
+      const expectedOverlap = {
+        '261225T6R9SX2M': { count: 1, status: 'cancelled', amount: 0, comm: 0 },
+        '261225S53AW4HJ': { count: 1, status: 'pending', amount: 112160, comm: 11216 },
+        '261225S4C6SDM0': { count: 2, status: 'pending', amount: 114750, comm: 12049 },
+        '261225S4863S5X': { count: 1, status: 'pending', amount: 55200, comm: 8832 },
+        '261225S4863S5W': { count: 1, status: 'pending', amount: 113452, comm: 14749 }
+      };
+      const postReplayDb = dbService.ensureDbLoaded();
+      for (const [sn, exp] of Object.entries(expectedOverlap)) {
+        const ord = postReplayDb.orders.find((o) => o.orderSn === sn);
+        assert.ok(ord, `BUG-037.6: missing order ${sn}`);
+        assert.equal(ord.networkItems.length, exp.count, `BUG-037.6: ${sn} item count`);
+        assert.equal(ord.status, exp.status, `BUG-037.6: ${sn} status`);
+        assert.equal(ord.orderAmount, exp.amount, `BUG-037.6: ${sn} amount`);
+        assert.equal(ord.grossCommission, exp.comm, `BUG-037.6: ${sn} commission`);
+        for (const it of ord.networkItems) {
+          assert.equal(itemsSvc.isScientificNumericId(it.modelId), false, `BUG-037.6: ${sn} still has scientific modelId ${it.modelId}`);
+        }
+      }
+      assert.equal(crypto.createHash('sha256').update(fs.readFileSync(real26Path)).digest('hex'), sha26);
+      assert.equal(crypto.createHash('sha256').update(fs.readFileSync(real27Path)).digest('hex'), sha27);
+      console.log('PASS [BUG-037.6]: Real Dec 26 -> Dec 27 replay verified all 5 overlapping orders (zero E+, exact totals, SHA-256 unchanged)');
+    }
+
     // Legacy / TikTok coexistence check (object-map networkItems stays untouched)
     const tiktokOrder = {
       id: 'tt-legacy-1',

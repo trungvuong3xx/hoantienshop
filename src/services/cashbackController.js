@@ -5951,6 +5951,7 @@ function registerCashbackRoutes(app) {
           let effectiveStatus = normalizeNetworkStatus(r.status);
           let effectiveProductName = r.productName;
           let nextNetworkItems = null;
+          let mergeMeta = null;
 
           const validatedItems =
             validatedNetworkItemsByRow.get(r) ||
@@ -5962,14 +5963,15 @@ function registerCashbackRoutes(app) {
           if (r.platform === 'shopee' && Array.isArray(validatedItems) && validatedItems.length > 0) {
             const existingItems = Array.isArray(existing?.networkItems) ? existing.networkItems : [];
             const effectiveImportMode = r.importMode === 'snapshot' ? 'snapshot' : 'delta';
+            mergeMeta = {};
             const mergedItems = mergeOrderNetworkItems(existingItems, validatedItems, {
               importMode: effectiveImportMode,
               orderLevelCancelled: Boolean(r.orderLevelCancelled),
               incomingOrderCommission: incomingGross,
-              updatedAtIso: incomingTime > 0 ? new Date(incomingTime).toISOString() : batchNowIso
+              updatedAtIso: incomingTime > 0 ? new Date(incomingTime).toISOString() : batchNowIso,
+              _mergeMeta: mergeMeta
             });
-            const incomingKeys = new Set(validatedItems.map((it) => it.itemKey));
-            const isPartialDelta = existingItems.some((it) => it && !incomingKeys.has(it.itemKey));
+            const isPartialDelta = Number(mergeMeta.untouchedExistingCount || 0) > 0;
             const agg = aggregateOrderItems(mergedItems, {
               incomingStatus: effectiveStatus,
               incomingOrderAmount: incomingAmount,
@@ -5989,10 +5991,12 @@ function registerCashbackRoutes(app) {
             throw new Error('Báo cáo cũ hơn dữ liệu đã nhập; đã bỏ qua.');
           }
           if (existing && incomingTime && incomingTime === existingTime) {
+            const bothCancelledWithZeroIncoming =
+              existing.status === 'cancelled' && effectiveStatus === 'cancelled' && incomingAmount === 0;
             const basicMismatch =
               existing.status !== effectiveStatus ||
               Math.round(Number(existing.grossCommission || 0)) !== incomingGross ||
-              Math.round(Number(existing.orderAmount || 0)) !== incomingAmount;
+              (!bothCancelledWithZeroIncoming && Math.round(Number(existing.orderAmount || 0)) !== incomingAmount);
             let itemsMismatch = false;
             if (!basicMismatch && Array.isArray(nextNetworkItems) && Array.isArray(existing.networkItems)) {
               const exMap = new Map(existing.networkItems.map((it) => [it.itemKey, `${it.status}|${it.amount}|${it.refundAmount}|${Math.round(Number(it.commission || 0))}`]));
@@ -6007,8 +6011,18 @@ function registerCashbackRoutes(app) {
                 }
               }
             }
-            if (basicMismatch || itemsMismatch) {
+            const allowScientificSelfHeal = Boolean(mergeMeta?.healedScientificDuplicates);
+            const allowScientificIdUpgradeOnly = !basicMismatch && Boolean(mergeMeta?.upgradedScientificIds);
+            if (!allowScientificSelfHeal && (basicMismatch || (itemsMismatch && !allowScientificIdUpgradeOnly))) {
               throw new Error('Hai báo cáo cùng thời điểm có dữ liệu khác nhau; cần đối soát thủ công.');
+            }
+            if (allowScientificSelfHeal) {
+              logger.log('POST /api/admin/import-orders', 'Self-healed scientific-notation duplicate items at same eventTime', {
+                orderSn,
+                healedCount: mergeMeta.healedScientificDuplicatesCount,
+                fromItems: Array.isArray(existing.networkItems) ? existing.networkItems.length : 0,
+                toItems: Array.isArray(nextNetworkItems) ? nextNetworkItems.length : 0
+              });
             }
           }
           if (existing?.status === 'cancelled' && effectiveStatus === 'approved' && !incomingTime) {
